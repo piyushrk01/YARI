@@ -49,7 +49,16 @@ export const DEFAULT_SETTINGS = {
     postDownload: "friends",
   },
   notifications: { messages: true, social: true },
-  chat: { enterToSend: false, readReceipts: true, disappearingDefault: 0 },
+  chat: {
+    enterToSend: false, readReceipts: true, disappearingDefault: 0,
+    // retentionDefaultDays: nayi chat ke messages kitne din rahenge
+    // (1 / 3 / 7 / 15 — "kabhi delete nahi" option jaan-bujh kar
+    // NAHI hai, max 15 din, taaki backend halka rahe).
+    retentionDefaultDays: 7,
+    // autoDownload: aayi photo/video khud device me save ho.
+    // autoDownloadWifiOnly: sirf Wi-Fi par (data bache).
+    autoDownload: false, autoDownloadWifiOnly: true,
+  },
   appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple" },
   updatedAt: 0,
 };
@@ -62,6 +71,10 @@ export const normalizeStoryDownload = (v) =>
   ["public", "none"].includes(v) ? v : "friends";
 // Post download ki choice bhi wahi 3 values rakhti hai.
 export const normalizePostDownload = normalizeStoryDownload;
+// Chat retention ke allowed din (min 24 ghante = 1 din, max 15 din).
+export const RETENTION_DAYS = [1, 3, 7, 15];
+export const normalizeRetentionDays = (v) =>
+  RETENTION_DAYS.includes(Number(v)) ? Number(v) : 7;
 
 function mergeSettings(base, patch) {
   const out = { ...base, ...(patch || {}) };
@@ -73,6 +86,10 @@ function mergeSettings(base, patch) {
   out.privacy.postDownload = normalizePostDownload(out.privacy.postDownload);
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
   out.chat = { ...base.chat, ...(patch?.chat || {}) };
+  out.chat.retentionDefaultDays =
+    normalizeRetentionDays(out.chat.retentionDefaultDays);
+  out.chat.autoDownload = out.chat.autoDownload === true;
+  out.chat.autoDownloadWifiOnly = out.chat.autoDownloadWifiOnly !== false;
   out.appearance = { ...base.appearance, ...(patch?.appearance || {}) };
   out.appearance.wallpaper = normalizeWallpaper(out.appearance.wallpaper);
   out.appearance.font = normalizeFont(out.appearance.font);

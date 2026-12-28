@@ -19,7 +19,9 @@ import {
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
 import { pushHistory, syncPopHistory, goBack, saveRoute, getCurrentRoute } from "./history.js";
-import { getSettings, updateSettings } from "./settings.js";
+import {
+  getSettings, updateSettings, normalizeRetentionDays, RETENTION_DAYS,
+} from "./settings.js";
 import { openWallpaperPicker } from "./appearance.js";
 
 // ---------- Conversation helpers ----------
@@ -58,6 +60,51 @@ function disappearingDefaultSec() {
   return Math.max(0, Number(getSettings().chat.disappearingDefault) || 0) * 3600;
 }
 
+// ---------- Chat retention (auto-delete) ----------
+// Har chat ke messages ek tay samay (1/3/7/15 din, default 7) ke
+// baad khud delete ho jate hain — "kabhi delete nahi" option nahi
+// hai, taaki backend halka rahe aur free plan par load na pade.
+// Starred/pinned message (keepForever) kabhi auto-delete nahi hota.
+// Disappearing timer aur retention dono hon to jo CHHOTA hai wahi
+// lagega. Retention ghataane par purane messages ko 24 ghante ki
+// mohlat milti hai (retentionChangedAt + 24h) taaki user PDF
+// download kar sake — achanak sab gayab nahi hoga.
+const DAY_MS = 24 * 3600 * 1000;
+export const retentionDaysOf = (conv) =>
+  normalizeRetentionDays(conv?.retentionDays);
+const retentionDefaultDays = () =>
+  normalizeRetentionDays(getSettings().chat.retentionDefaultDays);
+
+// Message kab auto-delete hoga (ms). Infinity = kabhi nahi
+// (starred/pinned/keepForever). 0 = pata nahi (createdAt abhi
+// server se aaya nahi), use delete mat karo.
+export function messageExpiryMs(m, conv) {
+  if (!m || m.keepForever || isStarred(m.id)) return Infinity;
+  if (conv?.pinnedMessage?.id && conv.pinnedMessage.id === m.id) return Infinity;
+  const created = toMillis(m.createdAt);
+  if (!created) return 0;
+  let retentionExpiry = created + retentionDaysOf(conv) * DAY_MS;
+  const changedAt = toMillis(conv?.retentionChangedAt);
+  if (changedAt) {
+    retentionExpiry = Math.max(retentionExpiry, changedAt + DAY_MS);
+  }
+  const disappearExpiry = toMillis(m.expiresAt) || Infinity;
+  return Math.min(retentionExpiry, disappearExpiry);
+}
+export const isMessageExpired = (m, conv, now = Date.now()) => {
+  const exp = messageExpiryMs(m, conv);
+  return exp > 0 && exp !== Infinity && exp <= now;
+};
+
+// Exact date + time, warning/PDF ke liye ("28 Dec, 3:45 PM").
+export function fmtExactDateTime(ms) {
+  const d = new Date(ms);
+  return d.toLocaleDateString(languageLocale(),
+      { day: "numeric", month: "short", year: "numeric" })
+    + ", " + d.toLocaleTimeString(languageLocale(),
+      { hour: "numeric", minute: "2-digit" });
+}
+
 // System message (group bana, dost add hua…): stored text canonical
 // Hinglish, saath me sysKey/sysParams — render har user ki language
 // me hota hai. Fail ho jaye to asal kaam nahi rukta.
@@ -73,6 +120,7 @@ async function postSystemMessage(convId, sysKey, sysParams = {}) {
       forwarded: false, replyTo: null, reactions: {}, edited: false,
       deletedFor: [], deletedEveryone: false,
       readBy: [state.user.uid], createdAt: serverTimestamp(),
+      // System message bhi retention se jayega (createdAt se).
       expiresAt: null,
     });
     await updateDoc(doc(db, "conversations", convId), {
@@ -101,7 +149,7 @@ export async function ensureDM(otherUid) {
     lastMessage: "", lastMessageKey: "", lastMessageParams: {},
     lastMessageAt: serverTimestamp(), unread: {},
     pinnedMessage: null, disappearAfterSec: disappearingDefaultSec(),
-    inviteCode: "",
+    retentionDays: retentionDefaultDays(), inviteCode: "",
   });
   let snap;
   try {
@@ -138,6 +186,10 @@ export async function sendMessage(conv, {
 }) {
   const me = state.user.uid;
   const disappearSec = conv.disappearAfterSec || 0;
+  // expiresAt sirf disappearing timer ke liye likhte hain (wo
+  // retention se chhota ho tab). Retention expiry createdAt se
+  // ginni jati hai, taaki retention badhaane par purane messages
+  // ko bhi zyada samay mile (messageExpiryMs dekho).
   const msgRef = await addDoc(collection(db, "conversations", conv.id, "messages"), {
     senderId: me, text, type, sysKey, sysParams: sysParams || {},
     mediaUrl, fileName, fileSize,
@@ -145,7 +197,7 @@ export async function sendMessage(conv, {
     viewOnce: !!viewOnce, viewedBy: [], poll, forwarded: !!forwarded,
     replyTo, reactions: {}, edited: false, deletedFor: [],
     deletedEveryone: false, readBy: [me], createdAt: serverTimestamp(),
-    expiresAt: disappearSec
+    expiresAt: disappearSec && disappearSec < retentionDaysOf(conv) * 24 * 3600
       ? new Date(Date.now() + disappearSec * 1000) : null,
   });
   // Preview canonical Hinglish me store hota hai; key/params se chat
@@ -424,7 +476,8 @@ export function openCreateGroup() {
         lastMessage: "Group ban gaya", lastMessageKey: "Group ban gaya",
         lastMessageParams: {}, lastMessageAt: serverTimestamp(),
         unread: {}, pinnedMessage: null,
-        disappearAfterSec: disappearingDefaultSec(), inviteCode: "",
+        disappearAfterSec: disappearingDefaultSec(),
+        retentionDays: retentionDefaultDays(), inviteCode: "",
       });
       await postSystemMessage(convRef.id, "{name} ne group banaya",
         { name: state.profile?.name || "Dost" });
@@ -519,6 +572,7 @@ export async function openChatRoom(convId, opts = {}) {
   return true;
 }
 
+let roomCloseTimer = null;
 export function closeChatRoom(opts = {}) {
   if (!room) return;
   if (getCurrentRoute().chatId === room.convId) saveRoute({ chatId: null });
@@ -529,8 +583,15 @@ export function closeChatRoom(opts = {}) {
   room = null;
   state.activeChatId = null;
   const el = $("#chat-room");
-  el.classList.add("hidden");
-  el.innerHTML = "";
+  // Band hone ki halki slide animation; dusri chat turant khule to
+  // timer cancel ho jata hai (drawRoomShell me).
+  el.classList.add("room-closing");
+  clearTimeout(roomCloseTimer);
+  roomCloseTimer = setTimeout(() => {
+    el.classList.add("hidden");
+    el.classList.remove("room-closing");
+    el.innerHTML = "";
+  }, 190);
 }
 
 function currentConv() {
@@ -540,7 +601,12 @@ function currentConv() {
 function drawRoomShell() {
   const conv = currentConv();
   const el = $("#chat-room");
-  el.classList.remove("hidden");
+  clearTimeout(roomCloseTimer);
+  el.classList.remove("hidden", "room-closing");
+  // Khulne ki animation har baar fresh chalao.
+  el.classList.remove("room-opening");
+  void el.offsetWidth;
+  el.classList.add("room-opening");
   const draft = localStorage.getItem(`yari-draft-${conv.id}`) || "";
   el.innerHTML = `
     <div class="chat-head">
@@ -556,6 +622,7 @@ function drawRoomShell() {
       <button class="icon-btn" data-info-btn aria-label="${esc(t("Jaankari"))}">${icon("dots")}</button>
     </div>
     <div data-pinned></div>
+    <div data-retention-warning></div>
     <div class="chat-search hidden" data-search-bar>
       <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="${esc(t("Is chat me message dhundho…"))}" aria-label="${esc(t("Is chat me message dhundho…"))}" />
     </div>
@@ -661,9 +728,21 @@ function subscribeRoom() {
     msgUnsub = onSnapshot(msgQuery, (snap) => {
       if (!room || room.convId !== convId) return;
       msgRetries = 0;
+      const firstLoad = !room.messagesLoaded;
       room.messages = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
+      room.messagesLoaded = true;
       renderMessages();
       markMessagesRead();
+      // Media auto-download (Settings me ON ho to): nayi aayi
+      // photo/video khud device me save. Pehli load par purane
+      // messages download nahi hote, sirf naye aane wale.
+      if (!firstLoad) {
+        for (const change of snap.docChanges()) {
+          if (change.type !== "added") continue;
+          maybeAutoDownload(normalizeMessage(
+            { id: change.doc.id, ...change.doc.data() }));
+        }
+      }
     }, (err) => {
       if (!room || room.convId !== convId) return;
       if (msgRetries === 0) toast(friendlyError(err), true);
@@ -692,6 +771,34 @@ function subscribeRoom() {
         : "";
     }
   }, () => {}));
+}
+
+// Aayi hui photo/video device me khud save karo (setting ON ho
+// tabhi). Sach ye hai: browser kabhi-kabhi bina tap ke download
+// rok deta hai, aur file gallery ki jagah Download folder me ja
+// sakti hai — ye baat Settings me saaf likhi hai.
+const autoDownloaded = new Set();
+function maybeAutoDownload(m) {
+  const s = getSettings().chat;
+  if (!s.autoDownload || !m.mediaUrl || m.viewOnce) return;
+  if (!["photo", "video"].includes(m.type)) return;
+  if (m.senderId === state.user.uid || autoDownloaded.has(m.id)) return;
+  if (s.autoDownloadWifiOnly) {
+    const conn = navigator.connection;
+    // type sirf kuch browsers (Android Chrome) dete hain. Pata
+    // chale ki Wi-Fi nahi hai to ruk jao; pata na chale to
+    // download karo (warna feature kabhi chalega hi nahi).
+    if (conn?.type && conn.type !== "wifi" && conn.type !== "ethernet") return;
+    if (conn?.saveData) return;
+  }
+  autoDownloaded.add(m.id);
+  const a = document.createElement("a");
+  a.href = originalDownloadUrl(m.mediaUrl, m.fileName);
+  a.download = m.fileName || "";
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 // Header/pinned taaza rakho jab conversation document badle.
@@ -890,10 +997,107 @@ function messageHTML(m, conv) {
       ${!mine && conv.type === "group" ? `<div class="msg-sender">${esc(userName(m.senderId))}</div>` : ""}
       ${body}
       ${reactionHTML}
-      <div class="msg-meta">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${m.expiresAt ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
+      <div class="msg-meta">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
       ${actions}
     </div>
   </div>`;
+}
+
+// Expired message delete ki koshish ek session me ek baar hi.
+const sweepAttemptedMsgs = new Set();
+
+// Auto-delete warning: sabse purana message 24 ghante ke andar
+// delete hone wala ho to chat ke upar banner — exact date+time,
+// PDF download ka button, aur "delete hone do" (dismiss). Ek din
+// me ek bucket (24h / 1h) ki warning ek hi baar dikhti hai.
+function drawRetentionWarning(conv, msgs, now = Date.now()) {
+  const holder = $("[data-retention-warning]", $("#chat-room"));
+  if (!holder) return;
+  let nextExpiry = Infinity;
+  for (const m of msgs) {
+    const exp = messageExpiryMs(m, conv);
+    if (exp > now && exp < nextExpiry) nextExpiry = exp;
+  }
+  if (!Number.isFinite(nextExpiry) || nextExpiry - now > DAY_MS) {
+    holder.innerHTML = "";
+    return;
+  }
+  const bucket = nextExpiry - now <= 3600e3 ? "1h" : "24h";
+  const seenKey = `yari-retention-warn-${conv.id}`;
+  const seenValue = `${new Date(now).toDateString()}-${bucket}`;
+  let seen = "";
+  try { seen = localStorage.getItem(seenKey) || ""; } catch (_) {}
+  if (seen === seenValue) { holder.innerHTML = ""; return; }
+  holder.innerHTML = `
+    <div class="retention-warning" role="alert">
+      ${icon("timer")}
+      <span class="grow">${esc(t(
+        "Purane messages {when} par auto-delete ho jayenge. Rakhna hai to abhi PDF download kar lo — starred/pinned messages nahi hatenge.",
+        { when: fmtExactDateTime(nextExpiry) }))}</span>
+      <button class="btn btn-primary btn-sm" data-retention-pdf>${esc(t("PDF download karo"))}</button>
+      <button class="btn btn-ghost btn-sm" data-retention-dismiss>${esc(t("Delete hone do"))}</button>
+    </div>`;
+  const markSeen = () => {
+    try { localStorage.setItem(seenKey, seenValue); } catch (_) {}
+    holder.innerHTML = "";
+  };
+  $("[data-retention-pdf]", holder).onclick = () => {
+    exportChatPDF(conv, room.messages);
+    markSeen();
+  };
+  $("[data-retention-dismiss]", holder).onclick = markSeen;
+}
+
+// Chat ki PDF: print-friendly page khulta hai, browser ke
+// "Save as PDF" se file ban jati hai (koi library nahi). Naam,
+// date-time, messages, photo preview + original download link.
+export function exportChatPDF(conv, messages) {
+  const title = convTitle(conv);
+  const rows = (messages || [])
+    .filter((m) => !m.deletedEveryone
+      && !(m.deletedFor || []).includes(state.user.uid)
+      && !isMessageExpired(m, conv))
+    .map((m) => {
+      const when = fmtExactDateTime(toMillis(m.createdAt) || Date.now());
+      const who = m.type === "system" ? "YARI" : userName(m.senderId);
+      let body = "";
+      if (m.type === "system") {
+        body = `<i>${esc(m.sysKey ? t(m.sysKey, m.sysParams || {}) : m.text)}</i>`;
+      } else if (m.type === "poll" && m.poll) {
+        body = `<b>${esc(t("Poll"))}:</b> ${esc(m.poll.question)}<br>`
+          + (m.poll.options || []).map((o) => `• ${esc(o)}`).join("<br>");
+      } else {
+        if (m.mediaUrl && m.type === "photo" && !m.viewOnce) {
+          body += `<img src="${esc(previewUrl(m.mediaUrl, 600))}" style="max-width:320px;border-radius:10px;display:block;margin:6px 0" alt="" />`;
+        }
+        if (m.mediaUrl && !m.viewOnce) {
+          body += `<div><a href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}">${esc(t("Original download karo"))}${m.fileName ? ` — ${esc(m.fileName)}` : ""}</a></div>`;
+        }
+        if (m.viewOnce) body += `<i>${esc(t("Ek baar dekhne wala media"))}</i>`;
+        if (m.text) body += `<div>${esc(m.text)}</div>`;
+      }
+      return `<div style="padding:10px 0;border-bottom:1px solid #ddd">
+        <div style="font-size:13px;color:#555"><b style="color:#111">${esc(who)}</b> · ${esc(when)}</div>
+        <div style="margin-top:4px;line-height:1.55">${body}</div></div>`;
+    }).join("");
+  const html = `<!DOCTYPE html><html lang="${esc(document.documentElement.lang || "en")}">
+    <head><meta charset="utf-8"><title>${esc(title)} — YARI chat</title>
+    <style>body{font-family:system-ui,sans-serif;margin:28px;color:#111}
+    h1{font-size:22px;margin:0 0 4px}.sub{color:#555;font-size:13px;margin-bottom:14px}
+    @media print{body{margin:14px}}</style></head><body>
+    <h1>${esc(title)}</h1>
+    <div class="sub">${esc(t("YARI chat export"))} · ${esc(fmtExactDateTime(Date.now()))}</div>
+    ${rows || `<p>${esc(t("Is chat me koi message nahi hai."))}</p>`}
+    <script>window.onload=()=>setTimeout(()=>window.print(),350)<\/script>
+    </body></html>`;
+  const win = window.open("", "_blank");
+  if (!win) {
+    toast(t("PDF wala page khul nahi paya — browser ne popup roka hai. Popup allow karke dobara try karo."), true);
+    return;
+  }
+  win.document.write(html);
+  win.document.close();
+  toast(t("PDF page khul gaya — wahan se Save as PDF kar lo."));
 }
 
 function renderMessages() {
@@ -908,14 +1112,22 @@ function renderMessages() {
   let msgs = room.messages.filter((m) => {
     const created = toMillis(m.createdAt);
     if (clearedAt && created && created <= clearedAt) return false;
-    // Disappearing message: time pura ho gaya to chhupao aur delete
-    // karne ki koshish karo (rules expired message delete karne dete hain).
-    if (m.expiresAt && toMillis(m.expiresAt) <= now) {
-      deleteDoc(doc(db, "conversations", conv.id, "messages", m.id)).catch(() => {});
+    // Retention/disappearing: time pura ho gaya to chhupao aur
+    // Firestore se delete karo (rules expired message kisi bhi
+    // member ko delete karne dete hain; starred/pinned bachega).
+    // Ek session me ek message par ek hi koshish — rules purane
+    // hon to baar-baar fail write na ho.
+    if (isMessageExpired(m, conv, now)) {
+      if (!sweepAttemptedMsgs.has(m.id)) {
+        sweepAttemptedMsgs.add(m.id);
+        deleteDoc(doc(db, "conversations", conv.id, "messages", m.id))
+          .catch(() => {});
+      }
       return false;
     }
     return true;
   });
+  drawRetentionWarning(conv, msgs, now);
   if (q) msgs = msgs.filter((m) => (m.text || "").toLowerCase().includes(q)
     || (m.poll?.question || "").toLowerCase().includes(q)
     || (m.sysKey ? t(m.sysKey, m.sysParams || {}).toLowerCase().includes(q) : false));
@@ -997,6 +1209,8 @@ async function handleMessageAction(action, id, emoji) {
       toast(t("Message copy ho gaya."));
       room.actionId = null; renderMessages();
     } else if (action === "pin") {
+      // Pinned message retention se delete nahi hoga.
+      updateDoc(msgRef, { keepForever: true }).catch(() => {});
       await updateDoc(doc(db, "conversations", conv.id), {
         pinnedMessage: { id: m.id, text: (m.text || "Media message").slice(0, 120),
           textKey: m.text ? "" : "Media message", senderId: m.senderId },
@@ -1005,6 +1219,9 @@ async function handleMessageAction(action, id, emoji) {
       room.actionId = null; renderMessages();
     } else if (action === "star") {
       const starred = await toggleStar(conv.id, m);
+      // Starred message retention se delete nahi hoga (flag par
+      // uid nahi likhte — kisne star kiya, ye private rehta hai).
+      if (starred) updateDoc(msgRef, { keepForever: true }).catch(() => {});
       toast(starred ? t("Message star ho gaya. Chats tab me Starred me milega.") : t("Star hata diya."));
       room.actionId = null; renderMessages();
     } else if (action === "forward") {
@@ -1550,8 +1767,49 @@ function openDisappearPicker(conv, closeInfo) {
   });
 }
 
+const retentionLabel = (days) => days === 1
+  ? t("24 ghante") : t("{count} din", { count: days });
+
+function retentionRowHTML(conv) {
+  const days = retentionDaysOf(conv);
+  const canEdit = conv.type !== "group"
+    || (conv.admins || []).includes(state.user.uid);
+  return `<button class="setting-row" data-act="retention">${icon("timer")}
+    <span class="grow"><b>${esc(t("Messages kitne din rahenge"))}</b><br>
+    <span class="muted small">${esc(t("Abhi: {label} — uske baad purane messages auto-delete (starred/pinned bachega)",
+      { label: retentionLabel(days) }))}${canEdit ? "" : ` · ${esc(t("Group admin hi badal sakta hai"))}`}</span></span></button>`;
+}
+
+function openRetentionPicker(conv, closeInfo) {
+  const current = retentionDaysOf(conv);
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("timer")} ${esc(t("Messages kitne din rahenge"))}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${esc(t("Chune hue time ke baad purane messages is chat se auto-delete ho jayenge (dono taraf se), taaki app halka aur tez rahe. Starred/pinned messages kabhi delete nahi honge. Time ghataane par purane messages ko 24 ghante ki mohlat milegi — tab tak PDF download kar sakte ho."))}
+    </p>
+    ${RETENTION_DAYS.map((d) => `
+      <button class="setting-row" data-retention="${d}">
+        <span class="grow"><b>${esc(retentionLabel(d))}</b></span>
+        ${d === current ? "<b>✓</b>" : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${esc(t("Cancel"))}</button>`);
+  $$("[data-retention]", root).forEach((b) => b.onclick = async () => {
+    try {
+      await updateDoc(doc(db, "conversations", conv.id), {
+        retentionDays: Number(b.dataset.retention),
+        retentionChangedAt: new Date(),
+      });
+      toast(t("Setting save ho gayi."));
+      close(); closeInfo?.();
+      renderMessages();
+    } catch (err) { toast(friendlyError(err), true); }
+  });
+}
+
 function commonInfoRowsHTML(conv) {
   return `
+    ${retentionRowHTML(conv)}
+    <button class="setting-row" data-act="export-pdf">${icon("download")}<span class="grow"><b>${esc(t("Chat PDF download karo"))}</b><br><span class="muted small">${esc(t("Poori chat ek PDF file me apne device par save karo"))}</span></span></button>
     ${disappearRowHTML(conv)}
     <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow">${esc(t("Chat wallpaper badlo"))}</span></button>
     <button class="setting-row" data-act="starred">${icon("star")}<span class="grow">${esc(t("Starred messages dekho"))}</span></button>
@@ -1564,6 +1822,16 @@ function bindCommonInfoRows(root, conv, close) {
     if (b) b.onclick = fn;
   };
   on("disappear", () => openDisappearPicker(conv, close));
+  on("retention", () => {
+    const canEdit = conv.type !== "group"
+      || (conv.admins || []).includes(state.user.uid);
+    if (!canEdit) {
+      toast(t("Group me ye setting sirf group admin badal sakta hai."));
+      return;
+    }
+    openRetentionPicker(conv, close);
+  });
+  on("export-pdf", () => { close(); exportChatPDF(conv, room?.messages || []); });
   on("wallpaper", () => {
     close();
     openWallpaperPicker({

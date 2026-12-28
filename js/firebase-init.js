@@ -20,7 +20,7 @@ import {
 import {
   initializeFirestore, getFirestore, persistentLocalCache,
   persistentMultipleTabManager, memoryLocalCache,
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
+  collection, collectionGroup, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
   deleteDoc, query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp,
   Timestamp, arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
   terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,
@@ -79,7 +79,7 @@ export {
   EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup,
   signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
   fetchSignInMethodsForEmail, linkWithCredential,
-  collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
+  collection, collectionGroup, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp, Timestamp,
   arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
   terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,

@@ -4,6 +4,7 @@
 import {
   db, collection, doc, addDoc, updateDoc, deleteDoc, query, orderBy,
   limitToLast, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
+  getDocs, where, limit,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
@@ -20,7 +21,7 @@ import {
   videoPreviewUrl, STORY_LIMITS,
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
-import { ensureDM, sendMessage, convTitle } from "./chat.js";
+import { ensureDM, sendMessage, convTitle, fmtExactDateTime } from "./chat.js";
 import { openUserProfile } from "./friends.js";
 import { t } from "./i18n.js";
 
@@ -726,6 +727,46 @@ let composerDownload = "friends";
 const defaultPostDownload = () =>
   normalizePostDownload(getSettings().privacy?.postDownload);
 
+// ---------- Post limits (hafta) ----------
+// Rolling 7 din me zyada se zyada 10 post, unme zyada se zyada
+// 3 video post — sab par, admin par bhi (admin normal user jaisa
+// dikhta hai). Ye app-level rok hai: Firestore rules me count
+// query enforce nahi ho sakta (README me saaf likha hai), lekin
+// aam user ke liye ye pakki rok hai aur backend halka rehta hai.
+export const POST_LIMIT_WEEK = 10;
+export const VIDEO_POST_LIMIT_WEEK = 3;
+const WEEK_MS = 7 * DAY_MS;
+
+// Pichhle 7 din ki apni posts (server se taaza ginti).
+export async function myPostsThisWeek() {
+  const snap = await getDocs(query(collection(db, "posts"),
+    where("authorId", "==", state.user.uid), limit(50)));
+  const since = Date.now() - WEEK_MS;
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((p) => toMillis(p.createdAt) > since)
+    .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+}
+
+// Limit check: { ok } ya { ok:false, message } exact date/time ke
+// saath kab phir post kar sakte ho (sabse purani post 7 din purani
+// hote hi jagah khulegi).
+export function postLimitCheck(weekPosts, isVideo) {
+  if (weekPosts.length >= POST_LIMIT_WEEK) {
+    const freeAt = toMillis(weekPosts[0].createdAt) + WEEK_MS;
+    return { ok: false, message: t(
+      "Is hafte ki {count} posts puri ho gayi hain. Agli post {when} ke baad kar sakte ho.",
+      { count: POST_LIMIT_WEEK, when: fmtExactDateTime(freeAt) }) };
+  }
+  const videos = weekPosts.filter((p) => p.mediaType === "video");
+  if (isVideo && videos.length >= VIDEO_POST_LIMIT_WEEK) {
+    const freeAt = toMillis(videos[0].createdAt) + WEEK_MS;
+    return { ok: false, message: t(
+      "Is hafte ki {count} video posts puri ho gayi hain. Agli video post {when} ke baad kar sakte ho — photo/text post abhi bhi kar sakte ho.",
+      { count: VIDEO_POST_LIMIT_WEEK, when: fmtExactDateTime(freeAt) }) };
+  }
+  return { ok: true };
+}
+
 export function feedComposerHTML() {
   composerVisibility = defaultPostVisibility();
   composerDownload = defaultPostDownload();
@@ -758,12 +799,25 @@ export function feedComposerHTML() {
       ${[["friends", "users", t("Sirf dost")], ["public", "globe", t("Koi bhi")], ["none", "block", t("Koi bhi nahi")]].map(([id, ic, label]) => `
       <button type="button" data-post-dl="${id}" class="${composerDownload === id ? "on" : ""}" aria-pressed="${composerDownload === id}">${icon(ic)} ${label}</button>`).join("")}
     </div>
+    <p class="muted small" style="margin-top:10px" data-post-limit-note>${t("Is hafte ki post limit gin rahe hain…")}</p>
     ${isMediaConfigured ? "" : `<div class="form-error" style="margin-top:8px">${esc(MEDIA_PENDING_MSG)}</div>`}
   </div>`;
 }
 
 export function bindFeedComposer(root) {
   composerFile = null;
+  // Composer me bacha hua count dikhao (server ginti se).
+  const limitNote = $("[data-post-limit-note]", root);
+  if (limitNote) {
+    myPostsThisWeek().then((week) => {
+      if (!limitNote.isConnected) return;
+      const videos = week.filter((p) => p.mediaType === "video").length;
+      limitNote.textContent = t(
+        "Is hafte {left}/{total} post bache hain (video {vleft}/{vtotal} bache).",
+        { left: Math.max(0, POST_LIMIT_WEEK - week.length), total: POST_LIMIT_WEEK,
+          vleft: Math.max(0, VIDEO_POST_LIMIT_WEEK - videos), vtotal: VIDEO_POST_LIMIT_WEEK });
+    }).catch(() => { limitNote.textContent = ""; });
+  }
   composerVisibility = defaultPostVisibility();
   composerDownload = defaultPostDownload();
   $$("[data-post-dl]", root).forEach((b) => b.onclick = () => {
@@ -817,6 +871,15 @@ export function bindFeedComposer(root) {
     if (!text && !composerFile) { toast(t("Kuch likho ya photo/video choose karo."), true); return; }
     submit.disabled = true;
     try {
+      // Hafta limit pehle check karo — upload se pehle, taaki
+      // limit puri ho to media upload hi na ho.
+      const isVideo = !!composerFile && mediaKind(composerFile) === "video";
+      const check = postLimitCheck(await myPostsThisWeek(), isVideo);
+      if (!check.ok) {
+        toast(check.message, true);
+        submit.disabled = false;
+        return;
+      }
       let mediaUrl = "", mediaType = "text", up = null;
       if (composerFile) {
         mediaType = validateFile(composerFile);

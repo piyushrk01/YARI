@@ -9,12 +9,12 @@
 // rules bhi rok dete hain — sirf UI chhupana suraksha nahi hai.
 
 import {
-  db, collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query,
+  db, collection, collectionGroup, doc, getDocs, addDoc, updateDoc, deleteDoc, query,
   where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
   deleteField, writeBatch,
 } from "./firebase-init.js";
 import {
-  state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, toast, openModal,
+  state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, fmtSize, toast, openModal,
   confirmModal, friendlyError, icon, userName, toMillis,
 } from "./core.js";
 import { t } from "./i18n.js";
@@ -53,7 +53,7 @@ export async function scrubAnnouncementAuthors() {
 
 let tab = "users";
 let userSearch = "";
-let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null };
+let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null, storage: null };
 
 export function renderAdmin(el) {
   if (!state.isAdmin) {
@@ -63,6 +63,7 @@ export function renderAdmin(el) {
   const tabs = [
     ["users", t("Users")], ["reports", t("Reports")], ["announce", t("Announcement")],
     ["chats", t("Saari chats")], ["posts", t("Posts")], ["stories", t("Stories")],
+    ["storage", t("Storage")],
   ];
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel")}</div>
@@ -84,6 +85,7 @@ export function renderAdmin(el) {
   const body = $("[data-admin-body]", el);
   ({ users: renderUsers, reports: renderReports, announce: renderAnnounce,
      chats: renderAllChats, posts: renderAllPosts, stories: renderAllStories,
+     storage: renderStorage,
   }[tab] || renderUsers)(body);
 }
 
@@ -575,5 +577,113 @@ async function renderAllStories(body) {
     });
   } catch (err) {
     body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}
+
+// ---------- Storage / Backend dashboard (sirf admin) ----------
+// Sach saaf: ye ESTIMATE hai. Asal usage Firebase/Cloudinary
+// console me dikhta hai (neeche link hain). Media size docs ke
+// fileSize jod kar naapa jata hai (posts/stories/messages ke
+// sample se); Firestore size docs ki ginti se andaza hai.
+// Ye tab khulne par hi ginti hoti hai (reads bachane ke liye),
+// aur result cache rehta hai — Refresh button se taaza karo.
+const CLOUDINARY_FREE_BYTES = 25 * 1024 ** 3; // ~25 GB free credits
+const FIRESTORE_FREE_BYTES = 1 * 1024 ** 3;   // 1 GiB Spark storage
+
+function usageBarHTML(label, usedBytes, totalBytes, note) {
+  const pct = Math.min(100, (usedBytes / totalBytes) * 100);
+  const left = Math.max(0, totalBytes - usedBytes);
+  return `
+    <div class="storage-row">
+      <div class="row"><b class="grow">${esc(label)}</b>
+        <span class="muted small">${esc(fmtSize(usedBytes) || "0 B")} / ${esc(fmtSize(totalBytes))} · ${pct.toFixed(1)}%</span></div>
+      <div class="usage-bar"><div style="width:${pct.toFixed(1)}%"
+        class="${pct > 85 ? "danger" : pct > 60 ? "warn" : ""}"></div></div>
+      <div class="muted small">${esc(t("Lagbhag {left} bacha hai.", { left: fmtSize(left) || "0 B" }))} ${esc(note || "")}</div>
+    </div>`;
+}
+
+async function loadStorage() {
+  const count = async (ref) => (await getCountFromServer(ref)).data().count;
+  const [users, convs, posts, stories, messages] = await Promise.all([
+    count(collection(db, "users")),
+    count(collection(db, "conversations")),
+    count(collection(db, "posts")),
+    count(collection(db, "stories")),
+    count(collectionGroup(db, "messages")).catch(() => -1),
+  ]);
+  // Media size estimate: taaza docs ke fileSize ka jod.
+  const sumSizes = async (ref, max) => {
+    const snap = await getDocs(query(ref, limit(max)));
+    return {
+      bytes: snap.docs.reduce((sum, d) => sum + (Number(d.data().fileSize) || 0), 0),
+      sampled: snap.size,
+    };
+  };
+  const [postMedia, storyMedia, msgMedia] = await Promise.all([
+    sumSizes(collection(db, "posts"), 500),
+    sumSizes(collection(db, "stories"), 500),
+    sumSizes(collectionGroup(db, "messages"), 1000).catch(
+      () => ({ bytes: 0, sampled: 0 })),
+  ]);
+  const mediaBytes = postMedia.bytes + storyMedia.bytes + msgMedia.bytes;
+  const totalDocs = users + convs + posts + stories + Math.max(0, messages);
+  // Firestore estimate: har doc ~1.5 KB andaza (text + index).
+  const firestoreBytes = totalDocs * 1536;
+  return {
+    users, convs, posts, stories, messages, totalDocs,
+    mediaBytes, firestoreBytes,
+    sampled: postMedia.sampled + storyMedia.sampled + msgMedia.sampled,
+    at: Date.now(),
+  };
+}
+
+async function renderStorage(body) {
+  body.innerHTML = `<div class="empty">${t("Storage naap rahe hain…")}</div>`;
+  try {
+    if (!cache.storage) cache.storage = await loadStorage();
+    const s = cache.storage;
+    if (!body.isConnected) return;
+    body.innerHTML = `
+      <div class="card">
+        <div class="row"><b class="grow">${icon("info")} ${t("Backend storage (estimate)")}</b>
+          <button class="btn btn-ghost btn-sm" data-storage-refresh>${t("Taaza karo")}</button></div>
+        <p class="muted small" style="line-height:1.6;margin:8px 0">
+          ${t("Ye andaza hai — asal usage Firebase aur Cloudinary console me dikhta hai. Media ka size posts/stories/messages ke fileSize jod kar naapa gaya hai ({count} docs dekhe).",
+            { count: s.sampled })}
+        </p>
+        ${usageBarHTML(t("Media (Cloudinary free ~25 GB)"), s.mediaBytes,
+          CLOUDINARY_FREE_BYTES, t("Photo/video/voice/file yahin jata hai."))}
+        ${usageBarHTML(t("Database (Firestore free 1 GB)"), s.firestoreBytes,
+          FIRESTORE_FREE_BYTES, t("Sirf text/data hai, isliye bahut halka rehta hai."))}
+      </div>
+      <div class="stat-grid" style="margin-top:12px">
+        <div class="stat-card"><b>${s.users}</b><span>${t("Users")}</span></div>
+        <div class="stat-card"><b>${s.convs}</b><span>${t("Chats/Groups")}</span></div>
+        <div class="stat-card"><b>${s.messages < 0 ? "—" : s.messages}</b><span>${t("Messages")}</span></div>
+        <div class="stat-card"><b>${s.posts}</b><span>${t("Posts")}</span></div>
+        <div class="stat-card"><b>${s.stories}</b><span>${t("Stories")}</span></div>
+        <div class="stat-card"><b>${s.totalDocs}</b><span>${t("Kul documents")}</span></div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <b>${t("Roz ki free limit (Firebase Spark)")}</b>
+        <p class="muted small" style="line-height:1.65;margin:8px 0">
+          ${t("Roz lagbhag 50,000 reads aur 20,000 writes free hain. Chat retention (max 15 din) aur story auto-delete (24 ghante) ki wajah se database halka rehta hai. Limit khatm ho to app us din ke liye slow/ruk sakta hai — asal usage console me dekho:")}
+        </p>
+        <div class="row" style="gap:10px;flex-wrap:wrap">
+          <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener"
+            href="https://console.firebase.google.com/project/yari-7c81d/usage">${t("Firebase usage dekho")}</a>
+          <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener"
+            href="https://console.cloudinary.com/">${t("Cloudinary usage dekho")}</a>
+        </div>
+      </div>`;
+    $("[data-storage-refresh]", body).onclick = () => {
+      cache.storage = null;
+      renderStorage(body);
+    };
+  } catch (err) {
+    if (body.isConnected) {
+      body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    }
   }
 }

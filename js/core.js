@@ -58,6 +58,10 @@ export function normalizeConversation(c) {
     lastMessage: c.lastMessage || "",
     unread: asObject(c.unread),
     mutedBy: asArray(c.mutedBy),
+    // Chat retention: messages kitne din rahenge (1/3/7/15).
+    // Purani chats me field nahi hai — default 7 din.
+    retentionDays: [1, 3, 7, 15].includes(Number(c.retentionDays))
+      ? Number(c.retentionDays) : 7,
   };
 }
 export function normalizePost(p) {
@@ -95,6 +99,9 @@ export function normalizeMessage(m) {
     readBy: asArray(m.readBy),
     deletedFor: asArray(m.deletedFor),
     mediaUrl: m.mediaUrl || "",
+    // keepForever: starred/pinned message retention se delete nahi
+    // hoga (star/pin karne par ye flag lag jata hai).
+    keepForever: m.keepForever === true,
   };
 }
 

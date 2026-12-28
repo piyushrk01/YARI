@@ -30,6 +30,7 @@ import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import {
   getSettings, updateSettings,
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
+  normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
 import { logout, usernameToEmail } from "./auth.js";
 import {
@@ -145,6 +146,32 @@ function openDisappearingPicker() {
   $$("[data-disappear-hours]", root).forEach((b) => b.onclick = async () => {
     await updateSettings(state.user?.uid, {
       chat: { disappearingDefault: Number(b.dataset.disappearHours) },
+    });
+    close();
+    state.refresh();
+    toast(t("Setting save ho gayi."));
+  });
+}
+
+// Chat retention ka default: nayi chat ke messages kitne din
+// rahenge (1/3/7/15). "Kabhi delete nahi" option nahi hai.
+const retentionDaysLabel = (d) => d === 1 ? t("24 ghante") : t("{count} din", { count: d });
+function openRetentionDefaultPicker() {
+  const current = normalizeRetentionDays(getSettings().chat.retentionDefaultDays);
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("timer")} ${t("Messages kitne din rahenge")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:8px">
+      ${t("Ye default nayi chats par lagega. Kisi ek chat ka time uski chat info se alag badal sakte ho. Time pura hone par purane messages auto-delete ho jayenge — starred/pinned messages kabhi nahi hatenge, aur delete se pehle PDF download ki warning milegi.")}
+    </p>
+    ${RETENTION_DAYS.map((d) => `
+      <button class="setting-row" data-retention-days="${d}" aria-pressed="${d === current}">
+        <span class="grow"><b>${esc(retentionDaysLabel(d))}</b></span>
+        ${d === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-retention-days]", root).forEach((b) => b.onclick = async () => {
+    await updateSettings(state.user?.uid, {
+      chat: { retentionDefaultDays: Number(b.dataset.retentionDays) },
     });
     close();
     state.refresh();
@@ -375,6 +402,14 @@ export function renderProfile(el) {
         "chat.readReceipts", settings.chat.readReceipts)}
       <button class="setting-row" data-disappearing-picker>${icon("timer")}
         <span class="grow"><b>${t("Gayab hone wale messages")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value}", { value: disappearLabel }))}</span></span></button>
+      <button class="setting-row" data-retention-picker>${icon("timer")}
+        <span class="grow"><b>${t("Messages kitne din rahenge")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value} — uske baad purane messages auto-delete", { value: retentionDaysLabel(normalizeRetentionDays(settings.chat.retentionDefaultDays)) }))}</span></span></button>
+      ${switchRowHTML("download", t("Photo/video auto-download"),
+        t("Aayi hui photo/video khud device me save ho jayegi. Browser kabhi-kabhi bina tap ke download rok deta hai, aur file gallery ki jagah Download folder me ja sakti hai."),
+        "chat.autoDownload", settings.chat.autoDownload)}
+      ${switchRowHTML("globe", t("Auto-download sirf Wi-Fi par"),
+        t("Mobile data bachega — Wi-Fi na ho to auto-download nahi hoga"),
+        "chat.autoDownloadWifiOnly", settings.chat.autoDownloadWifiOnly)}
     </div>
 
     <div class="section-title">${t("Account")}</div>
@@ -442,6 +477,7 @@ export function renderProfile(el) {
   $("[data-wallpaper-picker]", el).onclick = () => openWallpaperPicker(appearanceDeps);
   $("[data-font-picker]", el).onclick = () => openFontPicker(appearanceDeps);
   $("[data-disappearing-picker]", el).onclick = openDisappearingPicker;
+  $("[data-retention-picker]", el).onclick = openRetentionDefaultPicker;
   $("[data-profile-visibility]", el).onclick = openProfileVisibilityPicker;
   $("[data-story-visibility]", el).onclick = () => openStoryPrivacyPicker("visibility");
   $("[data-story-download]", el).onclick = () => openStoryPrivacyPicker("download");

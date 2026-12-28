@@ -665,6 +665,17 @@ function subscribeAll(uid) {
 
 // View lagao bina history chhede (back handler yahi bulata hai).
 function applyView(view) {
+  // Tab shift animation ki direction: nav order me aage = right se,
+  // peeche = left se (CSS .view-enter-* classes).
+  const order = NAV.map((n) => n.id);
+  const from = order.indexOf(state.view);
+  const to = order.indexOf(view);
+  const viewEl = $("#view");
+  if (viewEl && from !== -1 && to !== -1 && from !== to) {
+    viewEl.classList.remove("view-enter-right", "view-enter-left");
+    void viewEl.offsetWidth;
+    viewEl.classList.add(to > from ? "view-enter-right" : "view-enter-left");
+  }
   state.view = view;
   closeChatRoom({ keepHistory: true });
   // Refresh restore: ab is tab par hain (chat/profile band).
