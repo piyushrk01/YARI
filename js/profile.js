@@ -41,6 +41,11 @@ import {
   feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
 } from "./social.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
+import {
+  SOCIAL_PLATFORMS, MAX_SOCIAL_LINKS, normalizeSocialLinks,
+  cleanSocialUrl, detectPlatformFromUrl, platformIdFromName,
+  socialLinksHTML, socialIconHTML,
+} from "./social-links.js";
 export { openInstallHelp } from "./install.js";
 
 export { currentTheme };
@@ -334,11 +339,12 @@ export function renderProfile(el) {
           <span class="avatar-cam">${icon("camera")}</span>
         </button>
         <div class="profile-name">${esc(p.name)}</div>
-        <div class="muted">@${esc(p.username)}</div>
+        <div class="muted">@${esc(p.username)}${p.pronouns ? ` · ${esc(p.pronouns)}` : ""}</div>
         <div class="muted small" style="margin-top:4px">${settings.privacy?.profileVisibility === "public"
           ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
         ${p.about ? `<p style="margin-top:10px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
         ${p.bio ? `<p style="margin-top:6px;line-height:1.55">${esc(p.bio)}</p>` : ""}
+        ${socialLinksHTML(p)}
         <div class="profile-stats">
           <div><b>${state.friends.size}</b><span>${t("Dost")}</span></div>
           <div><b>${myPosts.length}</b><span>${t("Posts")}</span></div>
@@ -608,6 +614,13 @@ function openEditProfile() {
       <div class="hint">${t("Ye doston ko aapki profile aur chat info me dikhega.")}</div></div>
     <div class="field"><label>${t("Bio")}</label>
       <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(p.bio || "")}</textarea></div>
+    <div class="field"><label>${t("Pronouns")}</label>
+      <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(p.pronouns || "")}" />
+      <div class="hint">${t("Optional hai — profile par username ke saath dikhega.")}</div></div>
+    <div class="field"><label>${t("Dusre social media links")}</label>
+      <div data-social-rows></div>
+      <button type="button" class="btn btn-ghost btn-block" data-social-add>${t("+ Link jodo")}</button>
+      <div class="hint">${esc(t("Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.", { count: MAX_SOCIAL_LINKS }))}</div></div>
     <div class="field"><label>${t("Profile photo")}</label>
       <div class="profile-photo-actions">
         <button type="button" class="btn btn-ghost" data-p-photo-btn>${icon("image")} ${t("Gallery se photo lagao")}</button>
@@ -629,6 +642,48 @@ function openEditProfile() {
     <div data-p-error></div>
     <button class="btn btn-primary btn-block" data-p-save>${t("Save karo")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  // Social links rows: platform choose + niche link. Icon link ke
+  // domain se khud badalta hai (instagram.com -> Instagram).
+  const socialRows = $("[data-social-rows]", root);
+  const addSocialRow = (link = { platform: "instagram", url: "" }) => {
+    if (socialRows.children.length >= MAX_SOCIAL_LINKS) return;
+    const row = document.createElement("div");
+    row.className = "social-edit-row";
+    row.innerHTML = `
+      <div class="social-edit-head">
+        <span data-social-icon>${socialIconHTML(link.platform)}</span>
+        <select class="input" data-social-platform aria-label="${esc(t("Social media ka naam"))}">
+          ${SOCIAL_PLATFORMS.map((pl) => `<option value="${pl.id}"${pl.id === link.platform ? " selected" : ""}>${esc(pl.label)}</option>`).join("")}
+        </select>
+        <button type="button" class="social-remove" data-social-remove aria-label="${esc(t("Link hatao"))}">✕</button>
+      </div>
+      <input class="input" data-social-url inputmode="url" autocomplete="off"
+        placeholder="${esc(t("Link dalo — jaise instagram.com/username"))}" value="${esc(link.url)}" />`;
+    const select = $("[data-social-platform]", row);
+    const urlInput = $("[data-social-url]", row);
+    const iconBox = $("[data-social-icon]", row);
+    select.onchange = () => { iconBox.innerHTML = socialIconHTML(select.value); };
+    urlInput.oninput = () => {
+      const cleaned = cleanSocialUrl(urlInput.value);
+      if (!cleaned.error) {
+        const detected = detectPlatformFromUrl(cleaned.url);
+        if (detected !== "website") {
+          select.value = detected;
+          iconBox.innerHTML = socialIconHTML(detected);
+        }
+      }
+    };
+    $("[data-social-remove]", row).onclick = () => { row.remove(); refreshAddBtn(); };
+    socialRows.appendChild(row);
+    refreshAddBtn();
+  };
+  const refreshAddBtn = () => {
+    $("[data-social-add]", root).disabled =
+      socialRows.children.length >= MAX_SOCIAL_LINKS;
+  };
+  normalizeSocialLinks(p.socialLinks).forEach(addSocialRow);
+  $("[data-social-add]", root).onclick = () => addSocialRow();
+
   const galleryPhoto = async (kind) => {
     try { if (await changeProfileImage(kind)) close(); }
     catch (err) { toast(friendlyError(err), true); }
@@ -647,10 +702,35 @@ function openEditProfile() {
     const name = $("[data-p-name]", root).value.trim();
     const errBox = $("[data-p-error]", root);
     if (name.length < 2) { errBox.innerHTML = `<div class="form-error">${t("Naam kam se kam 2 characters ka rakho.")}</div>`; return; }
+    // Social links validate karo — galat link par saaf error.
+    const socialLinks = [];
+    for (const row of socialRows.children) {
+      const rawUrl = $("[data-social-url]", row).value.trim();
+      if (!rawUrl) continue;
+      const cleaned = cleanSocialUrl(rawUrl);
+      if (cleaned.error) {
+        errBox.innerHTML = `<div class="form-error">${esc(t(cleaned.error))}</div>`;
+        $("[data-social-url]", row).focus();
+        return;
+      }
+      const chosen = $("[data-social-platform]", row).value;
+      const detected = detectPlatformFromUrl(cleaned.url);
+      const platform = detected !== "website" ? detected
+        : (platformIdFromName(chosen) || "website");
+      if (!socialLinks.some((l) => l.url === cleaned.url)) {
+        socialLinks.push({ platform, url: cleaned.url });
+      }
+    }
     e.target.disabled = true;
     e.target.textContent = t("Save ho raha hai…");
     try {
-      const updates = { name, bio: $("[data-p-bio]", root).value.trim(), about: $("[data-p-about]", root).value.trim() };
+      const updates = {
+        name,
+        bio: $("[data-p-bio]", root).value.trim(),
+        about: $("[data-p-about]", root).value.trim(),
+        pronouns: $("[data-p-pronouns]", root).value.trim(),
+        socialLinks: socialLinks.slice(0, MAX_SOCIAL_LINKS),
+      };
       await updateDoc(doc(db, "users", state.user.uid), updates);
       toast(t("Profile update ho gayi."));
       close();

@@ -69,6 +69,20 @@ export function t(key, params) {
 
 // Dictionaries neeche hain — key Hinglish, value English/Hindi.
 const EN = {
+  "Pronouns": "Pronouns",
+  "Jaise: he/him, she/her, they/them": "For example: he/him, she/her, they/them",
+  "Optional hai — profile par username ke saath dikhega.": "Optional — it will show on your profile next to your username.",
+  "Dusre social media links": "Other social media links",
+  "+ Link jodo": "+ Add a link",
+  "Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.": "Up to {count} links. Choose the platform and paste the link below it — its icon is added automatically when you save. Friends can follow you there too.",
+  "Social media ka naam": "Social media name",
+  "Link hatao": "Remove link",
+  "Link dalo — jaise instagram.com/username": "Paste the link — for example instagram.com/username",
+  "{platform} par follow karo": "Follow on {platform}",
+  "Link khaali hai.": "The link is empty.",
+  "Ye link allowed nahi hai — sahi https:// wala link do.": "This link is not allowed — give a proper https:// link.",
+  "Link sahi nahi lag raha — jaise instagram.com/username likho.": "That link does not look right — write it like instagram.com/username.",
+  "Link me password jaisi cheez mat dalo.": "Do not put anything like a password in the link.",
   "Abhi koi post nahi hai.": "No posts yet.",
   "Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.": "Now: Private — only friends can see your cover, about and posts. Your photo is always visible to everyone.",
   "Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.": "Now: Public — everyone can see your cover, about and public posts. Your photo is always visible to everyone anyway.",
@@ -976,6 +990,20 @@ const EN = {
 };
 
 const HI = {
+  "Pronouns": "सर्वनाम (Pronouns)",
+  "Jaise: he/him, she/her, they/them": "जैसे: he/him, she/her, they/them",
+  "Optional hai — profile par username ke saath dikhega.": "वैकल्पिक है — प्रोफ़ाइल पर यूज़रनेम के साथ दिखेगा।",
+  "Dusre social media links": "दूसरे सोशल मीडिया लिंक",
+  "+ Link jodo": "+ लिंक जोड़ो",
+  "Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.": "ज़्यादा से ज़्यादा {count} लिंक। प्लेटफ़ॉर्म चुनो, नीचे लिंक डालो — सेव करने पर उस प्लेटफ़ॉर्म का आइकन खुद लग जाएगा। दोस्त वहाँ भी फ़ॉलो कर सकेंगे।",
+  "Social media ka naam": "सोशल मीडिया का नाम",
+  "Link hatao": "लिंक हटाओ",
+  "Link dalo — jaise instagram.com/username": "लिंक डालो — जैसे instagram.com/username",
+  "{platform} par follow karo": "{platform} पर फ़ॉलो करो",
+  "Link khaali hai.": "लिंक खाली है।",
+  "Ye link allowed nahi hai — sahi https:// wala link do.": "यह लिंक मान्य नहीं है — सही https:// वाला लिंक दो।",
+  "Link sahi nahi lag raha — jaise instagram.com/username likho.": "लिंक सही नहीं लग रहा — जैसे instagram.com/username लिखो।",
+  "Link me password jaisi cheez mat dalo.": "लिंक में पासवर्ड जैसी चीज़ मत डालो।",
   "Abhi koi post nahi hai.": "अभी कोई पोस्ट नहीं है।",
   "Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.": "अभी: प्राइवेट — सिर्फ़ दोस्त कवर, अबाउट और पोस्ट देख सकते हैं। फ़ोटो हमेशा सबको दिखती है।",
   "Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.": "अभी: पब्लिक — सब कवर, अबाउट और पब्लिक पोस्ट देख सकते हैं। फ़ोटो तो हमेशा सबको दिखती है।",

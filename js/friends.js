@@ -14,6 +14,7 @@ import { ensureDM } from "./chat.js";
 import { saveRoute, getCurrentRoute } from "./history.js";
 import { savePrivateState } from "./private-state.js";
 import { t } from "./i18n.js";
+import { socialLinksHTML } from "./social-links.js";
 
 export const isBlocked = (uid) => (state.profile?.blocked || []).includes(uid);
 
@@ -164,12 +165,13 @@ export function openUserProfile(uid) {
       ${full && p.coverURL ? `<div class="cover profile-cover" style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"></div>` : ""}
       <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
       <div class="profile-name">${esc(p.name)}</div>
-      <div class="muted">@${esc(p.username)}${online ? ` · ${t("online")}` : ""}</div>
+      <div class="muted">@${esc(p.username)}${full && p.pronouns ? ` · ${esc(p.pronouns)}` : ""}${online ? ` · ${t("online")}` : ""}</div>
       <div class="muted small" style="margin-top:4px">${isPublicProfile(p)
         ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
       ${full ? `
       ${p.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
       ${p.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(p.bio)}</p>` : ""}
+      ${socialLinksHTML(p)}
       ${p.createdAt ? `<div class="muted small" style="margin:10px 0 18px">${esc(t("YARI par {time} se hai", { time: fmtAgo(p.createdAt) }))}</div>` : `<div style="margin-bottom:18px"></div>`}
       ` : `
       <div class="locked-profile">${icon("lock")}
