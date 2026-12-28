@@ -4,6 +4,15 @@
 
 import { isPlaceholderConfig } from "./firebase-config.js";
 import { t, applyLanguage, getLanguage } from "./i18n.js";
+import { initErrorSafety, showFatalError } from "./safety.js";
+import { initUpdateFlow } from "./update.js";
+
+// Error safety net sabse pehle: koi galti ho to blank screen nahi,
+// dostana message + Refresh button (data safe rehta hai).
+initErrorSafety();
+// Smooth update: naya version taiyaar ho to banner, reload sirf
+// user ke tap par (chat type karte waqt kabhi auto-reload nahi).
+initUpdateFlow();
 
 // PWA install prompt index.html ke pehle inline script me pakda
 // jata hai (window.__yariInstallPrompt) taaki event miss na ho;
@@ -20,13 +29,8 @@ syncVisualViewport();
 if (window.visualViewport) window.visualViewport.addEventListener("resize", syncVisualViewport);
 window.addEventListener("orientationchange", () => setTimeout(syncVisualViewport, 150));
 
-// Service worker (offline app shell + installable).
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch((err) =>
-      console.warn("Service worker register nahi hua:", err));
-  });
-}
+// Service worker registration js/update.js me hai (smooth update
+// flow ke saath: naya version banner se, reload user ke tap par).
 
 function hideSplash() {
   const splash = document.getElementById("splash");
@@ -72,6 +76,6 @@ if (isPlaceholderConfig) {
     .then((m) => m.startApp())
     .catch((err) => {
       console.error(err);
-      showSetupScreen();
+      showFatalError();
     });
 }

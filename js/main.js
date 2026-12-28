@@ -38,6 +38,10 @@ import { loadLocalProfileImages } from "./appearance.js";
 import {
   loadAndMigratePrivateState, privateStateRef, savePrivateState,
 } from "./private-state.js";
+import { markBootOk } from "./safety.js";
+import {
+  normalizeConversation, normalizePost, normalizeStory, asArray,
+} from "./core.js";
 
 // Admin Panel lazy-load: module ek baar load hokar yaad rehta hai.
 // Sirf admin ke login par (ya panel khulne par) import hota hai.
@@ -164,6 +168,7 @@ export function startApp() {
 }
 
 function hideSplash() {
+  markBootOk(); // app khul gaya — auto-reload flag saaf ho jayega
   const splash = $("#splash");
   splash.classList.add("gone");
   setTimeout(() => splash.remove(), 450);
@@ -501,7 +506,7 @@ function subscribeAll(uid) {
     // Dosti
     sub(query(collection(db, "friendships"), where("users", "array-contains", uid), limit(500)), (snap) => {
       state.friends = new Set(
-        snap.docs.flatMap((d) => d.data().users).filter((u) => u !== uid));
+        snap.docs.flatMap((d) => asArray(d.data().users)).filter((u) => u !== uid));
       rerender();
     });
 
@@ -519,7 +524,7 @@ function subscribeAll(uid) {
 
     // Chats + groups
     sub(query(collection(db, "conversations"), where("members", "array-contains", uid), limit(200)), (snap) => {
-      state.conversations = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.conversations = snap.docs.map((d) => normalizeConversation({ id: d.id, ...d.data() }));
       rerender();
       if (isChatOpen()) refreshRoomHeader();
     });
@@ -542,12 +547,12 @@ function subscribeAll(uid) {
     };
     sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
-      audiencePosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      audiencePosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
       mergePosts();
     });
     sub(query(collection(db, "posts"), where("visibility", "==", "public"),
       limit(100)), (snap) => {
-      publicPosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      publicPosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
       mergePosts();
     }, { silent: true });
     // Stories = audience wali (dost + meri private) + PUBLIC
@@ -564,12 +569,12 @@ function subscribeAll(uid) {
     };
     sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
-      audienceStories = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      audienceStories = snap.docs.map((d) => normalizeStory({ id: d.id, ...d.data() }));
       mergeStories();
     });
     sub(query(collection(db, "stories"), where("visibility", "==", "public"),
       limit(100)), (snap) => {
-      publicStories = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      publicStories = snap.docs.map((d) => normalizeStory({ id: d.id, ...d.data() }));
       mergeStories();
     }, { silent: true });
     sub(query(collection(db, "notifications"), where("to", "==", uid),

@@ -924,6 +924,13 @@ const EN = {
   "App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.": "No one will see a download button for this post in the app. You can always download your own post.",
   "Ye choice nayi posts par lagegi. Kisi lagi hui post ko badalna ho to post ke three-dot menu se badlo.": "This choice applies to new posts. To change a post that is already up, use the post's three-dot menu.",
   "Ye choice is post par bhi lagegi aur nayi posts ka default bhi ban jayegi.": "This choice will apply to this post and also become the default for new posts.",
+  "Naya version aa gaya hai": "A new version is available",
+  "Refresh karo": "Refresh",
+  "Baad me": "Later",
+  "Kuch gadbad ho gayi": "Something went wrong",
+  "Fikr mat karo — aapka data, chats aur settings bilkul safe hain. Refresh karne se app dobara khul jayega.": "Don't worry — your data, chats and settings are completely safe. Refreshing will reopen the app.",
+  "Kuch gadbad ho gayi, lekin app chal raha hai. Dikkat rahe to refresh kar lo.": "Something went wrong, but the app is still running. Refresh if the problem continues.",
+  "App version": "App version",
 };
 
 const HI = {
@@ -1782,4 +1789,11 @@ const HI = {
   "App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.": "ऐप में किसी को इस पोस्ट का डाउनलोड बटन नहीं दिखेगा। आप खुद हमेशा अपनी पोस्ट डाउनलोड कर सकते हो।",
   "Ye choice nayi posts par lagegi. Kisi lagi hui post ko badalna ho to post ke three-dot menu se badlo.": "यह पसंद नई पोस्ट्स पर लगेगी। किसी लगी हुई पोस्ट को बदलना हो तो पोस्ट के थ्री-डॉट मेनू से बदलो।",
   "Ye choice is post par bhi lagegi aur nayi posts ka default bhi ban jayegi.": "यह पसंद इस पोस्ट पर भी लगेगी और नई पोस्ट्स का डिफ़ॉल्ट भी बन जाएगी।",
+  "Naya version aa gaya hai": "नया वर्शन आ गया है",
+  "Refresh karo": "रिफ़्रेश करो",
+  "Baad me": "बाद में",
+  "Kuch gadbad ho gayi": "कुछ गड़बड़ हो गई",
+  "Fikr mat karo — aapka data, chats aur settings bilkul safe hain. Refresh karne se app dobara khul jayega.": "फ़िक्र मत करो — आपका डेटा, चैट और सेटिंग्स बिल्कुल सुरक्षित हैं। रिफ़्रेश करने से ऐप दोबारा खुल जाएगा।",
+  "Kuch gadbad ho gayi, lekin app chal raha hai. Dikkat rahe to refresh kar lo.": "कुछ गड़बड़ हो गई, लेकिन ऐप चल रहा है। दिक्कत रहे तो रिफ़्रेश कर लो।",
+  "App version": "ऐप वर्शन",
 };

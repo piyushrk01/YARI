@@ -25,6 +25,7 @@ import {
   pickGalleryPhoto, localImageDelete, loadLocalProfileImages,
 } from "./appearance.js";
 import { THEMES, currentTheme } from "./themes.js";
+import { APP_VERSION, BUILD_DATE } from "./version.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import {
   getSettings, updateSettings,
@@ -393,6 +394,8 @@ export function renderProfile(el) {
         <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
       <button class="setting-row" data-about>${icon("info")}
         <span class="grow"><b>${t("YARI ke baare me")}</b><br><span class="muted small">${t("Features aur seemayein (limitations)")}</span></span></button>
+      <div class="setting-row">${icon("info")}
+        <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></div>
       <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
         <span class="grow"><b>${t("Logout")}</b></span></button>
     </div>

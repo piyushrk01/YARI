@@ -11,7 +11,7 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtTime, fmtAgo, fmtSize, dmId,
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
-  toggleStar, openReportModal, registerModalLayer,
+  toggleStar, openReportModal, registerModalLayer, normalizeMessage,
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
@@ -661,7 +661,7 @@ function subscribeRoom() {
     msgUnsub = onSnapshot(msgQuery, (snap) => {
       if (!room || room.convId !== convId) return;
       msgRetries = 0;
-      room.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      room.messages = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
       renderMessages();
       markMessagesRead();
     }, (err) => {

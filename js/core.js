@@ -39,6 +39,65 @@ export function esc(value) {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
+// ---- Backward compatibility (update safety) ----
+// Naya field hamesha OPTIONAL rakho aur yahan default do, taaki
+// purana cached app naye data par, aur naya app purane data par,
+// kabhi crash na ho. Naya field jodte waqt: (1) yahan normalize
+// me default, (2) rules me field optional, (3) UI me ?. / ||.
+export const asArray = (v) => (Array.isArray(v) ? v : []);
+export const asObject = (v) => (v && typeof v === "object" ? v : {});
+
+export function normalizeConversation(c) {
+  c = asObject(c);
+  return {
+    ...c,
+    members: asArray(c.members),
+    admins: asArray(c.admins),
+    type: c.type || "dm",
+    name: c.name || "",
+    lastMessage: c.lastMessage || "",
+    unread: asObject(c.unread),
+    mutedBy: asArray(c.mutedBy),
+  };
+}
+export function normalizePost(p) {
+  p = asObject(p);
+  return {
+    ...p,
+    audience: asArray(p.audience),
+    likes: asArray(p.likes),
+    commentCount: Number(p.commentCount) || 0,
+    visibility: p.visibility || "friends",
+    download: p.download || "friends",
+    text: p.text || "",
+    mediaUrl: p.mediaUrl || "",
+  };
+}
+export function normalizeStory(s) {
+  s = asObject(s);
+  return {
+    ...s,
+    audience: asArray(s.audience),
+    viewers: asArray(s.viewers),
+    visibility: s.visibility || "friends",
+    download: s.download || "friends",
+    text: s.text || "",
+    mediaUrl: s.mediaUrl || "",
+  };
+}
+export function normalizeMessage(m) {
+  m = asObject(m);
+  return {
+    ...m,
+    text: m.text || "",
+    type: m.type || "text",
+    reactions: asObject(m.reactions),
+    readBy: asArray(m.readBy),
+    deletedFor: asArray(m.deletedFor),
+    mediaUrl: m.mediaUrl || "",
+  };
+}
+
 export function initials(name) {
   const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
   return ((parts[0]?.[0] || "?") + (parts[1]?.[0] || "")).toUpperCase();
