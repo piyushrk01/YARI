@@ -666,16 +666,14 @@ function subscribeAll(uid) {
 // View lagao bina history chhede (back handler yahi bulata hai).
 function applyView(view) {
   // Tab shift animation ki direction: nav order me aage = right se,
-  // peeche = left se (CSS .view-enter-* classes).
+  // peeche = left se. Class CONTENT render hone ke BAAD lagti hai:
+  // pehle lagane par naya content aate-aate animation ka bada hissa
+  // nikal jata tha aur shift dikhta hi nahi tha.
   const order = NAV.map((n) => n.id);
   const from = order.indexOf(state.view);
   const to = order.indexOf(view);
-  const viewEl = $("#view");
-  if (viewEl && from !== -1 && to !== -1 && from !== to) {
-    viewEl.classList.remove("view-enter-right", "view-enter-left");
-    void viewEl.offsetWidth;
-    viewEl.classList.add(to > from ? "view-enter-right" : "view-enter-left");
-  }
+  const dirClass = (from !== -1 && to !== -1 && from !== to)
+    ? (to > from ? "view-enter-right" : "view-enter-left") : null;
   state.view = view;
   closeChatRoom({ keepHistory: true });
   // Refresh restore: ab is tab par hain (chat/profile band).
@@ -684,6 +682,32 @@ function applyView(view) {
   renderView();
   $("#view").scrollTop = 0;
   window.scrollTo(0, 0);
+  if (dirClass) {
+    const viewEl = $("#view");
+    viewEl.classList.remove("view-enter-right", "view-enter-left");
+    void viewEl.offsetWidth; // reflow: wahi direction dobara bhi chale
+    viewEl.classList.add(dirClass);
+    viewEl.addEventListener("animationend",
+      () => viewEl.classList.remove(dirClass), { once: true });
+  }
+}
+
+// Upar logo par tap = fast refresh: poora page reload NAHI, sirf
+// data dobara sync (Firestore jagao) + current view re-render +
+// upar scroll. Spam guard: 1.2s me dobara nahi.
+let lastLogoRefresh = 0;
+function logoRefresh(btn) {
+  const now = Date.now();
+  if (now - lastLogoRefresh < 1200) return;
+  lastLogoRefresh = now;
+  enableNetwork(db).catch(() => {});
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderShell(); // header dobara banta hai — spin naye logo par lagao
+  renderView();
+  const logo = $("[data-header-logo]") || btn;
+  logo.classList.remove("brand-spin");
+  void logo.offsetWidth;
+  logo.classList.add("brand-spin");
 }
 
 // User ke tap se navigation: nayi history entry push hoti hai taaki
@@ -706,7 +730,7 @@ function renderShell() {
   if (!state.profile) return;
   const notifCount = unreadNotifCount();
   $("#app-header").innerHTML = `
-    <div class="brand"><img src="icons/icon-192.png" alt="" /><span>YARI</span></div>
+    <button type="button" class="brand brand-btn" data-header-logo aria-label="${esc(t("Refresh karo"))}"><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>
     <div class="header-spacer"></div>
     <button class="icon-btn" data-header-search aria-label="${t("Dost search karo")}">${icon("search")}</button>
     <button class="icon-btn" data-header-theme aria-label="${t("Theme badlo")}">${icon("palette")}</button>
@@ -714,6 +738,7 @@ function renderShell() {
       ${icon("bell")}${notifCount ? `<span class="badge">${notifCount > 99 ? "99+" : notifCount}</span>` : ""}
     </button>
     <button class="icon-btn" data-header-profile aria-label="${t("Meri profile")}">${avatarHTML(state.profile, "sm")}</button>`;
+  $("[data-header-logo]").onclick = (e) => logoRefresh(e.currentTarget);
   $("[data-header-search]").onclick = () => navigate("friends");
   $("[data-header-theme]").onclick = openThemePicker;
   // Header me Admin Panel ka button jaan-bujh kar NAHI hai — screen

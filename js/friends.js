@@ -161,18 +161,23 @@ export function openUserProfile(uid) {
             : ""}
       </div>`).join("");
   const { root, close } = openModal(`
-    <div style="text-align:center">
-      ${full && p.coverURL ? `<div class="cover profile-cover" style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"></div>` : ""}
+    <div class="user-profile">
+      ${full ? `<div class="cover profile-cover"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>` : ""}
+      <div class="user-profile-body${full ? " has-cover" : ""}">
       <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
       <div class="profile-name">${esc(p.name)}</div>
-      <div class="muted">@${esc(p.username)}${full && p.pronouns ? ` · ${esc(p.pronouns)}` : ""}${online ? ` · ${t("online")}` : ""}</div>
-      <div class="muted small" style="margin-top:4px">${isPublicProfile(p)
-        ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
+      <div class="profile-username">@${esc(p.username)}${full && p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
+      <div class="profile-chips">
+        <span class="profile-chip">${isPublicProfile(p)
+          ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
+        ${online ? `<span class="profile-chip online-chip"><i></i>${t("online")}</span>` : ""}
+        ${full && p.createdAt ? `<span class="profile-chip">${esc(t("YARI par {time} se hai", { time: fmtAgo(p.createdAt) }))}</span>` : ""}
+      </div>
       ${full ? `
-      ${p.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
-      ${p.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(p.bio)}</p>` : ""}
+      ${p.about ? `<div class="profile-about">${esc(p.about)}</div>` : ""}
+      ${p.bio ? `<p class="profile-bio">${esc(p.bio)}</p>` : ""}
       ${socialLinksHTML(p)}
-      ${p.createdAt ? `<div class="muted small" style="margin:10px 0 18px">${esc(t("YARI par {time} se hai", { time: fmtAgo(p.createdAt) }))}</div>` : `<div style="margin-bottom:18px"></div>`}
+      <div style="margin-bottom:16px"></div>
       ` : `
       <div class="locked-profile">${icon("lock")}
         <b>${t("Ye profile private hai.")}</b>
@@ -184,6 +189,7 @@ export function openUserProfile(uid) {
       ${theirPosts.length ? `<div style="text-align:left">${postRows}</div>`
         : `<div class="empty">${t("Abhi koi post nahi hai.")}</div>`}` : ""}
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>
+      </div>
     </div>`, {
     hash: `#/user/${uid}`,
     // Band hone par route se profile hatao — lekin Message dabakar

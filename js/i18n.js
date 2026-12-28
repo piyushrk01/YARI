@@ -69,6 +69,8 @@ export function t(key, params) {
 
 // Dictionaries neeche hain — key Hinglish, value English/Hindi.
 const EN = {
+  "Bio aur social links": "Bio and social links",
+  "Bio + social links": "Bio + social links",
   "Pronouns": "Pronouns",
   "Jaise: he/him, she/her, they/them": "For example: he/him, she/her, they/them",
   "Optional hai — profile par username ke saath dikhega.": "Optional — it will show on your profile next to your username.",
@@ -990,6 +992,8 @@ const EN = {
 };
 
 const HI = {
+  "Bio aur social links": "बायो और सोशल लिंक",
+  "Bio + social links": "बायो + सोशल लिंक",
   "Pronouns": "सर्वनाम (Pronouns)",
   "Jaise: he/him, she/her, they/them": "जैसे: he/him, she/her, they/them",
   "Optional hai — profile par username ke saath dikhega.": "वैकल्पिक है — प्रोफ़ाइल पर यूज़रनेम के साथ दिखेगा।",

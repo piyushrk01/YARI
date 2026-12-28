@@ -339,18 +339,23 @@ export function renderProfile(el) {
           <span class="avatar-cam">${icon("camera")}</span>
         </button>
         <div class="profile-name">${esc(p.name)}</div>
-        <div class="muted">@${esc(p.username)}${p.pronouns ? ` · ${esc(p.pronouns)}` : ""}</div>
-        <div class="muted small" style="margin-top:4px">${settings.privacy?.profileVisibility === "public"
-          ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
-        ${p.about ? `<p style="margin-top:10px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
-        ${p.bio ? `<p style="margin-top:6px;line-height:1.55">${esc(p.bio)}</p>` : ""}
+        <div class="profile-username">@${esc(p.username)}${p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
+        <div class="profile-chips">
+          <span class="profile-chip">${settings.privacy?.profileVisibility === "public"
+            ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
+        </div>
+        ${p.about ? `<div class="profile-about">${esc(p.about)}</div>` : ""}
+        ${p.bio ? `<p class="profile-bio">${esc(p.bio)}</p>` : ""}
         ${socialLinksHTML(p)}
         <div class="profile-stats">
           <div><b>${state.friends.size}</b><span>${t("Dost")}</span></div>
           <div><b>${myPosts.length}</b><span>${t("Posts")}</span></div>
           <div><b>${esc(joined)}</b><span>${t("YARI par")}</span></div>
         </div>
-        <button class="btn btn-primary btn-block" data-edit-profile style="margin-top:16px">${icon("edit")} ${t("Profile badlo")}</button>
+        <div class="profile-actions">
+          <button class="btn btn-primary grow" data-edit-profile>${icon("edit")} ${t("Profile badlo")}</button>
+          <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
+        </div>
       </div>
     </div>
 
@@ -470,7 +475,9 @@ export function renderProfile(el) {
     state.posts = original;
   }
 
-  $("[data-edit-profile]", el).onclick = openEditProfile;
+  $("[data-edit-profile]", el).onclick = () => openEditProfile();
+  // Bio/social seedha kholo — dhundhna na pade.
+  $("[data-edit-bio]", el).onclick = () => openEditProfile(true);
   // Cover / profile photo par tap = gallery se badlo (menu khulta hai).
   $$("[data-cover-change]", el).forEach((b) => b.onclick = () => openImageMenu("cover"));
   $("[data-photo-change]", el).onclick = () => openImageMenu("photo");
@@ -600,7 +607,7 @@ function openImageMenu(kind) {
   };
 }
 
-function openEditProfile() {
+function openEditProfile(focusBio = false) {
   const p = state.profile;
   const { root, close } = openModal(`
     <div class="modal-title">${t("Profile badlo")}</div>
@@ -612,15 +619,18 @@ function openEditProfile() {
     <div class="field"><label>${t("About / status")}</label>
       <input class="input" data-p-about maxlength="80" placeholder="${esc(t("Jaise: Busy hoon, baad me baat karte hain"))}" value="${esc(p.about || "")}" />
       <div class="hint">${t("Ye doston ko aapki profile aur chat info me dikhega.")}</div></div>
-    <div class="field"><label>${t("Bio")}</label>
-      <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(p.bio || "")}</textarea></div>
-    <div class="field"><label>${t("Pronouns")}</label>
-      <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(p.pronouns || "")}" />
-      <div class="hint">${t("Optional hai — profile par username ke saath dikhega.")}</div></div>
-    <div class="field"><label>${t("Dusre social media links")}</label>
+    <div class="bio-card" data-bio-card>
+      <div class="bio-card-title">${icon("globe")} ${t("Bio aur social links")}</div>
+      <div class="field"><label>${t("Bio")}</label>
+        <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(p.bio || "")}</textarea></div>
+      <div class="field"><label>${t("Pronouns")}</label>
+        <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(p.pronouns || "")}" />
+        <div class="hint">${t("Optional hai — profile par username ke saath dikhega.")}</div></div>
+      <div class="bio-social-head">${t("Dusre social media links")}</div>
+      <div class="hint" style="margin-bottom:10px">${esc(t("Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.", { count: MAX_SOCIAL_LINKS }))}</div>
       <div data-social-rows></div>
-      <button type="button" class="btn btn-ghost btn-block" data-social-add>${t("+ Link jodo")}</button>
-      <div class="hint">${esc(t("Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.", { count: MAX_SOCIAL_LINKS }))}</div></div>
+      <button type="button" class="btn btn-ghost btn-block social-add-btn" data-social-add>${t("+ Link jodo")}</button>
+    </div>
     <div class="field"><label>${t("Profile photo")}</label>
       <div class="profile-photo-actions">
         <button type="button" class="btn btn-ghost" data-p-photo-btn>${icon("image")} ${t("Gallery se photo lagao")}</button>
@@ -681,8 +691,19 @@ function openEditProfile() {
     $("[data-social-add]", root).disabled =
       socialRows.children.length >= MAX_SOCIAL_LINKS;
   };
-  normalizeSocialLinks(p.socialLinks).forEach(addSocialRow);
+  const savedLinks = normalizeSocialLinks(p.socialLinks);
+  if (savedLinks.length) savedLinks.forEach(addSocialRow);
+  else addSocialRow(); // khaali row pehle se — feature bina dhundhe dikhe
   $("[data-social-add]", root).onclick = () => addSocialRow();
+  if (focusBio) {
+    // Profile ke "Bio + social links" button se aaye hain:
+    // Bio card tak scroll karke highlight karo.
+    requestAnimationFrame(() => {
+      const card = $("[data-bio-card]", root);
+      card?.scrollIntoView({ behavior: "smooth", block: "start" });
+      card?.classList.add("bio-card-flash");
+    });
+  }
 
   const galleryPhoto = async (kind) => {
     try { if (await changeProfileImage(kind)) close(); }
