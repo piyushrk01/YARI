@@ -1049,7 +1049,9 @@ function messageHTML(m, conv) {
     } else if (m.type === "photo" && m.mediaUrl) {
       media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" />`;
     } else if (m.type === "video" && m.mediaUrl) {
-      media = `<video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" controls playsinline preload="none"></video>`;
+      media = `<button type="button" class="msg-media-wrap" data-view-media="${esc(m.id)}" aria-label="${esc(t("Video"))}">
+        <video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" playsinline preload="none" tabindex="-1"></video>
+        <span class="msg-play-badge">${icon("play")}</span></button>`;
     } else if (m.type === "voice" && m.mediaUrl) {
       media = `<div class="voice-row">${icon("mic")}
         <audio src="${esc(m.mediaUrl)}" controls preload="metadata" aria-label="${esc(t("Voice message"))}"></audio>
@@ -1312,10 +1314,15 @@ function renderMessages() {
       renderMessages();
     };
   });
-  $$("[data-view-media]", holder).forEach((img) => {
-    img.onclick = () => {
-      const m = room.messages.find((x) => x.id === img.dataset.viewMedia);
-      if (m) openMediaViewer(m.mediaUrl, "photo", convTitle(conv), m.fileName);
+  $$("[data-view-media]", holder).forEach((el) => {
+    el.onclick = () => {
+      const m = room.messages.find((x) => x.id === el.dataset.viewMedia);
+      // View-once yahan kabhi nahi aata (uska alag button hai);
+      // download sirf normal media par, view-once par kabhi nahi.
+      if (m && !m.viewOnce) {
+        openMediaViewer(m.mediaUrl, m.type === "video" ? "video" : "photo",
+          convTitle(conv), m.fileName);
+      }
     };
   });
   $$("[data-view-once]", holder).forEach((btn) => {
@@ -1576,14 +1583,14 @@ function confirmAndSendFiles(files) {
   } catch (err) { toast(err.message, true); return; }
   const previews = valid.map(({ file, kind }) => {
     const url = URL.createObjectURL(file);
-    if (kind === "photo") return `<img src="${url}" alt="" style="width:100%;border-radius:12px;max-height:260px;object-fit:cover" />`;
-    if (kind === "video") return `<video src="${url}" controls playsinline style="width:100%;border-radius:12px;max-height:260px"></video>`;
+    if (kind === "photo") return `<img src="${url}" alt="" />`;
+    if (kind === "video") return `<video src="${url}" controls playsinline></video>`;
     return `<div class="file-chip" style="background:var(--surface-2)">${icon("file")}<span>${esc(file.name)}<br><span class="small muted">${esc(fmtSize(file.size))}</span></span></div>`;
-  }).join('<div style="height:10px"></div>');
+  }).join("");
   const canViewOnce = valid.length === 1 && ["photo", "video"].includes(valid[0].kind);
   const { root, close } = openModal(`
     <div class="modal-title">${esc(valid.length > 1 ? t("{count} files bhejo", { count: valid.length }) : t("Bhejne se pehle dekho"))}</div>
-    ${previews}
+    <div class="attach-preview-grid">${previews}</div>
     <div class="field" style="margin-top:14px"><label>${esc(t("Caption (optional)"))}</label>
       <input class="input" data-caption placeholder="${esc(t("Kuch likhna hai iske saath?"))}" /></div>
     ${canViewOnce ? `

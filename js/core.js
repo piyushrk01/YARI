@@ -344,23 +344,98 @@ export function canDownloadMedia(item) {
 }
 
 // Photo/video full-screen viewer (download button ke saath, agar
-// allowDownload false ho to button nahi dikhta).
+// allowDownload false ho to button nahi dikhta — permission caller
+// tay karta hai, jaise feed/profile me canDownloadMedia).
+// Photo par double-tap/double-click aur pinch se zoom, zoom hone
+// par drag se ghumao; bina zoom ke neeche swipe ya band (X) button
+// ya phone ka back — teeno se band hota hai.
 export function openMediaViewer(url, type, title = "", fileName = "", opts = {}) {
   const root = $("#modal-root");
-  const media = type === "video"
+  const isVideo = type === "video";
+  const media = isVideo
     ? `<video src="${esc(url)}" controls autoplay playsinline></video>`
-    : `<img src="${esc(url)}" alt="${esc(title)}" />`;
+    : `<img src="${esc(url)}" alt="${esc(title)}" draggable="false" />`;
   root.innerHTML = `
     <div class="viewer">
       <div class="viewer-head">
-        <button class="icon-btn" data-close aria-label="${t("Band karo")}">${icon("back")}</button>
+        <button class="icon-btn viewer-close" data-close aria-label="${esc(t("Band karo"))}">${icon("close")}</button>
         <div class="grow ellipsis"><b>${esc(title)}</b></div>
-        ${opts.allowDownload === false ? "" : `<a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${t("Original download karo")}</a>`}
+        ${opts.allowDownload === false ? "" : `<a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${esc(t("Original download karo"))}</a>`}
       </div>
-      <div class="viewer-body">${media}</div>
+      <div class="viewer-body${isVideo ? "" : " viewer-zoom"}">${media}</div>
     </div>`;
   const close = registerModalLayer(() => { root.innerHTML = ""; });
   $("[data-close]", root).onclick = close;
+  if (isVideo) return;
+
+  const body = $(".viewer-body", root);
+  const img = $("img", body);
+  let scale = 1, tx = 0, ty = 0;
+  const pointers = new Map();
+  let pinchDist = 0, pinchScale = 1, moved = 0, lastTap = 0;
+  let startX = 0, startY = 0, startTx = 0, startTy = 0;
+
+  const apply = () => {
+    const r = img.getBoundingClientRect();
+    const maxX = Math.max(0, (r.width / scale) * (scale - 1) / 2);
+    const maxY = Math.max(0, (r.height / scale) * (scale - 1) / 2);
+    tx = Math.min(maxX, Math.max(-maxX, tx));
+    ty = Math.min(maxY, Math.max(-maxY, ty));
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    img.classList.toggle("zoomed", scale > 1.01);
+  };
+  const setScale = (next) => {
+    scale = Math.min(4, Math.max(1, next));
+    if (scale <= 1.01) { scale = 1; tx = 0; ty = 0; }
+    apply();
+  };
+
+  body.addEventListener("pointerdown", (e) => {
+    body.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) {
+      startX = e.clientX; startY = e.clientY;
+      startTx = tx; startTy = ty; moved = 0;
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinchDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      pinchScale = scale;
+    }
+  });
+  body.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      moved = 99;
+      setScale(pinchScale * dist / pinchDist);
+    } else if (pointers.size === 1) {
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      moved = Math.max(moved, Math.hypot(dx, dy));
+      if (scale > 1.01) { tx = startTx + dx; ty = startTy + dy; apply(); }
+    }
+  });
+  const endPointer = (e) => {
+    const wasSingle = pointers.size === 1 && pointers.has(e.pointerId);
+    const dy = e.clientY - startY, dx = e.clientX - startX;
+    pointers.delete(e.pointerId);
+    if (!wasSingle) return;
+    // Bina zoom ke neeche swipe = band.
+    if (scale <= 1.01 && dy > 90 && dy > Math.abs(dx) * 1.5) { close(); return; }
+    // Double-tap / double-click = zoom on/off.
+    if (moved < 12) {
+      const now = Date.now();
+      if (now - lastTap < 350) { lastTap = 0; setScale(scale > 1.01 ? 1 : 2.5); }
+      else lastTap = now;
+    }
+  };
+  body.addEventListener("pointerup", endPointer);
+  body.addEventListener("pointercancel", (e) => pointers.delete(e.pointerId));
+  body.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    setScale(scale * (e.deltaY < 0 ? 1.15 : 0.87));
+  }, { passive: false });
 }
 
 // In-app notification banata hai (dusre user ke liye).
@@ -423,6 +498,7 @@ const ICON_PATHS = {
   send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
   dots: '<circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.5" cy="10" r="1.8"/><path d="m5 19 5-5 3 3 3-3 3 3"/>',
   video: '<rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3"/>',
