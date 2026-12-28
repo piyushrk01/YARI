@@ -5,12 +5,9 @@
 import { isPlaceholderConfig } from "./firebase-config.js";
 import { t, applyLanguage, getLanguage } from "./i18n.js";
 
-// PWA install prompt pakdo (Profile > shortcut me kaam aayega).
-window.__yariInstallPrompt = null;
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  window.__yariInstallPrompt = e;
-});
+// PWA install prompt index.html ke pehle inline script me pakda
+// jata hai (window.__yariInstallPrompt) taaki event miss na ho;
+// one-click install ka kaam js/install.js karta hai.
 
 // Phone keyboard khulne par chat composer keyboard ke peeche na chhupe:
 // visual viewport ki asal height CSS variable me rakho (iOS Safari ke liye
