@@ -1,12 +1,12 @@
 # YARI — Doston ke liye private social app
 
-**YARI ek private, friends-only social aur chatting web app hai** — chat,
+**YARI ek social aur chatting web app hai** — chat,
 photo, video, voice message, groups, feed aur stories, sirf aapke apne
 doston ke circle ke liye. Ye browser (Chrome) me chalta hai, phone ki home
 screen par app jaisa shortcut ban jata hai, aur koi app store se download
 karne ki zaroorat nahi hai.
 
-> **YARI** is a private social networking and messaging web app for a small
+> **YARI** is a social networking and messaging web app for a small
 > circle of friends. It runs in the browser as an installable PWA, keeps each
 > user's data on their own device first (local-first), and syncs through
 > Firebase so messages reach friends in real time. Media is stored on
@@ -128,7 +128,7 @@ badlein. Choice device par aur account me dono jagah save hoti hai:
   me se koi bhi language choose kar sakte hain — poora app (chat, feed,
   settings, admin panel, dates/times) usi language me ho jata hai
 - **Settings hamesha save rehti hain:** language, theme, privacy
-  (last seen / search me dikhna), notification pasand aur chat pasand
+  (profile Public/Private, last seen / search me dikhna), notification pasand aur chat pasand
   (Enter se bhejna, read receipts, disappearing default) — ye sab
   **device par bhi** aur **account me bhi** (`users/{uid}.settings`)
   save hota hai. Kitni bhi baar logout/login karo, dusre phone par
@@ -175,8 +175,22 @@ bade video soch-samajh kar bhejein — free storage/bandwidth jaldi bharta hai.
   admin ke liye group delete
 
 ### Feed aur stories
-- **Friends-only feed:** text / photo / video posts (original quality,
-  download link ke saath), like, comment + replies, post dost ko share
+- **Feed:** text / photo / video posts (original quality, download link
+  ke saath), like, comment + replies, post dost ko share. Har post
+  **Public** (sab logged-in users) ya **Sirf dost** ho sakti hai —
+  composer me choice milti hai, default aapki profile privacy se aata hai
+- **Profile Public / Private (user ke haath me):** Settings → Privacy
+  se choose karo. **Profile photo hamesha sabko dikhti hai** (dost ho ya
+  na ho). Public profile par koi bhi logged-in user cover, about aur
+  public posts dekh sakta hai; Private par non-friends ko sirf photo,
+  naam aur username dikhta hai (locked notice + friend request button).
+  Default **Private** hai. Profile choice badalne se purani posts nahi
+  badalti — sirf nayi posts ka default badalta hai. Stories hamesha
+  sirf doston ke liye rehti hain
+- **Phone back button / swipe-back:** app band nahi hoti — pehle
+  khula modal/picker band hota hai, phir chat room se chat list, phir
+  pichla tab, phir Home. Sirf Home par back dabane se app band hogi
+  (installed PWA aur Chrome tab dono me)
 - **Stories:** photo, video ya text — **24 ghante** me khud gayab; viewers
   list, private reply, original download
 - Kisi post/message par **Report** — shikayat seedha admin ko jaati hai
@@ -291,6 +305,11 @@ Admin ye sab kar sakta hai:
   mushkil hai (random public ID), lekin bahut private cheezein soch kar
   bhejein. View-once par download link nahi milta, lekin screenshot ya
   screen recording rokna browser me possible nahi hai.
+- **Public post / public profile** ka matlab hai YARI ke sab logged-in
+  users use dekh sakte hain (bina login wale nahi). Private profile ke
+  cover/about aur friends-only posts Firestore rules se bhi band hain —
+  sirf audience padh sakti hai. Profile photo jaan-bujh kar sabko
+  dikhti hai.
 - Password Firebase Auth ke paas surakshit (hashed) rehta hai; app ya
   admin use dekh nahi sakta.
 
@@ -439,7 +458,7 @@ icons/                      App icons
 | `conversations/{id}/messages/{id}` | Message: text/type, mediaUrl + mediaPublicId + fileName/fileSize, voice duration, poll (question/options/votes), viewOnce/viewedBy, replyTo, reactions, readBy, expiresAt |
 | `conversations/{id}/typing/{uid}` | Typing indicator |
 | `inviteCodes/{code}` | Group invite code → convId |
-| `posts/{id}` + `comments` | Feed post (audience, likes) aur comments/replies |
+| `posts/{id}` + `comments` | Feed post (audience, **visibility: public/friends** — purani post bina field ke = friends, likes) aur comments/replies (comments parent post jaisi visibility) |
 | `stories/{id}` | 24-ghante story (audience, viewers, expiresAt) |
 | `notifications/{id}` | In-app notifications |
 | `reports/{id}` | User reports (sirf admin padhta hai) |

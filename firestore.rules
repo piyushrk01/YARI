@@ -9,7 +9,14 @@ rules_version = '2';
 //    badal aur delete kar sakta hai.
 //  - BANNED user (users/{uid}.banned == true) naya content
 //    (message/post/story/comment/request) nahi bana sakta.
-//  - Chat/group sirf members; feed/stories sirf audience.
+//  - Chat/group sirf members; stories sirf audience (dost).
+//  - Posts: visibility "public" ho to koi bhi logged-in user
+//    padh sakta hai; "friends" (ya purani post bina field ke)
+//    sirf audience (author + dost). Comments parent post jaisi.
+//  - Profile photo sab logged-in users ko dikhti hai (users read
+//    signedIn hai); cover/about/posts ki public/private pasand
+//    app level par hai (privacy.profileVisibility), posts ki
+//    asal suraksha upar wali visibility rule se hai.
 //  - Reports sirf admin padhta hai; announcement sirf admin
 //    banata hai, sab padhte hain.
 //  - Group invite: bina sahi code (inviteCodes doc) jaane koi
@@ -243,31 +250,40 @@ service cloud.firestore {
       }
     }
 
-    // ---- Feed posts (audience = author + dost) ----
+    // ---- Feed posts (public ya sirf dost) ----
+    // visibility: "public" = sab logged-in users; "friends" ya
+    // field hi na ho (purani posts) = sirf audience (author+dost).
+    function postReadable(data) {
+      return signedIn()
+        && (data.get('visibility', 'friends') == 'public'
+            || request.auth.uid in data.audience);
+    }
     match /posts/{postId} {
-      allow read: if isAdmin()
-        || (signedIn() && request.auth.uid in resource.data.audience);
+      allow read: if isAdmin() || postReadable(resource.data);
       allow create: if canCreate()
         && request.resource.data.authorId == request.auth.uid
-        && request.auth.uid in request.resource.data.audience;
-      // Like/comment-count audience wala koi bhi; baaki sirf author.
+        && request.auth.uid in request.resource.data.audience
+        && request.resource.data.get('visibility', 'friends')
+             in ['public', 'friends'];
+      // Author sab badal sakta hai (visibility bhi). Baaki jo post
+      // padh sakte hain (dost ya public post par koi bhi) sirf
+      // likes/commentCount badal sakte hain — text, media,
+      // audience, visibility nahi.
       allow update: if isAdmin()
-        || (signedIn()
-          && request.auth.uid in resource.data.audience
-          && (resource.data.authorId == request.auth.uid
-              || (request.resource.data.text == resource.data.text
-                  && request.resource.data.authorId == resource.data.authorId
-                  && request.resource.data.audience == resource.data.audience)));
+        || (signedIn() && resource.data.authorId == request.auth.uid)
+        || (postReadable(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['likes', 'commentCount']));
       allow delete: if isAdmin()
         || (signedIn() && resource.data.authorId == request.auth.uid);
 
       match /comments/{commentId} {
+        // Comments parent post jaisi hi visibility rakhte hain.
         allow read: if isAdmin()
-          || (signedIn()
-            && request.auth.uid in get(/databases/$(database)/documents/posts/$(postId)).data.audience);
+          || postReadable(get(/databases/$(database)/documents/posts/$(postId)).data);
         allow create: if canCreate()
           && request.resource.data.authorId == request.auth.uid
-          && request.auth.uid in get(/databases/$(database)/documents/posts/$(postId)).data.audience;
+          && postReadable(get(/databases/$(database)/documents/posts/$(postId)).data);
         allow delete: if isAdmin()
           || (signedIn() && resource.data.authorId == request.auth.uid);
         allow update: if isAdmin();
