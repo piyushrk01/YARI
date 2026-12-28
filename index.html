@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>YARI — Private app for friends</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://res.cloudinary.com https://lh3.googleusercontent.com; media-src 'self' blob: https://res.cloudinary.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://www.gstatic.com https://api.cloudinary.com https://res.cloudinary.com wss://*.firebaseio.com; frame-src https://*.firebaseapp.com https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="description" content="YARI: private chat, photos, videos, groups, feed and stories for friends. Open in Chrome and add it to your home screen." />
   <meta name="theme-color" content="#0d0d1a" />
   <link rel="manifest" href="manifest.webmanifest" />
@@ -31,6 +33,25 @@
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
+  <link rel="preload" as="image" href="icons/icon-192.png" />
+  <link rel="modulepreload" href="js/app.js" />
+  <link rel="modulepreload" href="js/main.js" />
+  <link rel="modulepreload" href="js/core.js" />
+  <link rel="modulepreload" href="js/i18n.js" />
+  <link rel="modulepreload" href="js/firebase-init.js" />
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js" crossorigin />
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js" crossorigin />
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js" crossorigin />
+  <style>
+    /* Critical splash CSS inline: CSS file aane se pehle hi splash
+       sahi dikhe (blank/flash nahi). Baaki design styles.css me hai. */
+    body{margin:0;background:#0d0d1a;font-family:system-ui,sans-serif}
+    .splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#0d0d1a;color:#fff;z-index:99}
+    .splash-logo{width:96px;height:96px;border-radius:24px}
+    .splash-name{font-size:34px;font-weight:800;letter-spacing:4px}
+    .splash-tag{opacity:.7;font-size:14px}
+    .hidden{display:none!important}
+  </style>
   <link rel="stylesheet" href="css/styles.css" />
   <script>
     // Theme/language flash rokne ke liye: saved pasand pehle hi laga do.

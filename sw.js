@@ -8,7 +8,7 @@
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
 
-const SHELL_CACHE = "yari-shell-v25";
+const SHELL_CACHE = "yari-shell-v27";
 const SDK_CACHE = "yari-sdk-v1";
 const MEDIA_CACHE = "yari-media-v1";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
@@ -39,6 +39,8 @@ const SHELL = [
   // user ke phone par admin code download hi nahi hota.
   "./js/private-state.js",
   "./js/i18n.js",
+  "./js/i18n-en.js",
+  "./js/i18n-hi.js",
   "./js/settings.js",
   "./js/devices.js",
   "./js/install.js",

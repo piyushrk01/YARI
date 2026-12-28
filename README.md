@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.5.1
+- **Current version:** 1.6.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -51,8 +51,10 @@ restored identically across them:
 3. **Google sign-in** — one tap with a Google account (popup, with a
    redirect fallback where popups do not open).
 
-- **Email is required for every user**, new or old. It is saved on the
-  profile (`users/{uid}.email`), and one email can belong to only one
+- **Email is required for every user**, new or old. It is saved in the
+  private state document (`users/{uid}/private/state`, readable only by
+  the owner and admin — never in the public profile), and one email can
+  belong to only one
   account (enforced with an `emails/{emailLower}` reservation document).
   First-time email/Google users pick a unique username and name, then go
   straight into the app.

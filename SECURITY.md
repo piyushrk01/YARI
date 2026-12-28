@@ -1,0 +1,199 @@
+# YARI — Security Plan and Review Status
+
+Status: **pre-launch. Do not treat this as a professional security
+audit.** This document records the security requirements, the risks
+found in a code/rules review, what was fixed in code, and the open
+items that need an independent professional review before a public
+launch beyond a small friends circle.
+
+No secrets or personal details are recorded here. Public web config
+values (Firebase web API key, media cloud name, unsigned upload
+preset) are identifiers the browser must know; they are not secrets,
+and security must come from rules and server-side checks, not from
+hiding them.
+
+## 1. Assets to protect
+
+1. User accounts (login, password reset, session, devices).
+2. Private chats and groups (text, media, membership).
+3. Media files (photos, videos, voice, documents, stories).
+4. The database (profiles, posts, stories, reports, settings).
+5. Administrative access (who is admin, what admin can do).
+6. Service availability (free-plan quotas, abuse, spam, cost).
+
+## 2. Security requirements
+
+- Only signed-in users can read app data; nothing is world-readable
+  except the static site files themselves.
+- A user can only modify their own profile, and can never grant
+  themselves privileges (admin, verified badge, un-ban).
+- Chat/group data is readable only by members (and admin).
+- Private settings, blocked lists, starred messages and chat
+  preferences are readable only by the owner (and admin).
+- Reports are readable only by admin; the reported user is never
+  told who reported them or who acted.
+- Admin identity must not leak through data other users can read.
+- User-supplied text must never execute as code in another user's
+  browser (XSS), and user-supplied links must never use dangerous
+  URL schemes.
+- Media links must not be guessable secrets; download permission is
+  a product rule, not a security boundary, and must be described
+  honestly as such.
+- Abuse (spam, quota exhaustion, oversized documents, fake
+  notifications) must be limited by rules, not only by the UI.
+- Deleted/expired content must actually leave the database on the
+  documented schedule (stories 24 h, chat retention 1–15 days).
+
+## 3. Current architecture (summary)
+
+- Static PWA on GitHub Pages; Firebase Auth + Firestore (free
+  Spark plan); media on a free Cloudinary account via unsigned
+  uploads; no custom server.
+- Firestore rules are the main authorization layer. The admin panel
+  is lazy-loaded only for admins, but hiding UI is not security —
+  rules enforce admin-only actions.
+- Local-first cache on each device (Firestore persistent cache).
+
+## 4. Risks found and fixed in code (v1.6.0 review)
+
+| Area | Finding | Fix |
+|---|---|---|
+| Group membership | Any member could remove other members or rewrite the admin list via a direct database write | Rules: members can only be added, or you remove yourself; only group admins remove others or change admins; `createdBy`/`type` immutable |
+| Messages | A non-sender member could change another member's message media/type; sender could rewrite identity fields | Rules: sender/media/type/timestamp immutable; non-sender may only touch reactions/read/deleted-for/viewed/poll/keep flags |
+| Posts | Author could change audience/media after posting; others could rewrite the whole likes list | Rules: author/audience/media immutable; likes/comment count change by at most one |
+| Document size | No size limits — one account could write huge documents and burn the free quota | Rules: text/name/bio/note size caps on profiles, messages, posts, comments, stories, notifications, reports, announcements |
+| Media URLs | A crafted document could point media at an arbitrary external URL (tracking, dangerous schemes on download) | Rules: media URLs must be empty or on the media CDN domain (profile photo may also be the Google avatar domain) |
+| Notifications | Any signed-in user could create fake notifications of any type/content | Rules: fixed type list, size caps, cannot notify yourself, `read` must start false |
+| Friend requests | Request document id was not tied to sender/recipient | Rules: id must be `sender_recipient` |
+| Blue tick | Request could carry a spoofed username; 7-day retry after rejection was UI-only | Rules: username must match the real profile, timestamps must be server time, retry blocked for 7 days in rules; approve/remove now atomic (batch) |
+| Invite codes | Group invite codes used a non-cryptographic random source and were 8 chars | Crypto-random 12-char codes |
+| Browser hardening | No Content-Security-Policy | CSP meta tag (self + Firebase/Google Fonts/media CDN only) and `referrer: no-referrer` |
+
+Already in place before this review: `esc()` escaping on all
+user text rendered via `innerHTML` (spot-checked across chat, feed,
+profile, admin, notifications), social-link URL validation
+(dangerous schemes and embedded passwords rejected, re-validated on
+render), username/email list queries blocked (single get only),
+announcements cannot carry the admin uid, verified/banned flags
+admin-only, banned users cannot create content, story/post
+visibility enforced in rules, view-once not forwardable/star-able.
+
+## 5. Open risks — need decisions / professional review
+
+These are **not fixed** and must be resolved or explicitly accepted
+before public launch:
+
+1. **No end-to-end encryption.** Chat content is readable by the
+   project owner/admin (Admin Panel and Firebase Console). This is
+   a product decision that must be disclosed to users plainly.
+   E2EE would be a major redesign.
+2. ~~Email addresses readable by any signed-in user.~~ **Fixed in
+   v1.6.1:** email moved to the private state document
+   (`users/{uid}/private/state`, owner + admin only). New profiles
+   never write email to the public profile; rules reject adding or
+   changing email there. Existing profiles are migrated and scrubbed
+   on first login with the new version (private copy first, then
+   public fields deleted — no data loss). Until a given user logs in
+   with the new version, their old public email remains until
+   scrubbed; admin can also scrub manually in the Console. The
+   `emails/{emailLower}` reservation remains get-only (no listing),
+   so an attacker who already knows an email can confirm it is
+   registered, but cannot enumerate emails.
+3. **Unsigned media uploads (partially mitigated v1.6.1).** Anyone
+   who extracts the public preset can still upload directly to the
+   media account, bypassing the app, and consume free quota or host
+   abusive content. **This cannot be fully closed without a server**
+   (signed uploads). App-side mitigations now in place: strict
+   type allowlist (photo/video/voice/document only; executable,
+   script, HTML and SVG rejected), file-signature sniffing before
+   upload, per-device rate limit (12 uploads / 10 min, 250 MB /
+   hour, max 3 concurrent), rules accept media URLs only from the
+   app's own media cloud, and rules cap `fileSize` per type.
+   Owner dashboard steps (do these): Cloudinary Console → Settings
+   → Upload → open the unsigned preset → set allowed formats to
+   jpg,png,gif,webp,mp4,mov,webm,mp3,m4a,ogg,wav,pdf,txt,zip,doc,
+   docx,xls,xlsx,ppt,pptx → set max file size (e.g. 100 MB) and
+   folder restriction if offered → Settings → Security: enable
+   "Strict transformations" if available → Dashboard/Usage: set
+   usage alert emails at 50% and 80% of the free quota → review
+   the Media Library monthly for foreign uploads and delete them.
+4. **Media links are public to anyone who has them.** Download
+   permissions only hide buttons. Deleted/expired story media files
+   can remain on the media CDN after the database document is gone.
+5. **No App Check / API-key referrer restriction verified.** The
+   Firebase web config is public by design; without App Check and
+   HTTP-referrer restrictions, third parties can call the project
+   APIs directly (rules still apply, but quota/abuse risk rises).
+   Owner steps: (a) API key — Google Cloud Console → APIs &
+   Services → Credentials → the browser key → Application
+   restrictions: HTTP referrers → add only the app's own domains
+   (the GitHub Pages domain and localhost for testing) → API
+   restrictions: limit to the Firebase APIs actually used.
+   (b) App Check — Firebase Console → App Check → register the web
+   app with reCAPTCHA v3 (free), add the site key to the app,
+   monitor first, then enforce for Firestore/Auth. Enforcing
+   without testing can lock out real users, so monitor → enforce
+   in that order. Neither step is done yet.
+6. **Rate limiting is partial.** Rules cap sizes and shapes, but
+   there is no per-user rate limit on messages/posts/requests
+   (Firestore rules alone cannot count recent writes cheaply).
+   Post limits (10/week) are app-level only. Spam/abuse at scale
+   needs server-side enforcement.
+7. **Admin is a single point of total control.** One admin account
+   can read/delete everything; there is no audit log of admin
+   actions, no second-admin approval, and no MFA requirement
+   enforced by the app. Admin account compromise = full compromise.
+   The app URL/repo name also makes the owner guessable; a custom
+   domain or separate admin username is an owner decision.
+8. **Presence heartbeat cost.** 10-second heartbeat writes are heavy
+   on the free plan at scale; availability risk if user count grows.
+9. **Account recovery limits.** Username-only legacy accounts depend
+   on the linked-email flow; admin cannot delete Auth accounts from
+   the panel (Console only). No in-app account deletion flow has
+   been reviewed for data-erasure completeness (media CDN files,
+   other users' caches, exports).
+10. **No independent penetration test, no rules unit tests in CI.**
+    Rules changes are reviewed by reading, not by an automated
+    emulator test suite. This is the biggest process gap. Manual
+    rules test checklist (run in the Firebase Rules Playground or
+    emulator after every rules change): (1) signed-out read/write
+    denied everywhere; (2) user cannot set own verified/banned or
+    create admins doc; (3) non-member cannot read/write chat or
+    messages; (4) member cannot remove others or edit others'
+    messages; (5) private state readable only by owner/admin,
+    email not present in public profile; (6) new profile without
+    private email + reservation rejected, with email in public
+    profile rejected; (7) media URL from another cloud/domain
+    rejected, oversized fileSize rejected; (8) blue-tick request
+    spoof/retry rules; (9) reports/announcements privacy;
+    (10) banned user cannot create content.
+
+## 6. Acceptance criteria before public launch
+
+- [ ] Independent professional review of Firestore rules + auth
+      flows, with findings resolved or formally accepted.
+- [ ] Rules emulator tests covering: privilege escalation
+      (verified/banned/admin), non-member chat access, group
+      membership tampering, message tampering, private-state
+      isolation, report/announcement privacy, blue-tick flow.
+- [x] Email exposure fixed (v1.6.1 private-state split; existing
+      users scrubbed on first new-version login).
+- [ ] Media upload abuse mitigations enabled in the media
+      dashboard (preset restrictions + alerts), or signed uploads.
+- [ ] App Check enabled and API-key referrer restrictions set.
+- [ ] Admin account hardened (strong password, MFA on the Google
+      account, recovery options checked); admin-action audit log
+      considered.
+- [ ] User-facing privacy disclosure matches reality (no E2EE,
+      admin can access data, media links public, retention rules).
+- [ ] Abuse/rate-limit plan for growth beyond a friends circle,
+      including free-plan quota monitoring and alerts.
+- [ ] Account deletion and data-export flows tested end to end.
+
+## 7. Recommendation
+
+Safe to keep using with the current small friends circle, where the
+owner is trusted and users know each other. Email exposure is fixed
+in v1.6.1. **Still not ready for a public launch** until the
+remaining acceptance criteria are met — especially the independent
+rules review, media dashboard restrictions, and App Check.
