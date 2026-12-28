@@ -8,7 +8,7 @@
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
 
-const SHELL_CACHE = "yari-shell-v13";
+const SHELL_CACHE = "yari-shell-v14";
 const SDK_CACHE = "yari-sdk-v1";
 const MEDIA_CACHE = "yari-media-v1";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
@@ -34,7 +34,10 @@ const SHELL = [
   "./js/media-config.js",
   "./js/media.js",
   "./js/themes.js",
-  "./js/admin.js",
+  // admin.js shell me NAHI hai — sirf admin login par dynamic
+  // import se aata hai (runtime cache me pad jata hai). Normal
+  // user ke phone par admin code download hi nahi hota.
+  "./js/private-state.js",
   "./js/i18n.js",
   "./js/settings.js",
   "./js/devices.js",

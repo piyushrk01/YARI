@@ -21,6 +21,15 @@ rules_version = '2';
 //    signedIn hai); cover/about/posts ki public/private pasand
 //    app level par hai (privacy.profileVisibility), posts ki
 //    asal suraksha upar wali visibility rule se hai.
+//  - ADMIN KI PEHCHAN CHHUPI HAI: admins/{uid} sirf khud/admin
+//    padh sakta hai, announcement me createdBy nahi hota (rules
+//    sirf text+createdAt allow karte hain), usernames/emails ki
+//    LIST band hai (sirf ek-ek get), aur normal UI me admin ko
+//    koi khaas button/chhoot nahi milti — power sirf panel me hai.
+//  - PRIVATE STATE: settings/blocked/starred/chatPrefs
+//    users/{uid}/private/state me hain (sirf khud + admin).
+//    Profile doc me sirf public cheezein + email + 3-field
+//    privacy mirror rehta hai.
 //  - Reports sirf admin padhta hai; announcement sirf admin
 //    banata hai, sab padhte hain.
 //  - Group invite: bina sahi code (inviteCodes doc) jaane koi
@@ -87,7 +96,10 @@ service cloud.firestore {
 
     // ---- Unique username reservation ----
     match /usernames/{usernameLower} {
-      allow read: if signedIn();
+      // Sirf ek username check kar sakte ho (get); poori list
+      // nikaalna band hai — warna saare username/uid ek saath mil jate.
+      allow get: if signedIn();
+      allow list: if isAdmin();
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && usernameLower == usernameLower.lower();
@@ -100,7 +112,10 @@ service cloud.firestore {
     // (signup/add-email par availability check), banana sirf apne
     // liye, badalna/hatana sirf admin.
     match /emails/{emailLower} {
-      allow read: if signedIn();
+      // Sirf ek email check (get); list band — warna sabke email
+      // ek saath nikal aate. List sirf admin ko.
+      allow get: if signedIn();
+      allow list: if isAdmin();
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && emailLower == emailLower.lower()
@@ -142,6 +157,14 @@ service cloud.firestore {
       // Khud ki devices khud padh/bana/hata sakta hai, admin sab.
       match /devices/{deviceId} {
         allow read, create, update, delete: if isSelf(uid) || isAdmin();
+      }
+
+      // Private state: settings, blocked list, starred messages,
+      // chat prefs, private lastSeen. Sirf khud (aur admin) — dusra
+      // koi user ye kabhi nahi padh sakta.
+      match /private/{docId} {
+        allow read, create, update, delete:
+          if docId == 'state' && (isSelf(uid) || isAdmin());
       }
     }
 
@@ -277,7 +300,8 @@ service cloud.firestore {
       // likes/commentCount badal sakte hain — text, media,
       // audience, visibility, download nahi. Download field sirf
       // app me button dikhata/chhupata hai (media link rules se
-      // nahi rukta); admin app me hamesha download kar sakta hai.
+      // nahi rukta); admin panel se hamesha download kar sakta hai,
+      // normal UI me use bhi wahi permission lagti hai.
       allow update: if isAdmin()
         || (signedIn() && resource.data.authorId == request.auth.uid
             && request.resource.data.get('download', 'friends')
@@ -394,9 +418,18 @@ service cloud.firestore {
     }
 
     // ---- Announcements (admin ka sandesh sabko) ----
+    // Announcement har user padhta hai, isliye usme admin ka uid
+    // (createdBy) kabhi nahi hona chahiye — rules sirf text +
+    // createdAt allow karte hain. Purane doc se createdBy hatane
+    // wala update bhi isi shart par pass hota hai (bache hue
+    // fields text + createdAt hi hote hain).
     match /announcements/{announcementId} {
       allow read: if signedIn();
-      allow create, update, delete: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['text', 'createdAt']);
+      allow update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['text', 'createdAt']);
+      allow delete: if isAdmin();
     }
   }
 }

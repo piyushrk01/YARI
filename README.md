@@ -194,9 +194,12 @@ bade video soch-samajh kar bhejein — free storage/bandwidth jaldi bharta hai.
   se aata hai aur device + account me save rehta hai. Lagi hui post ko
   uske **three-dot menu** se badalne par wahi choice nayi posts ka
   default bhi ban jati hai. Purani post (bina field ke) = sirf dost.
-  Khud ki post hamesha download hogi, aur **admin har post/story/media
-  hamesha download kar sakta hai** — permission kuch bhi ho (admin panel
-  me posts, stories aur chat messages par original download link hai).
+  Khud ki post hamesha download hogi. **Admin har post/story/media
+  download kar sakta hai — lekin sirf Admin Panel se** (panel me
+  posts, stories aur chat messages par original download link hai,
+  permission kuch bhi ho). Normal feed/story/chat me admin ko bhi
+  wahi permission lagti hai jo sabko lagti hai — ye jaan-bujh kar
+  hai, taaki kisi user ko pata na chale admin kaun hai.
   Ye rok app-level hai (button dikhta/chhupta hai) — direct Cloudinary
   link jiske paas ho wo file khol sakta hai
 - **Profile Public / Private (user ke haath me):** Settings → Privacy
@@ -253,8 +256,13 @@ bade video soch-samajh kar bhejein — free storage/bandwidth jaldi bharta hai.
 ## Admin Panel (app owner ke liye)
 
 App ke owner ko **poora control** milta hai. Admin Panel sirf admin ko
-dikhta hai (header me shield button aur Profile → Settings me entry), aur
-asli suraksha Firestore rules se aati hai — sirf UI chhupana nahi hai.
+dikhta hai — entry sirf **Profile → Account** ke andar hai, header me
+koi shield button nahi hai (screen share/screenshot me pehchan leak
+na ho). Normal UI me admin bilkul normal user jaisa hai: private
+profile use bhi locked dikhti hai, download permission use bhi
+lagti hai, dusron ki chat/post wo normal screen se nahi khol/delete
+kar sakta — saari power sirf panel ke andar hai. Asli suraksha
+Firestore rules se aati hai — sirf UI chhupana nahi hai.
 
 Admin ye sab kar sakta hai:
 
@@ -283,7 +291,8 @@ Admin ye sab kar sakta hai:
    **Authentication → Users** me apne username wale account
    (`username@yari.local`) ke saamne User UID dikhta hai. Document me ek
    field daal do, jaise `role` = `owner` (string).
-4. App refresh karo — header me shield (Admin Panel) button aa jayega.
+4. App refresh karo — **Profile → Account** me Admin Panel ki entry
+   aa jayegi (header me jaan-bujh kar koi nishan nahi hai).
 
 > **Dhyaan dein:** Jiske paas `admins/{uid}` document hai, wo **sab kuch**
 > dekh aur delete kar sakta hai — saari private chats bhi. Admin sirf
@@ -320,8 +329,10 @@ Admin ye sab kar sakta hai:
   Cloudinary par jaati hai, chat me audio player se bajti hai.
 - **Poll vote / reactions / read ticks:** Message document ke andar hi
   map/array me save hote hain — alag collection nahi, free plan friendly.
-- **Pin/archive/starred:** User ki apni profile doc me (`chatPrefs`,
-  `starredMessages`) — har chat ke liye alag document nahi banta.
+- **Pin/archive/starred/blocked/settings:** User ke **private state**
+  (`users/{uid}/private/state`) me — sirf khud (aur admin) padh sakta
+  hai, dusre users ko raw profile doc se ye nahi milta. Login par
+  purane profile fields khud migrate + scrub ho jate hain.
 - **Disappearing messages:** Message par `expiresAt` lagta hai; time pura
   hone par app use chhupa deta hai aur delete karne ki koshish karta hai
   (rules expired message delete karne dete hain). Koi server job nahi hai,
@@ -350,7 +361,8 @@ Admin ye sab kar sakta hai:
   story aur post **download** ki "sirf dost / koi bhi nahi" pasand
   app-level hai (button dikhta/chhupta hai) — direct link rules se
   nahi rukta. Story **dekhne** ki pasand rules se asal me band hai.
-  Admin ko app me har media par original download hamesha milta hai.
+  Admin ko har media ka original download **Admin Panel** me hamesha
+  milta hai; normal UI me use bhi sab wali permission lagti hai.
 - **Public post / public profile** ka matlab hai YARI ke sab logged-in
   users use dekh sakte hain (bina login wale nahi). Private profile ke
   cover/about aur friends-only posts Firestore rules se bhi band hain —
@@ -478,7 +490,8 @@ js/friends.js               Search, friend requests, block/unblock
 js/social.js                Home, feed, stories
 js/notifications.js         In-app notification center
 js/profile.js               Profile, settings, theme picker, password
-js/admin.js                 Admin Panel (users/reports/announcement/content)
+js/admin.js                 Admin Panel (sirf admin login par lazy-load)
+js/private-state.js         Private user state (settings/blocked/starred/prefs)
 js/media.js                 Cloudinary upload, preview/download URL
 js/media-config.js          Cloudinary cloud name + upload preset
 js/themes.js                6 themes ki list aur apply logic
@@ -500,8 +513,8 @@ icons/                      App icons
 
 | Collection | Kya hai |
 |---|---|
-| `users/{uid}` | Profile: naam, username, **email (zaroori)** + emailLower, bio, about, photo/cover URL, blocked, **banned**, theme, privacy, `chatPrefs` (pin/archive/clear), `starredMessages`, **`settings`** (language/theme/privacy/notifications/chat pasand +
-`appearance`: chat wallpaper + gallery wallpaper URL + font, updatedAt), lastSeen |
+| `users/{uid}` | Public profile: naam, username, **email (zaroori)** + emailLower, bio, about, photo/cover URL, **banned**, privacy mirror (sirf profileVisibility/showLastSeen/discoverable), lastSeen (sirf jab last-seen on ho) |
+| `users/{uid}/private/state` | **Private** (sirf khud + admin): `settings` (language/theme/privacy/notifications/chat pasand + `appearance`: wallpaper/font), `blocked`, `starredMessages`, `chatPrefs` (pin/archive/clear), private lastSeen |
 | `usernames/{usernameLower}` | Unique username reservation |
 | `emails/{emailLower}` | Unique email reservation (uid, email) — ek email = ek account |
 | `users/{uid}/devices/{deviceId}` | Device session: label, firstSeen, lastSeen (3-device limit, admin exempt) |
@@ -516,7 +529,7 @@ icons/                      App icons
 | `stories/{id}` | 24-ghante story (audience, viewers, expiresAt, **visibility: public/friends/private**, **download: public/friends/none**, video duration; 24h baad sweep se delete) |
 | `notifications/{id}` | In-app notifications |
 | `reports/{id}` | User reports (sirf admin padhta hai) |
-| `announcements/{id}` | Admin ke banner sandesh |
+| `announcements/{id}` | Admin ke banner sandesh — sirf `text` + `createdAt`, **createdBy nahi** (admin pehchan chhupi rahe) |
 
 ---
 
@@ -577,12 +590,44 @@ chalega, media par setup-pending message aayega.
 - Asli suraksha **firestore.rules** se aati hai: non-admin sirf apna data,
   admin sab kuch, banned user kuch naya nahi bana sakta, report sirf
   admin padhta hai, group join bina sahi invite code ke nahi hota.
+- **Admin ki pehchan chhupi hai.** `admins/{uid}` document sirf khud/
+  admin padh sakta hai; announcement me `createdBy` hota hi nahi
+  (rules sirf `text` + `createdAt` allow karte hain, purane docs
+  admin login par scrub ho jate hain); `usernames`/`emails` ki
+  **list band** hai (sirf ek-ek `get`, list sirf admin ko); header
+  me admin ka koi button/nishan nahi hai; normal UI me admin ko
+  private profile/download/chat par koi khaas chhoot nahi milti —
+  power sirf Admin Panel me hai, aur `admin.js` code bhi sirf admin
+  login par lazy-load hota hai (normal user ke phone par download
+  hi nahi hota, service-worker shell me bhi nahi hai).
+  Tradeoff saaf hai: "admin sab download kar sake" wali baat panel
+  se poori hoti hai — feed/story/chat me admin ko bhi sab wali
+  download permission lagti hai, warna wahi button pehchan bata deta.
+- **Private data private hai.** Settings, blocked list, starred
+  messages aur chat prefs `users/{uid}/private/state` me hain (sirf
+  khud + admin). Profile doc har logged-in user padh sakta hai
+  (search/photo ke liye), isliye usme sirf public cheezein rehti
+  hain. **Ek seema baki hai:** email profile doc me rehta hai (admin
+  panel/search ke liye) — UI me dusre users ko nahi dikhta, lekin
+  takneeki user raw doc padhkar email dekh sakta hai. Email ko
+  poori tarah private karne ke liye profile ko public/private do
+  docs me baantna padega, jo live app par bada badlav hai — abhi
+  jaan-bujh kar nahi kiya gaya. Last-seen band ho to public
+  `lastSeen` likha hi nahi jata (heartbeat private state me jata hai).
+- **Download permission app-level hai** (post/story): button
+  dikhta/chhupta hai, lekin media ka direct Cloudinary link jiske
+  paas ho wo file khol sakta hai. Dekhne ki pasand (post/story
+  visibility) rules se asal me band hai.
 - Firebase web config aur Cloudinary cloud name/unsigned preset **secret
   nahi hain** — ye browser me dikhte hi hain. Cloudinary preset par size
   aur format limits zaroor lagayein, warna koi bhi preset naam jaan kar
   aapke Cloudinary par file upload kar sakta hai (aapki free limit khayegi).
 - Rules badlein to Firebase Console me **Publish** karna na bhoolein —
-  repo me file badalne se live rules nahi badalte.
+  repo me file badalne se live rules nahi badalte. Nayi rules publish
+  hone tak app purane tareeke se chalta rehta hai (private-state
+  write fail ho to legacy field me likh deta hai, migration baad me
+  scrub kar deti hai) — lekin asal suraksha rules publish hone par
+  hi lagegi.
 
 ## Roadmap ideas
 
