@@ -276,7 +276,10 @@ Admin ye sab kar sakta hai:
 2. **Account banao** — naam, unique username, apna password.
 3. **Dost** tab me doston ko username se search karke friend request bhejo.
 4. Request accept hote hi chat, photo, video, voice — sab shuru.
-5. Home screen par shortcut: Chrome menu (⋮) → **Add to Home screen /
+5. Phone par app install karo: login screen ya Home par dikhne wale
+   **Install YARI app** button ko ek tap karo — phone ka install dialog
+   khul jayega. Button na dikhe to Profile → Settings → **YARI app
+   install karo**, ya Chrome menu (⋮) → **Add to Home screen /
    Install app**. Phir YARI asli app ki tarah khulega.
 6. Theme badalna ho to upar palette button ya Profile → Settings → Theme.
 

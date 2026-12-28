@@ -7,6 +7,17 @@
   <meta name="description" content="YARI: private chat, photos, videos, groups, feed and stories for friends. Open in Chrome and add it to your home screen." />
   <meta name="theme-color" content="#101014" />
   <link rel="manifest" href="manifest.webmanifest" />
+  <script>
+    // One-click install: beforeinstallprompt sabse pehle yahin pakdo,
+    // taaki module JS load hone se pehle event aaye to miss na ho.
+    // Install button (js/install.js) isi deferred prompt ko chalata hai.
+    window.__yariInstallPrompt = null;
+    window.addEventListener("beforeinstallprompt", function (e) {
+      e.preventDefault();
+      window.__yariInstallPrompt = e;
+      window.dispatchEvent(new Event("yari-install-available"));
+    });
+  </script>
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <meta name="mobile-web-app-capable" content="yes" />
