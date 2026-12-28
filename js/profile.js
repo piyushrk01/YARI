@@ -10,7 +10,8 @@
 
 import {
   auth, db, doc, updateDoc, EmailAuthProvider, reauthenticateWithCredential,
-  updatePassword,
+  updatePassword, GoogleAuthProvider, linkWithCredential,
+  arrayUnion, arrayRemove,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
@@ -25,7 +26,10 @@ import {
   openWallpaperPicker, openFontPicker, wallpaperName, fontName, fontSizeLabel,
   pickGalleryPhoto, localImageDelete, loadLocalProfileImages,
 } from "./appearance.js";
-import { THEMES, currentTheme } from "./themes.js";
+import {
+  THEMES, currentTheme, applyGlassAlpha, normalizeGlassAlpha,
+  GLASS_ALPHA_MIN, GLASS_ALPHA_MAX,
+} from "./themes.js";
 import { APP_VERSION, BUILD_DATE } from "./version.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import {
@@ -57,12 +61,82 @@ export function setTheme(theme) {
   return updateSettings(state.user?.uid, { theme });
 }
 
+// Glass pardarshita slider (theme picker + Settings dono me).
+// Sirf Glass theme par dikhta hai; dusre theme par hidden rehta
+// hai aur value yaad rehti hai. Slider ghumte hi --glass-alpha
+// badal jata hai (turant asar, re-render nahi); chhodne par
+// updateSettings se device + account me save hota hai — har tick
+// par Firestore write nahi.
+const GLASS_PRESETS = [
+  { value: 30, label: "Kam" },
+  { value: 55, label: "Normal" },
+  { value: 80, label: "Zyada" },
+];
+
+function glassSliderHTML() {
+  const value = normalizeGlassAlpha(getSettings().appearance?.glassAlpha);
+  const isGlass = getSettings().theme === "glass";
+  return `
+    <div class="glass-slider" data-glass-slider ${isGlass ? "" : "hidden"}>
+      <div class="glass-slider-head">
+        <span>${t("Glass pardarshita")}</span>
+        <span class="glass-slider-value" data-glass-value>${esc(t("{value}% pardarshi", { value }))}</span>
+      </div>
+      <p class="hint">${t("Slider ghumao — sheesha kitna saaf dikhe, turant badal jayega. Zyada pardarshita matlab peeche ke rang zyada dikhenge.")}</p>
+      <input type="range" min="${GLASS_ALPHA_MIN}" max="${GLASS_ALPHA_MAX}" step="1"
+        value="${value}" data-glass-range aria-label="${t("Glass pardarshita")}" />
+      <div class="glass-slider-labels">
+        <span>${t("Kam")} ${GLASS_ALPHA_MIN}%</span><span>${t("Zyada")} ${GLASS_ALPHA_MAX}%</span>
+      </div>
+      <div class="glass-slider-presets">
+        ${GLASS_PRESETS.map((preset) => `
+          <button type="button" class="chip-btn ${preset.value === value ? "on" : ""}"
+            data-glass-preset="${preset.value}">${t(preset.label)}</button>`).join("")}
+      </div>
+    </div>`;
+}
+
+function bindGlassSlider(root) {
+  const wrap = $("[data-glass-slider]", root);
+  if (!wrap) return;
+  const range = $("[data-glass-range]", wrap);
+  const valueEl = $("[data-glass-value]", wrap);
+  const show = (value) => {
+    valueEl.textContent = t("{value}% pardarshi", { value });
+    $$("[data-glass-preset]", wrap).forEach((b) =>
+      b.classList.toggle("on", Number(b.dataset.glassPreset) === value));
+  };
+  const persist = async (value) => {
+    await updateSettings(state.user?.uid, { appearance: { glassAlpha: value } });
+    if (settingsSyncFailed) {
+      toast(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."), true);
+    }
+  };
+  range.oninput = () => {
+    const value = normalizeGlassAlpha(range.value);
+    applyGlassAlpha(value); // turant asar, save chhodne par
+    show(value);
+  };
+  range.onchange = () => persist(normalizeGlassAlpha(range.value));
+  $$("[data-glass-preset]", wrap).forEach((b) => b.onclick = () => {
+    const value = normalizeGlassAlpha(b.dataset.glassPreset);
+    range.value = String(value);
+    applyGlassAlpha(value);
+    show(value);
+    persist(value);
+  });
+}
+
 export function openThemePicker() {
-  const current = getSettings().theme || currentTheme();
-  const { root, close } = openModal(`
+  let current = getSettings().theme || currentTheme();
+  let changed = false;
+  // Picker khula rehta hai taaki theme try kar sako aur Glass
+  // select karte hi pardarshita slider wahi dikh jaye. Band karne
+  // par (button/backdrop/back) peeche ka page ek baar refresh.
+  const { root } = openModal(`
     <div class="modal-title">${icon("palette")} ${t("Theme choose karo")}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:14px">
-      ${t("8 themes hain — 6 dark, 2 light. Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
+      ${t("9 themes hain — 7 dark, 2 light. AMOLED Black pure kala hai (battery bachegi), Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
     </p>
     <div class="theme-grid">
       ${THEMES.map((theme) => `
@@ -75,12 +149,31 @@ export function openThemePicker() {
           ${theme.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
         </button>`).join("")}
     </div>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+    ${glassSliderHTML()}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`,
+  { onClose: () => {
+      if (changed) { state.refresh(); toast(t("Theme badal gaya!")); }
+    } });
+  bindGlassSlider(root);
+  const syncPicker = () => {
+    $$("[data-theme-pick]", root).forEach((b) => {
+      const on = b.dataset.themePick === current;
+      b.classList.toggle("on", on);
+      const check = b.querySelector(".theme-check");
+      if (on && !check) {
+        b.insertAdjacentHTML("beforeend",
+          `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>`);
+      } else if (!on && check) check.remove();
+    });
+    const slider = $("[data-glass-slider]", root);
+    if (slider) slider.hidden = current !== "glass";
+  };
   $$("[data-theme-pick]", root).forEach((b) => b.onclick = async () => {
-    await setTheme(b.dataset.themePick);
-    close();
-    state.refresh();
-    toast(t("Theme badal gaya!"));
+    if (b.dataset.themePick === current) return;
+    current = b.dataset.themePick;
+    changed = true;
+    await setTheme(current); // turant lagta hai, picker khula rehta hai
+    syncPicker();
   });
 }
 
@@ -368,8 +461,33 @@ export function renderProfile(el) {
   `;
 
   const postsHolder = $("[data-my-posts]", el);
+  // Profile ki posts alag map me rakho. Feed (state.posts) sirf
+  // taaza 60 rakhta hai, isliye purani post wahan nahi milti aur
+  // bindFeed ke Like/Menu/Share/media handlers click par post
+  // dhundh kar khaali haath laut jate the (dead buttons).
+  // Hal: click capture phase me (handler chalne se PEHLE) profile
+  // posts ko state.posts me mila do, aur click khatm hote hi asal
+  // feed wapas rakho. Handler post ko synchronously pakad leta
+  // hai, isliye async kaam (like/share/menu modal) bhi chalega.
+  // Feed me jo post pehle se hai uska taaza version hi rahega
+  // (likes count purana na dikhe).
+  let profilePosts = [];
+  postsHolder.addEventListener("click", () => {
+    if (!profilePosts.length) return;
+    const feedPosts = state.posts;
+    const byId = new Map(profilePosts.map((post) => [post.id, post]));
+    for (const post of feedPosts) byId.set(post.id, post);
+    const merged = [...byId.values()];
+    state.posts = merged;
+    setTimeout(() => {
+      // Beech me snapshot ne state.posts badal diya ho to use
+      // purane feed se overwrite mat karo.
+      if (state.posts === merged) state.posts = feedPosts;
+    }, 0);
+  }, true);
   const paintPosts = (posts) => {
     if (!postsHolder?.isConnected) return;
+    profilePosts = posts;
     const countEl = $("[data-stat-posts] b", el);
     if (countEl) countEl.textContent = String(posts.length);
     const emptyEl = $("[data-my-posts-empty]", el);
@@ -380,6 +498,31 @@ export function renderProfile(el) {
     postsHolder.innerHTML = feedHTML();
     bindFeed(postsHolder);
     state.posts = original;
+    // Like yahan khud sambhalo: purani post feed snapshot me nahi
+    // hai, isliye like ke baad screen khud taaza nahi hogi aur
+    // dusra tap (unlike) purane likes par faisla karega. Server
+    // success ke baad local post + button dono turant badlo.
+    $$("[data-post-like]", postsHolder).forEach((b) => {
+      b.onclick = async () => {
+        if (b.disabled) return;
+        const post = profilePosts.find((p) => p.id === b.dataset.postLike);
+        if (!post) return;
+        const liked = (post.likes || []).includes(state.user.uid);
+        b.disabled = true;
+        try {
+          await updateDoc(doc(db, "posts", post.id), {
+            likes: liked ? arrayRemove(state.user.uid)
+              : arrayUnion(state.user.uid),
+          });
+          post.likes = liked
+            ? (post.likes || []).filter((uid) => uid !== state.user.uid)
+            : [...(post.likes || []), state.user.uid];
+          b.classList.toggle("liked", !liked);
+          b.innerHTML = `${icon("heart")} ${post.likes.length || ""} ${t("Pasand")}`;
+        } catch (err) { toast(friendlyError(err), true); }
+        finally { b.disabled = false; }
+      };
+    });
   };
   paintPosts(myPosts);
   // Feed sirf taaza 60 posts rakhta hai — apni saari posts server
@@ -442,11 +585,12 @@ export function renderSettings(el) {
       <button class="setting-row" data-language-picker>${icon("globe")}
         <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
       <button class="setting-row" data-theme-picker>${icon("palette")}
-        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 9 themes (7 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+      ${settings.theme === "glass" ? glassSliderHTML() : ""}
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
       <button class="setting-row" data-font-picker>${icon("edit")}
-        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
+        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 16 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
     </div>
 
     <div class="section-title">${t("Privacy")}</div>
@@ -546,6 +690,7 @@ export function renderSettings(el) {
 
   $("[data-language-picker]", el).onclick = openLanguagePicker;
   $("[data-theme-picker]", el).onclick = openThemePicker;
+  bindGlassSlider(el); // Glass ho tabhi slider hai, warna no-op
   const appearanceDeps = {
     uid: state.user.uid, getSettings, updateSettings,
     refresh: () => state.refresh(),
@@ -663,8 +808,12 @@ function openImageMenu(kind) {
         ? t("Photo hatao") : t("Cover hatao")}</button>` : ""}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
   $("[data-img-gallery]", root).onclick = async () => {
-    try { if (await changeProfileImage(kind)) close(); }
-    catch (err) { toast(friendlyError(err), true); }
+    try {
+      if (await changeProfileImage(kind)) close();
+      // Crop cancel/back hua to ye menu wapas kholo — modal ek hi
+      // hai, crop khulte hi menu hat gaya tha; user atka na rahe.
+      else openImageMenu(kind);
+    } catch (err) { toast(friendlyError(err), true); openImageMenu(kind); }
   };
   const removeBtn = $("[data-img-remove]", root);
   if (removeBtn) removeBtn.onclick = async () => {
@@ -862,13 +1011,61 @@ function openEditProfile(focusBio = false, draft = null) {
 }
 
 function openChangePassword() {
-  const { root, close } = openModal(`
-    <div class="modal-title">${t("Password badlo")}</div>
+  // Reauth provider ke hisaab se — pehle sirf synthetic
+  // (username@yari.local) credential try hota tha, isliye email
+  // aur Google users ke liye password change hamesha fail tha.
+  //  - Username account: synthetic email + purana password.
+  //  - Email account: asli email + purana password.
+  //  - Dono jude hon to dono credential ek-ek karke try hote hain
+  //    (purana password jis login ka ho, wahi chal jayega).
+  //  - Google-only account: purana password hai hi nahi — Google
+  //    popup se reauth karke naya password link karte hain, phir
+  //    email + password se bhi login chalega.
+  //  - Inke alawa koi provider ho to saaf message, dead form nahi.
+  const user = auth.currentUser;
+  const providers = user?.providerData || [];
+  const passwordEmails = providers
+    .filter((pr) => pr.providerId === "password" && pr.email)
+    .map((pr) => pr.email);
+  const syntheticEmail = passwordEmails
+    .find((email) => email.toLowerCase().endsWith("@yari.local"));
+  // Asli email wala password credential (reauth ke liye) aur
+  // dikhane wala email alag rakho — profile email hone ka matlab
+  // ye nahi ki email+password login juda bhi hai.
+  const realPasswordEmail = passwordEmails
+    .find((email) => !email.toLowerCase().endsWith("@yari.local")) || "";
+  const realEmail = realPasswordEmail
+    || (user?.email && !user.email.toLowerCase().endsWith("@yari.local")
+      ? user.email : "")
+    || state.profile?.email || "";
+  const hasPassword = passwordEmails.length > 0;
+  const hasGoogle = providers.some((pr) => pr.providerId === "google.com");
+  const mode = !user ? "none"
+    : hasPassword ? "password"
+    : hasGoogle && user.email ? "google" : "unsupported";
+  const intro = mode === "google"
+    ? `<p class="muted" style="line-height:1.55;margin-bottom:14px">${
+        esc(t("Ye Google account hai — abhi iska koi password nahi hai. Naya password set karne par pehle Google popup se confirm hoga, phir {email} + naye password se bhi login kar sakoge.",
+          { email: user.email || realEmail }))}</p>`
+    : mode === "unsupported"
+      ? `<div class="form-error">${
+          esc(t("Is account ka password yahan se badalna mumkin nahi hai — ye account {provider} se bana hai. Usi tareeke se login karo, ya admin se kaho.",
+            { provider: providers[0]?.providerId || "Google" }))}</div>`
+      : mode === "none"
+        ? `<div class="form-error">${esc(t("Pehle login karo."))}</div>`
+        : "";
+  const oldField = mode === "password" ? `
     <div class="field"><label>${t("Abhi wala password")}</label>
       <div class="input-wrap">
         <input class="input" type="password" data-cp-old autocomplete="current-password" />
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
-      </div></div>
+      </div>
+      <div class="hint">${esc(syntheticEmail && !realPasswordEmail
+        ? t("Ye username wale login ka password hai.")
+        : syntheticEmail
+          ? t("Username ya {email} — jis login ka password yaad ho, wahi likho.", { email: realPasswordEmail })
+          : t("Ye {email} wale login ka password hai.", { email: realPasswordEmail || realEmail }))}</div></div>` : "";
+  const newFields = (mode === "password" || mode === "google") ? `
     <div class="field"><label>${t("Naya password")}</label>
       <div class="input-wrap">
         <input class="input" type="password" data-cp-new autocomplete="new-password" />
@@ -881,7 +1078,13 @@ function openChangePassword() {
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
       </div></div>
     <div data-cp-error></div>
-    <button class="btn btn-primary btn-block" data-cp-save>${t("Password badal do")}</button>
+    <button class="btn btn-primary btn-block" data-cp-save>${
+      mode === "google"
+        ? t("Google se confirm karo aur password set karo")
+        : t("Password badal do")}</button>` : "";
+  const { root, close } = openModal(`
+    <div class="modal-title">${t("Password badlo")}</div>
+    ${intro}${oldField}${newFields}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
   $$("[data-pw]", root).forEach((btn) => btn.onclick = () => {
     const input = btn.parentElement.querySelector("input");
@@ -889,22 +1092,85 @@ function openChangePassword() {
     input.type = show ? "text" : "password";
     btn.textContent = show ? t("Chhupao") : t("Dikhao");
   });
-  $("[data-cp-save]", root).onclick = async (e) => {
-    const oldPw = $("[data-cp-old]", root).value;
+  const saveBtn = $("[data-cp-save]", root);
+  if (!saveBtn) return;
+  saveBtn.onclick = async (e) => {
     const newPw = $("[data-cp-new]", root).value;
     const newPw2 = $("[data-cp-new2]", root).value;
     const errBox = $("[data-cp-error]", root);
-    if (newPw.length < 6) { errBox.innerHTML = `<div class="form-error">${t("Naya password kam se kam 6 characters ka rakho.")}</div>`; return; }
-    if (newPw !== newPw2) { errBox.innerHTML = `<div class="form-error">${t("Dono naye password ek jaise nahi hain.")}</div>`; return; }
+    const fail = (msg) => {
+      errBox.innerHTML = `<div class="form-error">${esc(msg)}</div>`;
+    };
+    if (newPw.length < 6) { fail(t("Naya password kam se kam 6 characters ka rakho.")); return; }
+    if (newPw !== newPw2) { fail(t("Dono naye password ek jaise nahi hain.")); return; }
     e.target.disabled = true;
     try {
-      const cred = EmailAuthProvider.credential(usernameToEmail(state.profile.username), oldPw);
-      await reauthenticateWithCredential(auth.currentUser, cred);
-      await updatePassword(auth.currentUser, newPw);
+      if (mode === "google") {
+        if (!user.email) {
+          fail(t("Is account ka password yahan se badalna mumkin nahi hai — ye account {provider} se bana hai. Usi tareeke se login karo, ya admin se kaho.",
+            { provider: "Google" }));
+          e.target.disabled = false;
+          return;
+        }
+        // reauthenticateWithPopup firebase-init.js se export nahi
+        // hota; wahi CDN module (ek hi URL = ek hi instance)
+        // seedha import karo.
+        const { reauthenticateWithPopup } = await import(
+          "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js");
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ login_hint: user.email });
+        await reauthenticateWithPopup(user, provider);
+        if (auth.currentUser?.uid !== user.uid) {
+          throw Object.assign(new Error("user-mismatch"),
+            { code: "auth/user-mismatch" });
+        }
+        try {
+          await linkWithCredential(user,
+            EmailAuthProvider.credential(user.email, newPw));
+        } catch (err) {
+          // Password provider pehle se jud gaya ho to seedha badlo
+          // (Google reauth abhi-abhi hua hai, recent-login ok hai).
+          if (err?.code !== "auth/provider-already-linked") throw err;
+          await updatePassword(user, newPw);
+        }
+        toast(t("Password set ho gaya. Ab Google se bhi aur email + password se bhi login kar sakte ho."));
+        close();
+        return;
+      }
+      const oldPw = $("[data-cp-old]", root).value;
+      if (!oldPw) { fail(t("Password likho.")); e.target.disabled = false; return; }
+      // Candidate emails sirf wahi jo asal me password provider
+      // se jude hain: synthetic (username) pehle, phir asli email.
+      // Profile email ko credential mat banao — email-login juda
+      // na ho to wo try hamesha fail hoga.
+      const candidates = [...new Set(
+        [syntheticEmail, realPasswordEmail].filter(Boolean))];
+      if (!candidates.length && state.profile?.username) {
+        candidates.push(usernameToEmail(state.profile.username));
+      }
+      let reauthed = false;
+      let lastErr = null;
+      for (const email of candidates) {
+        try {
+          await reauthenticateWithCredential(user,
+            EmailAuthProvider.credential(email, oldPw));
+          reauthed = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          // Galat password par dusra candidate try karo; network/
+          // rate-limit jaisi galti par ruk jao (faltu try nahi).
+          if (!["auth/invalid-credential", "auth/wrong-password",
+            "auth/user-not-found", "auth/invalid-login-credentials"]
+            .includes(err?.code)) break;
+        }
+      }
+      if (!reauthed) throw lastErr || new Error(t("Password likho."));
+      await updatePassword(user, newPw);
       toast(t("Password badal gaya. Agli baar naye password se login karna."));
       close();
     } catch (err) {
-      errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      fail(friendlyError(err));
       e.target.disabled = false;
     }
   };

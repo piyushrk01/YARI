@@ -195,8 +195,8 @@ function renderUsers(body) {
   loadAdminEmails(body);
   const q = userSearch.trim().toLowerCase();
   const users = [...state.users.values()]
-    .filter((p) => !q || p.name.toLowerCase().includes(q)
-      || (p.usernameLower || "").includes(q)
+    .filter((p) => !q || (p.name || "").toLowerCase().includes(q)
+      || (p.usernameLower || (p.username || "").toLowerCase()).includes(q)
       || (p.emailLower || (p.email || "").toLowerCase()).includes(q))
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   body.innerHTML = `
@@ -564,6 +564,34 @@ async function renderAllChats(body) {
   }
 }
 
+// Chat delete = pehle messages subcollection saaf, phir chat doc.
+// Firestore parent delete karne par subcollection khud nahi hat ti
+// — pehle sirf parent delete hota tha aur saare messages orphan
+// reh jate the (storage + private data dono). Batch limit 400
+// (Firestore batch seema 500), zyada se zyada 50 batch ek baar me
+// (20,000 messages); usse badi chat ho to parent delete nahi hoga
+// aur admin dobara dabakar baaki saaf kar sakta hai — aadha kaam
+// chup-chaap "ho gaya" nahi kahlayega.
+async function deleteConversationDeep(convId) {
+  const BATCH_SIZE = 400;
+  const MAX_BATCHES = 50;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const snap = await getDocs(query(
+      collection(db, "conversations", convId, "messages"),
+      limit(BATCH_SIZE)));
+    if (!snap.empty) {
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    if (snap.size < BATCH_SIZE) {
+      await deleteDoc(doc(db, "conversations", convId));
+      return;
+    }
+  }
+  throw new Error(t("Chat bahut badi hai — messages batch me delete ho rahe hain, kuch bache hain. Dobara delete dabao, baaki bhi hat jayenge."));
+}
+
 async function openAdminConv(convId) {
   const conv = cache.convs?.find((c) => c.id === convId)
     || state.conversations.find((c) => c.id === convId);
@@ -612,16 +640,23 @@ async function openAdminConv(convId) {
     }
   }
 
-  $("[data-ac-delete]", root).onclick = async () => {
+  $("[data-ac-delete]", root).onclick = async (e) => {
     if (!(await confirmModal(t("Poori chat delete karo?"),
-      t("\"{title}\" sabke liye delete ho jayegi. Ye wapas nahi aayega.", { title }), t("Delete karo")))) return;
+      t("\"{title}\" aur uske saare messages sabke liye delete ho jayenge. Ye wapas nahi aayega.", { title }), t("Delete karo")))) {
+      openAdminConv(convId); // confirm modal ne parent hata diya tha — wapas kholo
+      return;
+    }
+    e.currentTarget.disabled = true;
     try {
-      await deleteDoc(doc(db, "conversations", convId));
+      await deleteConversationDeep(convId);
       bust("convs");
       toast(t("Chat/group delete ho gaya."));
       close();
       state.refresh();
-    } catch (err) { toast(friendlyError(err), true); }
+    } catch (err) {
+      toast(friendlyError(err), true);
+      e.currentTarget.disabled = false;
+    }
   };
 }
 

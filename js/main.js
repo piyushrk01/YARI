@@ -17,7 +17,7 @@ import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasE
 import { renderFriends, openUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
-  refreshRoomHeader,
+  refreshRoomHeader, isBlockedDM,
 } from "./chat.js";
 import { renderHome, sweepExpiredStories } from "./social.js";
 import { renderNotifications, unreadNotifCount } from "./notifications.js";
@@ -26,7 +26,9 @@ import { renderProfile, renderSettings } from "./profile.js";
 // dynamic import hota hai (neeche loadAdminModule), taaki normal
 // user ke phone par admin panel ka code download hi na ho.
 import { t, onLanguageChange } from "./i18n.js";
-import { initSettings, reconcileSettings, getSettings } from "./settings.js";
+import {
+  initSettings, reconcileSettings, getSettings, resetSettingsForLogin,
+} from "./settings.js";
 import { openJoinGroup } from "./chat.js";
 import { logout } from "./auth.js";
 import {
@@ -149,6 +151,10 @@ export function startApp() {
       prevUid = null;
       setRouteUid(null);
       state.profile = null;
+      // Shared device: pehle user ki privacy/chat settings screen
+      // se hatao (language/theme login screen ke liye rehte hain).
+      // Uski uid-wali device copy safe hai, wapas login par milegi.
+      resetSettingsForLogin();
       showAuth();
       hideSplash();
       return;
@@ -156,6 +162,7 @@ export function startApp() {
     if (prevUid && prevUid !== user.uid) {
       clearRoute(); // dusra account: purana route kabhi nahi
       routeRestoredFor = null;
+      resetSettingsForLogin(); // dusre account ki settings screen par na rahein
     }
     prevUid = user.uid;
     setRouteUid(user.uid);
@@ -539,11 +546,22 @@ function subscribeAll(uid) {
     // limit rakhi hai — dost-circle ke liye 500 kaafi hai.
     sub(query(collection(db, "users"), limit(500)), (snap) => {
       let changed = false;
+      const seen = new Set();
       snap.docs.forEach((d) => {
+        seen.add(d.id);
         const next = { id: d.id, ...d.data() };
         if (profileSignature(state.users.get(d.id)) !== profileSignature(next)) changed = true;
         state.users.set(d.id, next);
       });
+      // Snapshot se gayab user = delete ho chuka user. Map se bhi
+      // hatao, warna wo search/list me zinda dikhta rehta tha.
+      // Apna uid chhodo — apni profile alag listener se aati hai.
+      for (const knownUid of [...state.users.keys()]) {
+        if (!seen.has(knownUid) && knownUid !== uid) {
+          state.users.delete(knownUid);
+          changed = true;
+        }
+      }
       // Sirf lastSeen/online badla ho to poori screen dobara mat
       // banao — sirf online dot/chip taaza karo (blink fix).
       if (changed) rerender();
@@ -661,6 +679,9 @@ function subscribeAll(uid) {
         reconcileSettings(uid, state.profile, ownPrivate.settings)
           .catch(() => {});
       }
+      // Dusre device se block/unblock hua ho aur DM khuli ho to
+      // blocked banner + composer turant taaza karo.
+      if (isChatOpen()) refreshRoomHeader();
       rerender();
     }, { silent: true });
 
@@ -787,12 +808,16 @@ function applyView(view) {
   const to = order.indexOf(view);
   const dirClass = (from !== -1 && to !== -1 && from !== to)
     ? (to > from ? "view-enter-right" : "view-enter-left") : null;
+  const viewChanged = state.view !== view;
   state.view = view;
   closeChatRoom({ keepHistory: true });
   // Refresh restore: ab is tab par hain (chat/profile band).
   saveRoute({ view, chatId: null, profileUid: null });
   renderShell();
-  renderView();
+  // Tab asal me badla hai to turant render — typing guard ki wajah
+  // se purana tab 4 second atka nahi rahega (draft renderView
+  // pehle save kar deta hai). Wahi tab dobara tap ho to guard lagega.
+  renderView(viewChanged);
   $("#view").scrollTop = 0;
   window.scrollTo(0, 0);
   if (dirClass) {
@@ -815,7 +840,7 @@ function logoRefresh(btn) {
   lastLogoRefresh = now;
   enableNetwork(db).catch(() => {});
   window.scrollTo({ top: 0, behavior: "smooth" });
-  renderShell(); // header dobara banta hai — spin naye logo par lagao
+  renderShell(); // header DOM wahi rehta hai — spin usi logo par lagega
   renderView();
   const logo = $("[data-header-logo]") || btn;
   logo.classList.remove("brand-spin");
@@ -836,11 +861,13 @@ function navigate(view) {
 
 // DM unread -> Chats badge, group unread -> Groups badge.
 // Archive/delete ki hui chat badge me nahi; "mark unread" wali
-// chat kam se kam 1 gin ti hai.
+// chat kam se kam 1 gin ti hai. Block kiye user ki DM bhi badge
+// me nahi gin ti (chat list me wo dikhti hi nahi).
 function unreadCounts() {
   const counts = { chats: 0, groups: 0 };
   if (!state.user) return counts;
   for (const c of state.conversations) {
+    if (isBlockedDM(c)) continue;
     const pref = chatPref(c.id);
     if (pref.archived || pref.deletedAt) continue;
     const n = Math.max(c.unread?.[state.user.uid] || 0, pref.markedUnread ? 1 : 0);
@@ -849,55 +876,139 @@ function unreadCounts() {
   return counts;
 }
 
-let lastShellSig = "";
-function renderShell() {
-  if (!state.profile) return;
-  const shellSig = [state.view, state.isAdmin, unreadNotifCount(),
-    state.requestsIn.length, JSON.stringify(unreadCounts()),
-    state.profile.photoURL || "", state.profile.name || ""].join("|");
-  if (shellSig === lastShellSig && $("#app-header").innerHTML) return;
-  lastShellSig = shellSig;
-  const notifCount = unreadNotifCount();
+// Header + bottom-nav ka DOM sirf EK baar banta hai (blink fix).
+// Pehle har signature change (badge count, tab, photo...) par poora
+// innerHTML dobara banta tha, isliye .nav-item.active svg ka
+// navBounce aur badge ka badgePop har baar replay hota tha aur
+// poora page blink karta tha. Ab sirf targeted update hota hai:
+// active class, badge text/visibility, avatar, language labels.
+// Bounce sirf tab badalne par ek baar (class + animationend par
+// hatao), badge pop sirf count BADHNE par. Layout shift nahi:
+// badge span hamesha DOM me hai, sirf hidden toggle hota hai.
+let shellBuilt = false;
+let shellAvatarSig = "";
+let prevNavView = null;      // bounce sirf asal tab-change par
+let shellUid = null;         // user badle to pop/bounce pehli-baar jaisa
+const prevBadgeCounts = {};  // pop sirf count badhne par
+
+function buildShell() {
+  shellBuilt = true;
   $("#app-header").innerHTML = `
-    <button type="button" class="brand brand-btn" data-header-logo aria-label="${esc(t("Refresh karo"))}"><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>
+    <button type="button" class="brand brand-btn" data-header-logo><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>
     <div class="header-spacer"></div>
-    <button class="icon-btn" data-header-search aria-label="${t("Dost search karo")}">${icon("search")}</button>
-    ${state.isAdmin ? `<button class="icon-btn ${state.view === "admin" ? "active" : ""}" data-header-admin aria-label="${t("Admin Panel")}">${icon("shield")}</button>` : ""}
-    <button class="icon-btn ${state.view === "settings" ? "active" : ""}" data-header-settings aria-label="${t("Settings")}">${icon("settings")}</button>
-    <button class="icon-btn" data-header-notifs aria-label="${t("Notifications")}">
-      ${icon("bell")}${notifCount ? `<span class="badge">${notifCount > 99 ? "99+" : notifCount}</span>` : ""}
+    <button class="icon-btn" data-header-search>${icon("search")}</button>
+    <button class="icon-btn hidden" data-header-admin>${icon("shield")}</button>
+    <button class="icon-btn" data-header-settings>${icon("settings")}</button>
+    <button class="icon-btn" data-header-notifs>
+      ${icon("bell")}<span class="badge" data-notif-badge hidden></span>
     </button>
-    <button class="icon-btn" data-header-profile aria-label="${t("Meri profile")}">${avatarHTML(state.profile, "sm")}</button>`;
+    <button class="icon-btn" data-header-profile></button>`;
   $("[data-header-logo]").onclick = (e) => logoRefresh(e.currentTarget);
   $("[data-header-search]").onclick = () => navigate("friends");
   // Gear = Settings page (saari settings wahan). Shield = Admin
   // Panel, sirf admin ke apne screen par dikhta hai — dusre user
-  // ke header me ye button banta hi nahi (owner ki marzi se).
+  // ke header me ye button hidden rehta hai (owner ki marzi se).
   $("[data-header-settings]").onclick = () => navigate("settings");
-  const adminBtn = $("[data-header-admin]");
-  if (adminBtn) adminBtn.onclick = () => navigate("admin");
+  $("[data-header-admin]").onclick = () => navigate("admin");
   $("[data-header-notifs]").onclick = () => navigate("notifications");
   $("[data-header-profile]").onclick = () => navigate("profile");
 
-  const unread = unreadCounts();
-  const requestCount = state.requestsIn.length;
-  $("#bottom-nav").innerHTML = NAV.map((item) => {
-    const badge = item.id === "chats" ? unread.chats
-      : item.id === "groups" ? unread.groups
-      : item.id === "friends" ? requestCount : 0;
-    return `
-    <button class="nav-item ${state.view === item.id ? "active" : ""}" data-nav="${item.id}" ${state.view === item.id ? 'aria-current="page"' : ""}>
+  $("#bottom-nav").innerHTML = NAV.map((item) => `
+    <button class="nav-item" data-nav="${item.id}">
       ${icon(item.icon)}
-      <span>${t(item.label)}</span>
-      ${badge ? `<span class="nav-badge">${badge > 99 ? "99+" : badge}</span>` : ""}
-    </button>`;
-  }).join("");
+      <span data-nav-label></span>
+      <span class="nav-badge" data-nav-badge hidden></span>
+    </button>`).join("");
   document.querySelectorAll("[data-nav]").forEach((b) => {
     b.onclick = () => navigate(b.dataset.nav);
   });
 }
 
+// Badge ka text/visibility badlo; pop animation sirf tab jab count
+// pehle se badha ho (pehli baar nahi — page khulte hi pop = blink).
+function updateBadge(el, key, count, firstBuild) {
+  const prev = prevBadgeCounts[key] || 0;
+  prevBadgeCounts[key] = count;
+  el.hidden = !count;
+  el.textContent = count > 99 ? "99+" : String(count || "");
+  if (!firstBuild && count > prev) {
+    el.classList.remove("badge-pop");
+    void el.offsetWidth; // reflow: lagatar badhne par bhi pop chale
+    el.classList.add("badge-pop");
+    el.addEventListener("animationend",
+      () => el.classList.remove("badge-pop"), { once: true });
+  }
+}
+
+function renderShell() {
+  if (!state.profile) return;
+  const firstBuild = !shellBuilt || !$("#bottom-nav").innerHTML
+    || shellUid !== (state.user?.uid || null);
+  shellUid = state.user?.uid || null;
+  if (!shellBuilt || !$("#bottom-nav").innerHTML) buildShell();
+
+  // Language labels/aria: sirf tab likho jab text asal me badla ho
+  // (dictionary lazy-load hone par bhi sahi ho jata hai, aur bina
+  // badlaav ke DOM chhuta hi nahi — repaint/blink nahi).
+  const setLabel = (sel, text) => {
+    const el = $(sel);
+    if (el && el.getAttribute("aria-label") !== text) {
+      el.setAttribute("aria-label", text);
+    }
+  };
+  setLabel("[data-header-logo]", t("Refresh karo"));
+  setLabel("[data-header-search]", t("Dost search karo"));
+  setLabel("[data-header-admin]", t("Admin Panel"));
+  setLabel("[data-header-settings]", t("Settings"));
+  setLabel("[data-header-notifs]", t("Notifications"));
+  setLabel("[data-header-profile]", t("Meri profile"));
+  NAV.forEach((item) => {
+    const label = document.querySelector(`[data-nav="${item.id}"] [data-nav-label]`);
+    const text = t(item.label);
+    if (label && label.textContent !== text) label.textContent = text;
+  });
+
+  // Header: admin button, active highlight, notif badge, avatar.
+  $("[data-header-admin]").classList.toggle("hidden", !state.isAdmin);
+  $("[data-header-admin]").classList.toggle("active", state.view === "admin");
+  $("[data-header-settings]").classList.toggle("active", state.view === "settings");
+  updateBadge($("[data-notif-badge]"), "notifs", unreadNotifCount(), firstBuild);
+  const avatarSig = `${state.profile.photoURL || ""}|${state.profile.name || ""}`;
+  if (avatarSig !== shellAvatarSig) {
+    shellAvatarSig = avatarSig;
+    $("[data-header-profile]").innerHTML = avatarHTML(state.profile, "sm");
+  }
+
+  // Bottom nav: active class + badges, DOM dobara nahi banta.
+  const unread = unreadCounts();
+  const badgeFor = {
+    chats: unread.chats, groups: unread.groups,
+    friends: state.requestsIn.filter(
+      (r) => !(state.profile?.blocked || []).includes(r.from)).length,
+  };
+  NAV.forEach((item) => {
+    const btn = document.querySelector(`[data-nav="${item.id}"]`);
+    if (!btn) return;
+    const active = state.view === item.id;
+    btn.classList.toggle("active", active);
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+    updateBadge(btn.querySelector("[data-nav-badge]"), item.id,
+      badgeFor[item.id] || 0, firstBuild);
+    // Bounce sirf jab tab asal me badla ho aur ye wahi naya tab ho.
+    if (active && !firstBuild && prevNavView !== null
+        && prevNavView !== state.view) {
+      btn.classList.remove("nav-bounce");
+      void btn.offsetWidth;
+      btn.classList.add("nav-bounce");
+      btn.addEventListener("animationend",
+        () => btn.classList.remove("nav-bounce"), { once: true });
+    }
+  });
+  prevNavView = state.view;
+}
 let renderQueued = false;
+let renderQueueTimer = null;
 function announcementBannerHTML() {
   const dismissed = (() => {
     try { return JSON.parse(localStorage.getItem("yari-ann-dismissed") || "[]"); }
@@ -928,10 +1039,28 @@ function renderBannedScreen(view) {
   };
 }
 
-function renderView() {
-  if (!state.profile || renderQueued) return;
+function renderView(force = false) {
+  if (!state.profile) return;
+  if (renderQueued && !force) return;
+  if (force && renderQueueTimer) {
+    // Tab switch: queue wala 4s intezaar radd, turant render.
+    clearTimeout(renderQueueTimer);
+    renderQueueTimer = null;
+    renderQueued = false;
+  }
   // Chat khula ho to peeche ka view dobara mat banao (typing disturb hoga).
   if (isChatOpen()) return;
+  if (force) {
+    // Draft safe: post composer ka likha hua pehle save karo
+    // (input par save hota hi hai, ye aakhri pal ki suraksha hai —
+    // autofill/paste me input event chhoot sakta hai). Chat draft
+    // chat.js khud har keystroke par save karta hai.
+    const postText = $("[data-post-text]", $("#view"));
+    if (postText) {
+      try { localStorage.setItem("yari-post-draft", postText.value); }
+      catch (_) { /* ignore */ }
+    }
+  }
   // User kuch type kar raha ho ya post ke liye photo choose ki ho to
   // re-render rok do (composer/comment disturb na ho). LEKIN search
   // box par focus ho to mat roko: dost search karke wahi rukne par
@@ -945,9 +1074,15 @@ function renderView() {
     || [...active.attributes].some((a) => a.name.startsWith("data-") && a.name.includes("search")));
   const typingInView = inView && !isSearchBox;
   const mediaChosen = !!document.querySelector("[data-post-preview] .media-preview");
-  if (typingInView || mediaChosen) {
+  // Force = user khud tab badal raha hai; typing/media guard sirf
+  // peeche se aaye snapshot re-render ke liye hai, tab switch ke liye nahi.
+  if (!force && (typingInView || mediaChosen)) {
     renderQueued = true;
-    setTimeout(() => { renderQueued = false; renderView(); }, 4000);
+    renderQueueTimer = setTimeout(() => {
+      renderQueued = false;
+      renderQueueTimer = null;
+      renderView();
+    }, 4000);
     return;
   }
   const focusRestore = isSearchBox ? {

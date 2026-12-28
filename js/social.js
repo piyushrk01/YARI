@@ -21,7 +21,10 @@ import {
   videoPreviewUrl, STORY_LIMITS,
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
-import { ensureDM, sendMessage, convTitle, convTitleHTML, fmtExactDateTime } from "./chat.js";
+import {
+  ensureDM, sendMessage, convTitle, convTitleHTML, fmtExactDateTime,
+  localizedLastMessage, isBlockedDM,
+} from "./chat.js";
 import { openUserProfile } from "./friends.js";
 import { t } from "./i18n.js";
 
@@ -359,7 +362,7 @@ function openStoryViewer(authorId) {
       <div class="viewer-head story-head">
         ${avatarHTML(author, "sm")}
         <div class="story-head-text">
-          <b class="ellipsis">${esc(mine ? t("Meri story") : author?.name || t("Dost"))}</b>
+          <b class="ellipsis">${mine ? esc(t("Meri story")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
           <span class="ellipsis">${esc(fmtAgo(s.createdAt))} · ${esc(t("{count} views", { count: (s.viewers || []).length }))}</span>
         </div>
         <div class="story-head-actions">
@@ -984,6 +987,22 @@ export function feedHTML() {
 
 const commentUnsubs = new Map();
 
+// Comment listener band karo. Feed dobara render hone par purana
+// DOM (aur uska holder) hat jata hai, lekin listener map me reh
+// jata tha — comments dobara kholne par naya listener purane ke
+// upar chadh jata tha aur dono chalte rehte the (leak + faltu
+// reads). Isliye: naya listener lagane se pehle purana band, aur
+// feed dobara bind hone par saare purane band.
+function closeCommentListener(postId) {
+  const unsub = commentUnsubs.get(postId);
+  if (!unsub) return;
+  commentUnsubs.delete(postId);
+  try { unsub(); } catch (_) { /* pehle se band */ }
+}
+function closeAllCommentListeners() {
+  [...commentUnsubs.keys()].forEach(closeCommentListener);
+}
+
 // Notification se post par jao: feed me ho to scroll+highlight,
 // comment notification ho to comments kholo. Na mile to saaf batao.
 export function openPostFromNotification(postId, openComments = false) {
@@ -1085,12 +1104,18 @@ function openPostVisibilitySheet(post) {
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
   $$("[data-post-vis-pick]", root).forEach((b) => b.onclick = async () => {
     const value = b.dataset.postVisPick;
-    if (value === current) { close(); return; }
     b.disabled = true;
     try {
+      // Hamesha taazi audience bhejo: friend list badli ho (naya
+      // dost juda / purana hata) to purani audience wali post naye
+      // dost ko dikhti hi nahi thi. Wahi visibility dobara chunne
+      // par bhi audience refresh ho jati hai. Rules author ko
+      // audience update karne dete hain, dusre ko nahi.
+      const nextAudience = audience();
       await updateDoc(doc(db, "posts", post.id),
-        { visibility: value, audience: audience() });
+        { visibility: value, audience: nextAudience });
       post.visibility = value;
+      post.audience = nextAudience;
       close();
       toast(t("Setting save ho gayi."));
       state.refresh();
@@ -1132,6 +1157,9 @@ function openPostDownloadSheet(post) {
 }
 
 export function bindFeed(root) {
+  // Naya feed DOM bind ho raha hai — purane DOM ke comment
+  // listeners ab kisi kaam ke nahi, band karo.
+  closeAllCommentListeners();
   $$("[data-author]", root).forEach((b) => b.onclick = () => openUserProfile(b.dataset.author));
   $$("[data-post-media]", root).forEach((img) => {
     img.onclick = () => {
@@ -1232,10 +1260,12 @@ function toggleComments(postId, root) {
   if (!holder) return;
   if (!holder.classList.contains("hidden")) {
     holder.classList.add("hidden");
-    commentUnsubs.get(postId)?.();
-    commentUnsubs.delete(postId);
+    closeCommentListener(postId);
     return;
   }
+  // Isi post ka purana listener (purane DOM wala) bacha ho to
+  // pehle band karo, warna do listener ek saath chalenge.
+  closeCommentListener(postId);
   holder.classList.remove("hidden");
   holder.innerHTML = `
     <div class="comments" data-comments-list><div class="muted small">${t("Comments load ho rahe hain…")}</div></div>
@@ -1256,6 +1286,10 @@ function toggleComments(postId, root) {
   const listEl = holder.querySelector("[data-comments-list]");
   const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"), limitToLast(200));
   const unsub = onSnapshot(q, (snap) => {
+    // Holder DOM se hat gaya (feed re-render / dusra tab) to
+    // listener khud band kar do — detached DOM par likhna aur
+    // reads kharch karna dono band.
+    if (!listEl.isConnected) { closeCommentListener(postId); return; }
     const comments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     // Top-level comments aur unke replies alag karo.
     const tops = comments.filter((c) => !c.parentId);
@@ -1294,7 +1328,10 @@ function toggleComments(postId, root) {
       input.placeholder = t("{name} ko reply…", { name: userName(parent?.authorId) });
       input.focus();
     });
-  }, (err) => { listEl.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`; });
+  }, (err) => {
+    if (!listEl.isConnected) { closeCommentListener(postId); return; }
+    listEl.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  });
   commentUnsubs.set(postId, unsub);
 
   holder.querySelector("[data-comment-form]").onsubmit = async (e) => {
@@ -1336,10 +1373,13 @@ export function renderHome(el) {
   const onlineFriends = [...state.friends]
     .map((uid) => state.users.get(uid))
     .filter((p) => p && isOnline(p));
-  const recent = [...state.conversations]
+  // Block kiye user ki DM home ki haal-ki-chats aur unread ginti
+  // me bhi nahi aayegi (chat list/badge jaisa hi filter).
+  const visibleConvs = state.conversations.filter((c) => !isBlockedDM(c));
+  const recent = [...visibleConvs]
     .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt))
     .slice(0, 3);
-  const unreadTotal = state.conversations.reduce(
+  const unreadTotal = visibleConvs.reduce(
     (sum, c) => sum + (c.unread?.[me] || 0), 0);
   const hour = new Date().getHours();
   const greet = hour < 12 ? t("Suprabhat") : hour < 17 ? t("Namaste") : t("Shubh sandhya");
@@ -1369,7 +1409,7 @@ export function renderHome(el) {
               : avatarHTML(state.users.get(c.members.find((m) => m !== me)))}
             <span class="grow">
               <span class="list-name ellipsis" style="display:block">${convTitleHTML(c)}</span>
-              <span class="list-sub ellipsis" style="display:block">${esc(c.lastMessage || t("Chat shuru karo"))}</span>
+              <span class="list-sub ellipsis" style="display:block">${esc(localizedLastMessage(c) || t("Chat shuru karo"))}</span>
             </span>
             ${(c.unread?.[me] || 0) ? `<span class="unread-pill">${c.unread[me]}</span>` : `<span class="time-label">${esc(fmtTime(c.lastMessageAt))}</span>`}
           </button>`).join("")}

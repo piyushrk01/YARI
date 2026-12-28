@@ -13,7 +13,10 @@ initErrorSafety();
 // Smooth update: naya version taiyaar ho to banner, reload sirf
 // user ke tap par (chat type karte waqt kabhi auto-reload nahi).
 // Update check startup ke raaste me na aaye — browser khaali ho tab.
-if ("requestIdleCallback" in window) requestIdleCallback(() => initUpdateFlow(), { timeout: 3000 });
+// Lekin page load ho chuka ho to turant shuru karo (update.js bhi
+// readyState dekh kar load ka intezaar nahi karta — race fix).
+if (document.readyState === "complete") initUpdateFlow();
+else if ("requestIdleCallback" in window) requestIdleCallback(() => initUpdateFlow(), { timeout: 3000 });
 else setTimeout(initUpdateFlow, 1200);
 
 // PWA install prompt index.html ke pehle inline script me pakda

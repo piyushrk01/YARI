@@ -1,4 +1,4 @@
-// YARI — themes (8: 6 dark + 2 light, Glass + Flow bhi).
+// YARI — themes (9: 7 dark + 2 light, AMOLED Black + Glass + Flow bhi).
 // Theme CSS variables se lagta hai (css/styles.css me har theme ke
 // variables hain). Choice settings.js se save hoti hai (device +
 // account), taaki dusre phone par login karne par bhi wahi theme
@@ -13,6 +13,10 @@
 export const THEMES = [
   { id: "midnight", name: "Midnight", hindi: "Gehra baingani", dark: true,
     swatch: ["#101014", "#6d28d9", "#06b6d4"] },
+  // AMOLED: pure #000 background — OLED screen par kaale pixel band
+  // rehte hain, battery bachegi. Sabse popular dark style.
+  { id: "amoled", name: "AMOLED Black", hindi: "Pure kala, battery bachegi", dark: true,
+    swatch: ["#000000", "#7c3aed", "#06b6d4"] },
   { id: "ocean", name: "Ocean", hindi: "Samundar neela", dark: true,
     swatch: ["#071521", "#0369a1", "#22d3ee"] },
   { id: "sunset", name: "Sunset", hindi: "Shaam ke rang", dark: true,
@@ -57,4 +61,34 @@ export function applyTheme(id) {
   const found = THEMES.find((t) => t.id === theme);
   if (meta && found) meta.setAttribute("content", found.swatch[0]);
   return theme;
+}
+
+// Glass pardarshita (transparency): user slider se 20–90% choose
+// karta hai (bada number = sheesha zyada saaf, peeche ke rang zyada
+// dikhenge). Default 55 purana Glass look hai. Value settings.js
+// me appearance.glassAlpha me save hoti hai (device + account).
+export const GLASS_ALPHA_MIN = 20;
+export const GLASS_ALPHA_MAX = 90;
+export const GLASS_ALPHA_DEFAULT = 55;
+
+export function normalizeGlassAlpha(value) {
+  if (value === null || value === undefined || value === "") {
+    return GLASS_ALPHA_DEFAULT;
+  }
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return GLASS_ALPHA_DEFAULT;
+  return Math.min(GLASS_ALPHA_MAX, Math.max(GLASS_ALPHA_MIN, n));
+}
+
+// Pardarshita % ko CSS variable --glass-alpha me badlo: ye surface
+// ki opacity ka factor hai (55% pardarshi -> 0.45). styles.css ke
+// Glass rules har rgba alpha ko is factor se guna karte hain, isliye
+// slider ghumte hi poora Glass look turant badal jata hai — koi
+// re-render nahi chahiye. Dusre theme par variable pada rehta hai
+// par koi rule use nahi karta, isliye asar sirf Glass par hai.
+export function applyGlassAlpha(transparency) {
+  const value = normalizeGlassAlpha(transparency);
+  document.documentElement.style.setProperty(
+    "--glass-alpha", String((100 - value) / 100));
+  return value;
 }

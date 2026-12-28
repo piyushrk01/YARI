@@ -44,10 +44,15 @@ function localizedNotif(n) {
 
 // Band ki hui type ki notifications dikhti hi nahi. Pasand private
 // state me hai, isliye bhejne wala use padh nahi sakta — filter
-// yahan, paane wale ke device par lagta hai.
+// yahan, paane wale ke device par lagta hai. Block kiye user
+// (actor) ki notification bhi yahin rukti hai — list me bhi nahi,
+// unread badge me bhi nahi (unreadNotifCount isi par chalta hai).
+// Blocked list private state se state.profile.blocked me aati hai.
 function visibleNotifications() {
   const prefs = getSettings().notifications || {};
+  const blocked = state.profile?.blocked || [];
   return state.notifications.filter((n) => {
+    if (blocked.includes(n.actorId)) return false;
     const key = (n.type === "message" || n.type === "group")
       ? "messages" : "social";
     return prefs[key] !== false;

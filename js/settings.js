@@ -5,9 +5,13 @@
 // bhi baar logout/login kare, waisi hi rahe.
 //
 // Isliye har setting DO jagah save hoti hai:
-//  1. Is device par: localStorage "yari-settings" (+ purane
-//     "yari-language"/"yari-theme" keys, taaki login screen aur
-//     page khulte hi sahi language/theme lage, flash na aaye).
+//  1. Is device par, UID KE HISAAB SE ALAG: localStorage
+//     "yari-settings:<uid>" har account ki apni copy rakhta hai,
+//     aur "yari-settings" sirf login screen ke liye aakhri
+//     language/theme yaad rakhta hai (usme ownerUid bhi rehta
+//     hai). Shared device par dusra account login kare to pehle
+//     user ki settings uske account par NAHI chadhti — reconcile
+//     sirf usi uid ki device copy ko account se milata hai.
 //  2. Account me: Firestore users/{uid}/private/state.settings —
 //     dusre phone par login karne par wahi settings milti hain.
 //     Private subdoc hai, isliye dusre users settings padh nahi sakte.
@@ -24,7 +28,10 @@
 import { db, doc, updateDoc, deleteField } from "./firebase-init.js";
 import { savePrivateState } from "./private-state.js";
 import { applyLanguage, normalizeLanguage } from "./i18n.js";
-import { applyTheme, normalizeTheme } from "./themes.js";
+import {
+  applyTheme, normalizeTheme, applyGlassAlpha, normalizeGlassAlpha,
+  GLASS_ALPHA_DEFAULT,
+} from "./themes.js";
 import {
   applyAppearance, normalizeWallpaper, normalizeFont, normalizeFontSize,
 } from "./appearance.js";
@@ -59,11 +66,18 @@ export const DEFAULT_SETTINGS = {
     // autoDownloadWifiOnly: sirf Wi-Fi par (data bache).
     autoDownload: false, autoDownloadWifiOnly: true,
   },
-  appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple", fontSize: 1 },
+  // glassAlpha: Glass theme ki pardarshita % (20–90, default 55 =
+  // purana look). Sirf Glass theme par asar karta hai; dusre theme
+  // par value yaad rehti hai taaki Glass par wapas aane par wahi mile.
+  appearance: {
+    wallpaper: "none", wallpaperUrl: "", font: "simple", fontSize: 1,
+    glassAlpha: GLASS_ALPHA_DEFAULT,
+  },
   updatedAt: 0,
 };
 
 const DEVICE_KEY = "yari-settings";
+const deviceKeyForUid = (uid) => `${DEVICE_KEY}:${uid}`;
 
 export const normalizeStoryVisibility = (v) =>
   ["public", "private"].includes(v) ? v : "friends";
@@ -95,50 +109,119 @@ function mergeSettings(base, patch) {
   out.appearance.font = normalizeFont(out.appearance.font);
   out.appearance.fontSize = normalizeFontSize(out.appearance.fontSize);
   out.appearance.wallpaperUrl = String(out.appearance.wallpaperUrl || "");
+  out.appearance.glassAlpha = normalizeGlassAlpha(out.appearance.glassAlpha);
   out.language = normalizeLanguage(out.language);
   out.theme = normalizeTheme(out.theme);
   out.updatedAt = Number(out.updatedAt) || 0;
+  delete out.ownerUid; // device storage ka nishan, settings nahi
   return out;
 }
 
-function readDeviceSettings() {
+function readStoredSettings(key) {
   try {
-    const raw = JSON.parse(localStorage.getItem(DEVICE_KEY) || "null");
-    if (raw && typeof raw === "object") return mergeSettings(DEFAULT_SETTINGS, raw);
-    // Purana version: sirf alag keys the (yari-theme). Language ka
-    // purana koi key nahi tha — default English hi rahega.
-    const theme = localStorage.getItem("yari-theme");
-    if (theme) return mergeSettings(DEFAULT_SETTINGS, { theme });
+    const raw = JSON.parse(localStorage.getItem(key) || "null");
+    if (raw && typeof raw === "object") {
+      return {
+        settings: mergeSettings(DEFAULT_SETTINGS, raw),
+        ownerUid: typeof raw.ownerUid === "string" ? raw.ownerUid : null,
+      };
+    }
   } catch (_) { /* ignore */ }
-  return { ...DEFAULT_SETTINGS };
+  return null;
 }
 
-let current = readDeviceSettings();
+function readDeviceSettings() {
+  const stored = readStoredSettings(DEVICE_KEY);
+  if (stored) return stored;
+  try {
+    // Purana version: sirf alag keys the (yari-theme). Language ka
+    // purana koi key nahi tha — default English hi rahega.
+    // Owner maloom nahi, isliye ye copy kisi uid ki nahi maani
+    // jayegi (shared device par galat account par na chadhe).
+    const theme = localStorage.getItem("yari-theme");
+    if (theme) {
+      return {
+        settings: mergeSettings(DEFAULT_SETTINGS, { theme }),
+        ownerUid: null,
+      };
+    }
+  } catch (_) { /* ignore */ }
+  return { settings: mergeSettings(DEFAULT_SETTINGS, {}), ownerUid: null };
+}
+
+// Sirf isi uid ki device copy — dusre user ki copy kabhi nahi.
+function readUidSettings(uid) {
+  if (!uid) return null;
+  const stored = readStoredSettings(deviceKeyForUid(uid));
+  if (stored && (!stored.ownerUid || stored.ownerUid === uid)) {
+    return stored.settings;
+  }
+  // Nayi uid-key na ho lekin global copy par isi uid ka nishan ho
+  // (persisted login, bina logout ke wapas aaya) to wahi copy iski hai.
+  if (globalOwnerUid === uid) return current;
+  return null;
+}
+
+const initialDevice = readDeviceSettings();
+let current = initialDevice.settings;
+let globalOwnerUid = initialDevice.ownerUid;
+// Abhi kis uid ki settings screen par hain (login se pehle null).
+let currentUid = null;
 
 export function getSettings() { return current; }
 
 function saveDevice(settings) {
   current = settings;
+  globalOwnerUid = currentUid;
   try {
-    localStorage.setItem(DEVICE_KEY, JSON.stringify(settings));
+    const stored = JSON.stringify({ ...settings, ownerUid: currentUid });
+    localStorage.setItem(DEVICE_KEY, stored);
+    if (currentUid) localStorage.setItem(deviceKeyForUid(currentUid), stored);
     localStorage.setItem("yari-language", settings.language);
     localStorage.setItem("yari-theme", settings.theme);
   } catch (_) { /* ignore */ }
 }
 
+// Logout / account badalne par: screen par sirf language/theme/font
+// rakho (login screen waisa hi dikhe), baaki privacy/chat pasand
+// defaults par le jao taaki dusra user (ya naya signup) pehle user
+// ki settings na le le. Har uid ki apni device copy waise ki waisi
+// rehti hai — wahi user wapas login kare to reconcile use la dega.
+export function resetSettingsForLogin() {
+  const keep = {
+    language: current.language,
+    theme: current.theme,
+    appearance: {
+      font: current.appearance?.font,
+      fontSize: current.appearance?.fontSize,
+      glassAlpha: current.appearance?.glassAlpha,
+    },
+  };
+  currentUid = null;
+  return applySettings(mergeSettings(DEFAULT_SETTINGS, keep));
+}
+
 // Settings screen par lagao (language + theme turant badalte hain).
-export function applySettings(settings) {
-  saveDevice(settings);
+function paintSettings(settings) {
   applyTheme(settings.theme);
+  // Glass pardarshita bhi turant (login/reconcile par bhi yahi
+  // raasta hai, isliye dusre phone par bhi wahi sheesha milega).
+  applyGlassAlpha(settings.appearance?.glassAlpha);
   applyLanguage(settings.language);
   applyAppearance(settings.appearance); // wallpaper + font (async, rukna nahi)
   return settings;
 }
+export function applySettings(settings) {
+  saveDevice(settings);
+  return paintSettings(settings);
+}
 
 // Page khulte hi device wali settings lagao (login screen bhi sahi
-// language/theme me dikhegi).
+// language/theme me dikhegi). Yahan save NAHI karte — currentUid
+// abhi maloom nahi, save karne se global copy ka ownerUid nishan
+// mit jayega aur reconcile sahi uid ki copy pehchan nahi payega.
 export function initSettings() {
-  return applySettings(current);
+  return paintSettings(current);
 }
 
 // Dusre users ko sirf ye 3 privacy fields chahiye — mirror utna hi.
@@ -148,7 +231,10 @@ export const publicPrivacyMirror = (privacy) => ({
   discoverable: privacy?.discoverable !== false,
 });
 
-async function writeProfile(uid, settings) {
+async function writeProfile(uid, rawSettings) {
+  // ownerUid sirf device storage ka nishan hai — account me kabhi nahi.
+  const settings = { ...rawSettings };
+  delete settings.ownerUid;
   const mirror = {
     privacy: publicPrivacyMirror(settings.privacy),
     // Last seen band ho to purana public lastSeen + online bhi
@@ -181,7 +267,17 @@ function queueWrite(uid, settings) {
 }
 
 export async function updateSettings(uid, patch) {
-  const next = mergeSettings(current, patch);
+  // Dusre uid ki settings screen par hon (account badla, reconcile
+  // abhi nahi hua) to patch usi par mat lagao — isi uid ki device
+  // copy ya defaults se shuru karo.
+  let base = current;
+  if (uid && uid !== currentUid) {
+    base = readUidSettings(uid) || mergeSettings(DEFAULT_SETTINGS, {
+      language: current.language, theme: current.theme,
+    });
+    currentUid = uid;
+  }
+  const next = mergeSettings(base, patch);
   next.updatedAt = Date.now();
   applySettings(next);
   settingsSyncFailed = false;
@@ -192,12 +288,15 @@ export async function updateSettings(uid, patch) {
   return next;
 }
 
-// Login ke baad: account wali settings aur device wali settings me
-// jo nayi ho wahi rakho, aur haari hui jagah ko bhi update kar do.
-// Purane account jinke paas settings field nahi hai, unke theme/
-// privacy top-level fields se settings ban jati hai.
+// Login ke baad: account wali settings aur ISI UID ki device copy
+// me jo nayi ho wahi rakho, aur haari hui jagah ko bhi update kar
+// do. Dusre user ki device copy kabhi hisaab me nahi aati — shared
+// device par pehle user ki privacy/chat pasand dusre ke account
+// par nahi chadhegi. Purane account jinke paas settings field nahi
+// hai, unke theme/privacy top-level fields se settings banti hai.
 export async function reconcileSettings(uid, profile, privateSettings = null) {
-  const device = current;
+  const device = readUidSettings(uid); // sirf isi uid ki copy, ya null
+  currentUid = uid;
   let account = null;
   const stored = (privateSettings && typeof privateSettings === "object")
     ? privateSettings
@@ -207,20 +306,25 @@ export async function reconcileSettings(uid, profile, privateSettings = null) {
     account = mergeSettings(DEFAULT_SETTINGS, stored);
   } else if (profile && (profile.theme || profile.privacy)) {
     account = mergeSettings(DEFAULT_SETTINGS, {
-      theme: profile.theme || device.theme,
-      privacy: profile.privacy || device.privacy,
-      language: device.language,
+      theme: profile.theme || current.theme,
+      privacy: profile.privacy || DEFAULT_SETTINGS.privacy,
+      language: current.language,
       updatedAt: 0,
     });
   }
   if (!account) {
-    // Bilkul naya account: device wali pasand account me daal do.
-    const next = { ...device, updatedAt: Date.now() };
+    // Bilkul naya account: isi uid ki device copy ho to wahi,
+    // warna sirf login screen par chuni language/theme — pehle
+    // user ki privacy/chat pasand naye account me nahi jayegi.
+    const base = device || mergeSettings(DEFAULT_SETTINGS, {
+      language: current.language, theme: current.theme,
+    });
+    const next = { ...base, updatedAt: Date.now() };
     applySettings(next);
     try { await writeProfile(uid, next); } catch (_) { /* ignore */ }
     return next;
   }
-  if (device.updatedAt > account.updatedAt) {
+  if (device && device.updatedAt > account.updatedAt) {
     applySettings(device);
     try { await writeProfile(uid, device); } catch (_) { /* ignore */ }
     return device;
@@ -229,7 +333,15 @@ export async function reconcileSettings(uid, profile, privateSettings = null) {
   return account;
 }
 
-// Signup ke time profile doc me daalne ke liye current settings.
+// Signup ke time profile doc me daalne ke liye settings. Login se
+// pehle (currentUid null) sirf language/theme le jao — device par
+// pehle user ki bachi privacy/chat pasand naye account ki nahi hai.
 export function settingsForNewProfile() {
-  return { ...current, updatedAt: Date.now() };
+  if (currentUid) return { ...current, updatedAt: Date.now() };
+  return {
+    ...mergeSettings(DEFAULT_SETTINGS, {
+      language: current.language, theme: current.theme,
+    }),
+    updatedAt: Date.now(),
+  };
 }

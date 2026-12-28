@@ -37,7 +37,9 @@ export const WALLPAPERS = [
 const WALLPAPER_IDS = new Set(WALLPAPERS.map((w) => w.id));
 export const normalizeWallpaper = (v) => (WALLPAPER_IDS.has(v) ? v : "none");
 
-// ---------- Fonts (default Simple + 5 alag style) ----------
+// ---------- Fonts (default Simple + 15 alag style) ----------
+// nameKey English proper naam hai (font ka asal naam + style), taaki
+// i18n dictionary me entry na ho to bhi t() fallback sahi dikhe.
 const DEVANAGARI = '"Noto Sans Devanagari", "Mangal", sans-serif';
 export const FONTS = [
   { id: "simple", nameKey: "Simple (default)", family: null,
@@ -52,6 +54,30 @@ export const FONTS = [
     stack: `"Space Mono", ui-monospace, Consolas, monospace, ${DEVANAGARI}` },
   { id: "display", nameKey: "Bold display", family: "Baloo+2:wght@500;700;800",
     stack: `"Baloo 2", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "poppins", nameKey: "Poppins clean", family: "Poppins:wght@400;600;700",
+    stack: `"Poppins", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "inter", nameKey: "Inter modern", family: "Inter:wght@400;600;700",
+    stack: `"Inter", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "lora", nameKey: "Lora reading serif", family: "Lora:wght@400;600;700",
+    stack: `"Lora", Georgia, "Times New Roman", ${DEVANAGARI}` },
+  { id: "dancing-script", nameKey: "Dancing Script script",
+    family: "Dancing+Script:wght@500;700",
+    stack: `"Dancing Script", "Segoe Script", cursive, ${DEVANAGARI}` },
+  { id: "oswald", nameKey: "Oswald condensed", family: "Oswald:wght@400;500;700",
+    stack: `"Oswald", "Arial Narrow", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "rubik", nameKey: "Rubik soft corners", family: "Rubik:wght@400;500;700",
+    stack: `"Rubik", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "merriweather", nameKey: "Merriweather book serif",
+    family: "Merriweather:wght@400;700;900",
+    stack: `"Merriweather", Georgia, "Times New Roman", ${DEVANAGARI}` },
+  { id: "pacifico", nameKey: "Pacifico display script", family: "Pacifico",
+    stack: `"Pacifico", "Segoe Script", cursive, ${DEVANAGARI}` },
+  { id: "quicksand", nameKey: "Quicksand soft rounded",
+    family: "Quicksand:wght@400;500;700",
+    stack: `"Quicksand", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "jetbrains-mono", nameKey: "JetBrains Mono code",
+    family: "JetBrains+Mono:wght@400;700",
+    stack: `"JetBrains Mono", ui-monospace, Consolas, monospace, ${DEVANAGARI}` },
 ];
 const FONT_IDS = new Set(FONTS.map((f) => f.id));
 export const normalizeFont = (v) => (FONT_IDS.has(v) ? v : "simple");
@@ -180,6 +206,18 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
   return new Promise((resolve) => {
     const img = new Image();
     const srcUrl = URL.createObjectURL(file);
+    // Promise har raaste par settle hoga — Done/Cancel ke alawa
+    // phone back aur backdrop tap par bhi (onClose). Pehle back
+    // dabane par modal band ho jata tha lekin promise kabhi
+    // resolve nahi hota tha, aur caller (wallpaper/profile/edit)
+    // hamesha ke liye atka rehta tha.
+    let settled = false;
+    const settle = (blob) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(srcUrl);
+      resolve(blob);
+    };
     img.onload = () => {
       const { root, close } = openModal(`
         <div class="modal-title">${esc(title || t("Photo set karo"))}</div>
@@ -196,7 +234,8 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
                  style="width:100%;min-height:44px" aria-label="${esc(t("Zoom"))}" />
         </div>
         <button class="btn btn-primary btn-block" data-crop-done>${t("Ye photo lagao")}</button>
-        <button class="btn btn-ghost btn-block" data-crop-cancel style="margin-top:10px">${t("Cancel")}</button>`);
+        <button class="btn btn-ghost btn-block" data-crop-cancel style="margin-top:10px">${t("Cancel")}</button>`,
+      { onClose: () => settle(null) }); // back/backdrop = cancel
       const frame = $("[data-crop-frame]", root);
       const imgEl = $("[data-crop-img]", root);
       imgEl.src = srcUrl;
@@ -228,7 +267,13 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
       });
       frame.addEventListener("pointerup", () => { drag = null; });
       frame.addEventListener("pointercancel", () => { drag = null; });
-      const finish = (blob) => { close(); URL.revokeObjectURL(srcUrl); resolve(blob); };
+      const finish = (blob) => {
+        if (settled) return;
+        settled = true; // close() ka onClose ab null nahi bhejega
+        close();
+        URL.revokeObjectURL(srcUrl);
+        resolve(blob);
+      };
       $("[data-crop-cancel]", root).onclick = () => finish(null);
       $("[data-crop-done]", root).onclick = () => {
         const { fw, fh, scale, x, y } = layout();
@@ -252,9 +297,8 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
       };
     };
     img.onerror = () => {
-      URL.revokeObjectURL(srcUrl);
       toast(t("Ye photo khul nahi payi. Dusri photo try karo."), true);
-      resolve(null);
+      settle(null);
     };
     img.src = srcUrl;
   });
@@ -271,6 +315,8 @@ export async function pickGalleryPhoto({ aspect, round, outW, title,
     input.type = "file";
     input.accept = "image/*";
     input.onchange = () => resolve(input.files?.[0] || null);
+    // Gallery band karke wapas aana bhi cancel hai — promise atke nahi.
+    input.oncancel = () => resolve(null);
     input.click();
   });
   if (!file) return null;
@@ -379,7 +425,12 @@ export function openWallpaperPicker(deps) {
         aspect: 9 / 16, outW: 1080, localKey: "chat-wallpaper",
         folder: "yari/wallpapers", title: t("Wallpaper photo set karo"),
       });
-      if (!picked) return;
+      if (!picked) {
+        // Crop/gallery cancel ya back — wallpaper picker (parent)
+        // wapas kholo, user seedha Settings par na gir jaye.
+        openWallpaperPicker(deps);
+        return;
+      }
       await deps.updateSettings(deps.uid, {
         appearance: {
           wallpaper: "custom",
@@ -391,7 +442,10 @@ export function openWallpaperPicker(deps) {
       toast(picked.local
         ? t("Wallpaper lag gaya — ye photo sirf is device par save hai.")
         : t("Wallpaper lag gaya!"));
-    } catch (err) { toast(friendlyError(err), true); }
+    } catch (err) {
+      toast(friendlyError(err), true);
+      openWallpaperPicker(deps); // parent wapas, atakna band
+    }
   };
   const removeBtn = $("[data-wp-remove]", root);
   if (removeBtn) removeBtn.onclick = async () => {
@@ -409,7 +463,7 @@ export function openWallpaperPicker(deps) {
 export function openFontPicker(deps) {
   const current = normalizeFont(deps.getSettings().appearance?.font);
   const currentSize = normalizeFontSize(deps.getSettings().appearance?.fontSize);
-  FONTS.forEach((f) => loadFont(f.id)); // preview ke liye sab load karo
+  loadFont(current); // abhi wala font preview me turant dikhe
   const { root, close } = openModal(`
     <div class="modal-title">${icon("edit")} ${t("Font choose karo")}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:10px">
@@ -435,6 +489,28 @@ export function openFontPicker(deps) {
         ${f.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
       </button>`).join("")}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  // Lazy preview: 16 fonts ek saath load karna heavy hai, isliye har
+  // font tabhi load hota hai jab uski row screen ke paas aati hai
+  // (rootMargin se thoda pehle, taaki scroll par preview taiyaar
+  // mile; tab tak preview fallback stack me dikhta hai aur
+  // display=swap se asli font me badal jata hai).
+  const pickBtns = $$("[data-font-pick]", root);
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        loadFont(entry.target.dataset.fontPick);
+        io.unobserve(entry.target);
+      });
+    }, { rootMargin: "240px 0px" });
+    pickBtns.forEach((b) => io.observe(b));
+    $("[data-close-modal]", root)?.addEventListener(
+      "click", () => io.disconnect(), { once: true });
+    pickBtns.forEach((b) => b.addEventListener(
+      "click", () => io.disconnect(), { once: true }));
+  } else {
+    FONTS.forEach((f) => loadFont(f.id)); // purana browser: sab load
+  }
   // Size tap par modal band NAHI hota — turant lagta hai, user
   // dekh kar doosra size bhi try kar sakta hai.
   $$("[data-font-size]", root).forEach((b) => b.onclick = async () => {

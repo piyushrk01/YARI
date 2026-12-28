@@ -12,7 +12,7 @@ import {
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
   toggleStar, openReportModal, registerModalLayer, normalizeMessage,
-  nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
+  nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow, canViewFullProfile,
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
@@ -30,6 +30,15 @@ import { openWallpaperPicker } from "./appearance.js";
 export function convOtherUid(conv) {
   return conv.members.find((m) => m !== state.user.uid);
 }
+// Blocked list mere private state me hai; main.js use
+// state.profile.blocked me mirror karta hai — wahi yahan padhte hain.
+export const blockedUids = () => state.profile?.blocked || [];
+export const isBlockedUid = (uid) => !!uid && blockedUids().includes(uid);
+// Block kiye user ke saath DM: recipient (block karne wale) ki chat
+// list / home / unread badge me ye chat dikhegi hi nahi. Group par
+// ye filter nahi lagta (group baaki doston ka bhi hai).
+export const isBlockedDM = (conv) =>
+  conv?.type === "dm" && isBlockedUid(convOtherUid(conv));
 export function convTitle(conv) {
   if (conv.type === "group") return conv.name || t("Group");
   const p = state.users.get(convOtherUid(conv));
@@ -196,7 +205,7 @@ export async function sendMessage(conv, {
   // har raasta yahin se guzarta hai.
   if (conv.type === "dm") {
     const other = conv.members.find((m) => m !== me);
-    if (other && (state.profile?.blocked || []).includes(other)) {
+    if (other && isBlockedUid(other)) {
       throw new Error(t("Aapne is user ko block kiya hua hai. Pehle unblock karo."));
     }
   }
@@ -282,6 +291,10 @@ function convRow(conv) {
 function sortedConvs(type) {
   return state.conversations
     .filter((c) => c.type === type)
+    // Block kiye user ki DM list me nahi dikhegi (naya message aaye
+    // tab bhi nahi) — unblock Settings/Profile ke Blocked users se
+    // ya uski profile se hoga, phir chat wapas dikhegi.
+    .filter((c) => !isBlockedDM(c))
     .filter((c) => {
       const pref = chatPref(c.id);
       // "Delete chat (mere liye)": naya message aane tak chhupi rahegi.
@@ -694,6 +707,7 @@ function drawRoomShell() {
       <button class="icon-btn" data-info-btn aria-label="${esc(t("Jaankari"))}">${icon("dots")}</button>
     </div>
     <div data-pinned></div>
+    <div data-blocked-banner></div>
     <div data-retention-warning></div>
     <div class="chat-search hidden" data-search-bar>
       <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="${esc(t("Is chat me message dhundho…"))}" aria-label="${esc(t("Is chat me message dhundho…"))}" />
@@ -779,14 +793,21 @@ function updateComposerState() {
   const composer = $("[data-composer]", el);
   if (!composer) return;
   let blockedNote = "";
-  if (conv.type === "dm") {
-    const other = state.users.get(convOtherUid(conv));
-    if ((state.profile.blocked || []).includes(convOtherUid(conv))) {
-      blockedNote = t("Aapne is user ko block kiya hua hai. Message bhejne ke liye pehle unblock karo (upar naam par tap karo).");
-    }
+  if (isBlockedDM(conv)) {
+    blockedNote = t("Aapne is user ko block kiya hua hai. Message bhejne ke liye pehle unblock karo (upar naam par tap karo).");
     // Dusre ki blocked list uske private state me hai — yahan se
     // pata nahi chal sakta (aur chalna bhi nahi chahiye). Block
-    // karne wale ko message nahi dikhega, bas itna hi.
+    // karne wale ko uske naye message/chat list me kuch nahi
+    // dikhega, bas itna hi.
+  }
+  // DM khuli ho (profile se / purane link se) to upar saaf banner
+  // bhi — sirf composer badalna kaafi nahi tha, purane messages ke
+  // beech blocked state nazar nahi aata tha.
+  const banner = $("[data-blocked-banner]", el);
+  if (banner) {
+    banner.innerHTML = blockedNote
+      ? `<div class="retention-warning" role="alert">${icon("block")}<span class="grow"><b>${esc(t("Aapne is user ko block kiya hua hai."))}</b> ${esc(t("Message bhejne ke liye pehle unblock karo."))}</span></div>`
+      : "";
   }
   if (!conv.members.includes(state.user.uid)) {
     blockedNote = t("Aap ab is group ke member nahi ho.");
@@ -1111,7 +1132,7 @@ function messageHTML(m, conv, isNew = false) {
   <div class="msg-row ${mine ? "me" : "them"}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}">
     ${!mine && conv.type === "group" ? avatarHTML(sender, "sm") : ""}
     <div class="msg-col">
-      ${!mine && conv.type === "group" ? `<div class="msg-sender">${esc(userName(m.senderId))}</div>` : ""}
+      ${!mine && conv.type === "group" ? `<div class="msg-sender">${nameHTML(sender, userName(m.senderId))}</div>` : ""}
       ${body}
       ${reactionHTML}
       <div class="msg-meta">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
@@ -1278,8 +1299,7 @@ function renderMessages() {
       room.renderedIds && !room.renderedIds.has(m.id));
   }
   room.renderedIds = new Set(room.messages.map((m) => m.id));
-  const blockedDm = conv.type === "dm"
-    && (state.profile?.blocked || []).includes(convOtherUid(conv));
+  const blockedDm = isBlockedDM(conv);
   holder.innerHTML = (!room.messagesLoaded && !msgs.length)
     ? `<div class="empty" style="margin:auto">${esc(room.messagesError
         ? t("Messages load nahi hue. Internet check karo — khud dobara try hoga.")
@@ -1454,7 +1474,15 @@ async function handleMessageAction(action, id, emoji) {
       room.actionId = null;
     } else if (action === "delete-all") {
       if (await confirmModal(t("Sabke liye delete?"), t("Ye message sabke phone se hat jayega."), t("Delete karo"))) {
-        await updateDoc(msgRef, { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
+        // Media ki saari pehchan saaf karo — sirf mediaUrl nahi.
+        // Rules sender ko ye fields sirf isi delete-for-everyone
+        // me ''/0 karne dete hain; naya mediaUrl lagana ya dusre
+        // ka media badalna band hai.
+        await updateDoc(msgRef, {
+          deletedEveryone: true, text: "", poll: null,
+          mediaUrl: "", mediaPublicId: "", mediaResourceType: "",
+          mediaFormat: "", fileName: "", fileSize: 0, duration: 0,
+        });
       }
       room.actionId = null;
     }
@@ -1897,6 +1925,7 @@ export function openForwardPicker(message) {
     return;
   }
   const targets = [...state.conversations]
+    .filter((c) => !isBlockedDM(c))
     .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
   if (!targets.length) { toast(t("Forward karne ke liye koi chat nahi hai."), true); return; }
   const { root, close } = openModal(`
@@ -2015,11 +2044,11 @@ export function openJoinGroup(prefill = "") {
   const { root, close } = openModal(`
     <div class="modal-title">${icon("link")} ${esc(t("Invite code se group join karo"))}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:14px">
-      ${esc(t("Group admin se mila 8-akshar wala code yahan likho, ya invite link kholo — link se code khud bhar jayega."))}
+      ${esc(t("Group admin se mila 12-akshar wala code yahan likho, ya invite link kholo — link se code khud bhar jayega."))}
     </p>
     <div class="field"><label>${esc(t("Invite code"))}</label>
       <input class="input mono" data-join-code maxlength="12" autocapitalize="characters"
-        placeholder="${esc(t("Jaise: K7QX2MNP"))}" value="${esc(prefill)}" /></div>
+        placeholder="${esc(t("Jaise: K7QX2MNP4RST"))}" value="${esc(prefill)}" /></div>
     <div data-join-error></div>
     <button class="btn btn-primary btn-block" data-join-btn>${esc(t("Group join karo"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
@@ -2172,14 +2201,18 @@ function openChatInfo() {
 
   if (conv.type === "dm") {
     const other = state.users.get(convOtherUid(conv));
-    const blocked = (state.profile.blocked || []).includes(convOtherUid(conv));
+    const blocked = isBlockedUid(convOtherUid(conv));
+    // Private profile ka about/bio DM info se leak nahi hoga:
+    // sirf khud/dost/public profile par dikhega (friends.js wali
+    // profile screen jaisa hi check), blocked par bhi nahi.
+    const fullProfile = !blocked && canViewFullProfile(other);
     const { root, close } = openModal(`
       <div style="text-align:center">
         <div style="display:flex;justify-content:center">${avatarHTML(other, "lg")}</div>
-        <div class="profile-name">${esc(other?.name || t("Dost"))}</div>
+        <div class="profile-name">${nameHTML(other)}</div>
         <div class="muted">@${esc(other?.username || "")} · ${esc(convSubtitle(conv))}</div>
-        ${other?.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${esc(t("About:"))}</b> ${esc(other.about)}</p>` : ""}
-        ${other?.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(other.bio)}</p>` : ""}
+        ${fullProfile && other?.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${esc(t("About:"))}</b> ${esc(other.about)}</p>` : ""}
+        ${fullProfile && other?.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(other.bio)}</p>` : ""}
       </div>
       <div style="margin-top:18px">
         ${commonInfoRowsHTML(conv)}

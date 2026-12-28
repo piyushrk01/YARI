@@ -124,8 +124,11 @@ async function checkForUpdate() {
   showUpdateBanner(live);
 }
 
+let updateFlowStarted = false;
+
 export function initUpdateFlow() {
-  if (!("serviceWorker" in navigator)) return;
+  if (!("serviceWorker" in navigator) || updateFlowStarted) return;
+  updateFlowStarted = true;
 
   let controllerChanged = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
@@ -136,7 +139,7 @@ export function initUpdateFlow() {
     location.reload();
   });
 
-  window.addEventListener("load", async () => {
+  const startRegistration = async () => {
     try {
       registration = await navigator.serviceWorker.register("sw.js");
     } catch (err) {
@@ -165,7 +168,14 @@ export function initUpdateFlow() {
       registration?.update().catch(() => {});
       checkForUpdate();
     });
-  });
+  };
+
+  // Race fix: app.js init ko idle/timeout par bulata hai — tab tak
+  // window "load" ho chuka ho sakta hai, aur load listener kabhi
+  // chalega hi nahi (SW register hi nahi hota tha). Load ho chuka
+  // ho to turant register karo, warna load ka intezaar karo.
+  if (document.readyState === "complete") startRegistration();
+  else window.addEventListener("load", startRegistration, { once: true });
 }
 
 export function isUpdateReady() { return updateReady; }
