@@ -1,1 +1,0 @@
-{"firestore":{"rules":"firestore.rules"},"hosting":{"ignore":["firebase.json","firestore.rules","storage.rules","README.md",".github/**",".git/**"],"public":"."},"storage":{"rules":"storage.rules"}}
