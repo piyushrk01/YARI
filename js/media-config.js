@@ -18,8 +18,8 @@
 // (folder, size limit, formats) se aati hai, README me bataya hai.
 // ============================================================
 
-export const CLOUDINARY_CLOUD_NAME = "PASTE_CLOUD_NAME";
-export const CLOUDINARY_UPLOAD_PRESET = "PASTE_UPLOAD_PRESET";
+export const CLOUDINARY_CLOUD_NAME = "t2iwpfad";
+export const CLOUDINARY_UPLOAD_PRESET = "yari_unsigned";
 
 export const isMediaConfigured =
   !!CLOUDINARY_CLOUD_NAME &&
