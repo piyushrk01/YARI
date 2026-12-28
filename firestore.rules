@@ -36,6 +36,11 @@ rules_version = '2';
 //    group me nahi ghus sakta.
 //  - Device limit: users/{uid}/devices sessions; app 3 se zyada
 //    active devices par entry rokta hai (admin exempt).
+//  - CHAT RETENTION: messages 1/3/7/15 din (default 7) me
+//    auto-delete — "kabhi delete nahi" nahi hai. Expired message
+//    koi bhi member delete kar sakta hai, lekin starred/pinned
+//    (keepForever) kabhi nahi. Post limit (hafta 10, video 3)
+//    app-level hai — rules count query enforce nahi kar sakte.
 //  - EMAIL har user ke liye zaroori: profile me email hona hi
 //    chahiye aur emails/{emailLower} reservation usi uid ka hona
 //    chahiye (ek email = ek hi account).
@@ -83,6 +88,30 @@ service cloud.firestore {
     }
     function isMember(convId) {
       return signedIn() && request.auth.uid in convData(convId).members;
+    }
+    // Chat retention ke allowed din (min 1, max 15).
+    function retentionOk(data) {
+      return data.get('retentionDays', 7) in [1, 3, 7, 15];
+    }
+    // Message ka samay pura ho gaya? Disappearing expiresAt ya
+    // retention (createdAt + retentionDays, ghataane par 24h
+    // mohlat). Starred/pinned (keepForever ya pinnedMessage)
+    // kabhi expired nahi maana jata.
+    function messageExpired(convId, messageId, data) {
+      let conv = convData(convId);
+      let pinned = conv.get('pinnedMessage', null);
+      let kept = data.get('keepForever', false) == true
+        || (pinned != null && pinned.get('id', '') == messageId);
+      let disappearDone = data.get('expiresAt', null) != null
+        && data.expiresAt < request.time;
+      let retentionDone = data.get('createdAt', null) != null
+        && data.createdAt
+             + duration.value(conv.get('retentionDays', 7) * 24, 'h')
+           < request.time
+        && (conv.get('retentionChangedAt', null) == null
+            || conv.retentionChangedAt + duration.value(24, 'h')
+               < request.time);
+      return !kept && (disappearDone || retentionDone);
     }
 
     // ---- Admins ----
@@ -231,14 +260,16 @@ service cloud.firestore {
         || (signedIn() && request.auth.uid in resource.data.members);
       allow create: if canCreate()
         && request.auth.uid in request.resource.data.members
-        && request.resource.data.createdBy == request.auth.uid;
+        && request.resource.data.createdBy == request.auth.uid
+        && retentionOk(request.resource.data);
       // Member update kar sakta hai (last message, unread, mute,
       // pin, group naam/members, disappearing timer...).
       // Invite se judna: non-member sirf khud ko members me jod
       // sakta hai, aur lastJoinCode asal inviteCodes doc se milna
       // chahiye jo isi conversation ke liye bana ho.
       allow update: if isAdmin()
-        || (signedIn() && request.auth.uid in resource.data.members)
+        || (signedIn() && request.auth.uid in resource.data.members
+            && retentionOk(request.resource.data))
         || (canCreate()
           && !(request.auth.uid in resource.data.members)
           && request.resource.data.diff(resource.data).affectedKeys()
@@ -263,12 +294,12 @@ service cloud.firestore {
           || (isMember(convId)
             && (resource.data.senderId == request.auth.uid
                 || request.resource.data.text == resource.data.text));
-        // Hard delete: admin, ya disappearing timer pura ho chuka
-        // message koi bhi member saaf kar sakta hai.
+        // Hard delete: admin, ya samay pura ho chuka message
+        // (disappearing/retention) koi bhi member saaf kar sakta
+        // hai — starred/pinned (keepForever) kabhi nahi.
         allow delete: if isAdmin()
           || (isMember(convId)
-            && resource.data.get('expiresAt', null) != null
-            && resource.data.expiresAt < request.time);
+            && messageExpired(convId, messageId, resource.data));
       }
 
       match /typing/{uid} {

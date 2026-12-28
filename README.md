@@ -168,6 +168,27 @@ badlein. Choice device par aur account me dono jagah save hoti hai:
   saaf/delete (sirf mere liye)**
 - **Gayab hone wale messages** — har chat ke liye timer: band / 24 ghante /
   7 din. Time pura hone par message dono taraf se gayab ho jata hai
+- **Chat retention (auto-delete, v1.2.0)** — har chat ke messages
+  **1 / 3 / 7 (default) / 15 din** me auto-delete hote hain.
+  **"Kabhi delete nahi" option jaan-bujh kar nahi hai** (max 15 din),
+  taaki database halka rahe aur free plan par load na pade. Setting
+  chat info se badalti hai (group me sirf group admin), nayi chats ka
+  default Settings → Chat se. **Starred/pinned messages kabhi
+  auto-delete nahi hote.** Delete se 24 ghante pehle chat me warning
+  banner aata hai exact date+time ke saath, **PDF download** button ke
+  saath (poori chat PDF me save karo) — ya "Delete hone do". Time
+  ghataane par purane messages ko 24 ghante ki mohlat milti hai.
+  Disappearing timer aur retention me jo chhota hai wahi lagta hai.
+  Expired messages chat khulne par Firestore se delete hote hain
+  (rules bhi yahi kehte hain; starred/pinned rules se bhi bacha hai)
+- **Chat PDF export** — chat info se poori chat PDF me (naam,
+  date-time, messages, photo preview + original download link).
+  Browser ke "Save as PDF" se file banti hai
+- **Media auto-download (Settings → Chat, default band)** — ON ho to
+  aayi photo/video khud device me save hoti hai, "sirf Wi-Fi par"
+  option ke saath. Sach ye hai: browser kabhi-kabhi bina tap ke
+  download rok deta hai, aur file gallery ki jagah Download folder
+  me ja sakti hai
 - Chat ke andar search, draft auto-save
 
 Media limits (free plan ke hisaab se): photo **25 MB**, video **100 MB**,
@@ -236,6 +257,13 @@ bade video soch-samajh kar bhejein — free storage/bandwidth jaldi bharta hai.
   jiske paas ho wo file khol sakta hai, isliye "koi bhi nahi" ka
   matlab hai app me download button nahi dikhega (khud ki story
   hamesha download kar sakte ho)
+- **Post limit (hafta, v1.2.0)** — rolling 7 din me zyada se zyada
+  **10 post**, unme zyada se zyada **3 video post** (original quality
+  me hi). Sab par lagti hai, admin par bhi. Composer me bacha hua
+  count dikhta hai; limit puri ho to saaf message exact date/time ke
+  saath kab phir post kar sakte ho. Ye rok **app-level** hai —
+  Firestore rules count query enforce nahi kar sakte, lekin aam user
+  ke liye ye pakki rok hai aur backend halka rehta hai
 - Kisi post/message/story par **Report** — shikayat seedha admin ko jaati hai
 
 ### Notifications
@@ -267,6 +295,13 @@ Firestore rules se aati hai — sirf UI chhupana nahi hai.
 Admin ye sab kar sakta hai:
 
 - **Stats:** kul users, chats/groups, posts, stories, khuli reports ki ginti
+- **Storage dashboard (v1.2.0):** panel ke **Storage** tab me backend
+  ka andaza — media (Cloudinary free ~25 GB) aur database (Firestore
+  free 1 GB) kitna use hua, kitna bacha, % bar ke saath; users/chats/
+  messages/posts/stories/documents ki ginti; roz ki free limit
+  (50,000 reads / 20,000 writes) ki jaankari aur Firebase/Cloudinary
+  console ke link. **Ye estimate hai** — asal usage console me hi
+  dikhta hai. Normal UI me iska kuch nahi dikhta
 - **Users:** saare users ki list + search; kisi ko **restrict (ban)** ya
   unban karna — restricted user login to kar payega lekin message/post/
   story kuch nahi bhej payega, use "Account restricted hai" screen dikhegi.
