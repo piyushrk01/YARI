@@ -3,6 +3,7 @@
 // hua nahi lagta). Config bharte hi asal app shuru ho jata hai.
 
 import { isPlaceholderConfig } from "./firebase-config.js";
+import { t, applyLanguage, getLanguage } from "./i18n.js";
 
 // PWA install prompt pakdo (Profile > shortcut me kaam aayega).
 window.__yariInstallPrompt = null;
@@ -45,35 +46,29 @@ function showSetupScreen() {
   <div class="auth-card">
     <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
     <div class="auth-title">YARI</div>
-    <p class="auth-sub">Doston ke liye private chat, photo, video, groups aur stories.</p>
+    <p class="auth-sub">${t("Doston ke liye private chat, photo, video, groups aur stories.")}</p>
     <div class="form-ok" style="text-align:center">
-      <b>App taiyaar hai — bas ek chhota sa setup baki hai.</b>
+      <b>${t("App taiyaar hai — bas ek chhota sa setup baki hai.")}</b>
     </div>
     <p style="line-height:1.65">
-      YARI me har user ka data pehle uske apne device par save hota hai, aur
-      dost tak message pahunchane ke liye Firebase se sync hota hai. Admin ko
-      ek baar Firebase project bana kar uski config is project ki
-      <code class="mono">js/firebase-config.js</code> file me dalni hai.
-      Uske baad ye page seedha login screen ban jayegi aur koi bhi dost
-      account bana kar chat kar payega.
+      ${t("YARI me har user ka data pehle uske apne device par save hota hai, aur dost tak message pahunchane ke liye Firebase se sync hota hai. Admin ko ek baar Firebase project bana kar uski config is project ki {file} file me dalni hai. Uske baad ye page seedha login screen ban jayegi aur koi bhi dost account bana kar chat kar payega.", { file: '<code class="mono">js/firebase-config.js</code>' })}
     </p>
     <ol class="setup-steps">
-      <li>Firebase Console me naya project banao (free).</li>
-      <li>Authentication me <b>Email/Password</b> on karo.</li>
-      <li>Firestore Database aur Storage banao.</li>
-      <li>Web app add karke config copy karo aur
-          <code>js/firebase-config.js</code> me paste karo.</li>
-      <li><code>firestore.rules</code> aur <code>storage.rules</code> publish karo.</li>
+      <li>${t("Firebase Console me naya project banao (free).")}</li>
+      <li>${t("Authentication me {x} on karo.", { x: "<b>Email/Password</b>" })}</li>
+      <li>${t("Firestore Database banao (Storage nahi chahiye — media Cloudinary par jata hai).")}</li>
+      <li>${t("Web app add karke config copy karo aur {file} me paste karo.", { file: "<code>js/firebase-config.js</code>" })}</li>
+      <li>${t("{rules} publish karo, aur media ke liye Cloudinary setup karke {file} bharo.", { rules: "<code>firestore.rules</code>", file: "<code>js/media-config.js</code>" })}</li>
     </ol>
     <p class="muted small" style="line-height:1.6">
-      Poori step-by-step guide project ki <code class="mono">README.md</code> file me
-      Hinglish me likhi hai. Setup ke baad is page ko refresh karna hi kaafi hai.
+      ${t("Poori step-by-step guide project ki {file} file me Hinglish me likhi hai. Setup ke baad is page ko refresh karna hi kaafi hai.", { file: '<code class="mono">README.md</code>' })}
     </p>
   </div>`;
   hideSplash();
 }
 
 if (isPlaceholderConfig) {
+  applyLanguage(getLanguage()); // setup screen bhi save language me
   showSetupScreen();
 } else {
   import("./main.js")

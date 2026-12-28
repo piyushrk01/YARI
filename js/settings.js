@@ -1,0 +1,145 @@
+// YARI — user settings: hamesha save, kabhi reset nahi.
+//
+// Sidhant (user ki requirement): jo setting user ek baar choose kare
+// — language, theme, privacy, notifications, chat pasand — wo kitni
+// bhi baar logout/login kare, waisi hi rahe.
+//
+// Isliye har setting DO jagah save hoti hai:
+//  1. Is device par: localStorage "yari-settings" (+ purane
+//     "yari-language"/"yari-theme" keys, taaki login screen aur
+//     page khulte hi sahi language/theme lage, flash na aaye).
+//  2. Account me: Firestore users/{uid}.settings — dusre phone par
+//     login karne par wahi settings milti hain.
+// Dono me updatedAt (ms) rehta hai; login par jo zyada naya ho wahi
+// jeet-ta hai aur dusri jagah bhi likh diya jata hai.
+// Logout par kuch bhi saaf nahi hota. "Device data saaf karo" bhi
+// language/theme pasand rakhta hai (local-data.js dekho).
+//
+// profile.theme aur profile.privacy purane top-level fields hain;
+// dusre users ki privacy (last seen/search) wahi se padhi jati hai,
+// isliye settings likhte waqt wo dono mirror bhi update hote hain.
+
+import { db, doc, updateDoc } from "./firebase-init.js";
+import { applyLanguage, normalizeLanguage } from "./i18n.js";
+import { applyTheme, normalizeTheme } from "./themes.js";
+
+export const DEFAULT_SETTINGS = {
+  language: "en",                 // default English
+  theme: "midnight",
+  privacy: { showLastSeen: true, discoverable: true },
+  notifications: { messages: true, social: true },
+  chat: { enterToSend: false, readReceipts: true, disappearingDefault: 0 },
+  updatedAt: 0,
+};
+
+const DEVICE_KEY = "yari-settings";
+
+function mergeSettings(base, patch) {
+  const out = { ...base, ...(patch || {}) };
+  out.privacy = { ...base.privacy, ...(patch?.privacy || {}) };
+  out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
+  out.chat = { ...base.chat, ...(patch?.chat || {}) };
+  out.language = normalizeLanguage(out.language);
+  out.theme = normalizeTheme(out.theme);
+  out.updatedAt = Number(out.updatedAt) || 0;
+  return out;
+}
+
+function readDeviceSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DEVICE_KEY) || "null");
+    if (raw && typeof raw === "object") return mergeSettings(DEFAULT_SETTINGS, raw);
+    // Purana version: sirf alag keys the (yari-theme). Language ka
+    // purana koi key nahi tha — default English hi rahega.
+    const theme = localStorage.getItem("yari-theme");
+    if (theme) return mergeSettings(DEFAULT_SETTINGS, { theme });
+  } catch (_) { /* ignore */ }
+  return { ...DEFAULT_SETTINGS };
+}
+
+let current = readDeviceSettings();
+
+export function getSettings() { return current; }
+
+function saveDevice(settings) {
+  current = settings;
+  try {
+    localStorage.setItem(DEVICE_KEY, JSON.stringify(settings));
+    localStorage.setItem("yari-language", settings.language);
+    localStorage.setItem("yari-theme", settings.theme);
+  } catch (_) { /* ignore */ }
+}
+
+// Settings screen par lagao (language + theme turant badalte hain).
+export function applySettings(settings) {
+  saveDevice(settings);
+  applyTheme(settings.theme);
+  applyLanguage(settings.language);
+  return settings;
+}
+
+// Page khulte hi device wali settings lagao (login screen bhi sahi
+// language/theme me dikhegi).
+export function initSettings() {
+  return applySettings(current);
+}
+
+async function writeProfile(uid, settings) {
+  await updateDoc(doc(db, "users", uid), {
+    settings,
+    theme: settings.theme,          // purana mirror
+    privacy: settings.privacy,      // purana mirror (dusre padhte hain)
+  });
+}
+
+// Ek ya zyada settings badlo: device + account dono me turant save.
+// uid na ho (login screen par language badla) to sirf device par —
+// signup/login ke baad reconcileSettings account me bhi pahuncha dega.
+export async function updateSettings(uid, patch) {
+  const next = mergeSettings(current, patch);
+  next.updatedAt = Date.now();
+  applySettings(next);
+  if (uid) {
+    try { await writeProfile(uid, next); }
+    catch (_) { /* offline — device par save hai, login par sync hoga */ }
+  }
+  return next;
+}
+
+// Login ke baad: account wali settings aur device wali settings me
+// jo nayi ho wahi rakho, aur haari hui jagah ko bhi update kar do.
+// Purane account jinke paas settings field nahi hai, unke theme/
+// privacy top-level fields se settings ban jati hai.
+export async function reconcileSettings(uid, profile) {
+  const device = current;
+  let account = null;
+  if (profile?.settings && typeof profile.settings === "object") {
+    account = mergeSettings(DEFAULT_SETTINGS, profile.settings);
+  } else if (profile && (profile.theme || profile.privacy)) {
+    account = mergeSettings(DEFAULT_SETTINGS, {
+      theme: profile.theme || device.theme,
+      privacy: profile.privacy || device.privacy,
+      language: device.language,
+      updatedAt: 0,
+    });
+  }
+  if (!account) {
+    // Bilkul naya account: device wali pasand account me daal do.
+    const next = { ...device, updatedAt: Date.now() };
+    applySettings(next);
+    try { await writeProfile(uid, next); } catch (_) { /* ignore */ }
+    return next;
+  }
+  if (device.updatedAt > account.updatedAt) {
+    applySettings(device);
+    try { await writeProfile(uid, device); } catch (_) { /* ignore */ }
+    return device;
+  }
+  applySettings(account);
+  return account;
+}
+
+// Signup ke time profile doc me daalne ke liye current settings.
+export function settingsForNewProfile() {
+  return { ...current, updatedAt: Date.now() };
+}

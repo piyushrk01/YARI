@@ -1,0 +1,507 @@
+// YARI — Admin Panel (sirf app owner ke liye).
+//
+// Admin kaun hai, ye Firestore ke admins/{uid} document se tay hota
+// hai. Pehla admin Firebase Console se banta hai (README me steps
+// hain): owner pehle app me apna account banaye, phir Console me
+// admins collection me uske uid naam ka document banaya jaye.
+// Rules (firestore.rules) admin ko sab kuch padhne/badlane/delete
+// karne dete hain; bina admin doc ke ye panel dikhta hi nahi aur
+// rules bhi rok dete hain — sirf UI chhupana suraksha nahi hai.
+
+import {
+  db, collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query,
+  where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
+} from "./firebase-init.js";
+import {
+  state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, toast, openModal,
+  confirmModal, friendlyError, icon, userName, toMillis,
+} from "./core.js";
+import { t } from "./i18n.js";
+
+let tab = "users";
+let userSearch = "";
+let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null };
+
+export function renderAdmin(el) {
+  if (!state.isAdmin) {
+    el.innerHTML = `<div class="empty"><b>${t("Ye page sirf admin ke liye hai.")}</b></div>`;
+    return;
+  }
+  const tabs = [
+    ["users", t("Users")], ["reports", t("Reports")], ["announce", t("Announcement")],
+    ["chats", t("Saari chats")], ["posts", t("Posts")], ["stories", t("Stories")],
+  ];
+  el.innerHTML = `
+    <div class="greeting">${icon("shield")} ${t("Admin Panel")}</div>
+    <p class="muted" style="margin-bottom:14px">
+      ${t("Poora control aapke paas hai — users ko restrict karo, galat content hatao, sabko announcement bhejo. Dhyaan se use karo, delete wapas nahi aata.")}
+    </p>
+    <div data-admin-stats><div class="card muted">${t("Ginti load ho rahi hai…")}</div></div>
+    <div class="admin-tabs">
+      ${tabs.map(([id, label]) =>
+        `<button class="chip-btn ${tab === id ? "on" : ""}" data-admin-tab="${id}">${label}</button>`).join("")}
+    </div>
+    <div data-admin-body><div class="empty">${t("Load ho raha hai…")}</div></div>`;
+
+  $$("[data-admin-tab]", el).forEach((b) => b.onclick = () => {
+    tab = b.dataset.adminTab;
+    renderAdmin(el);
+  });
+  loadStats(el);
+  const body = $("[data-admin-body]", el);
+  ({ users: renderUsers, reports: renderReports, announce: renderAnnounce,
+     chats: renderAllChats, posts: renderAllPosts, stories: renderAllStories,
+  }[tab] || renderUsers)(body);
+}
+
+async function loadStats(el) {
+  const holder = $("[data-admin-stats]", el);
+  try {
+    if (!cache.stats) {
+      const count = async (name) =>
+        (await getCountFromServer(collection(db, name))).data().count;
+      const [users, posts, stories, convs, reports] = await Promise.all([
+        count("users"), count("posts"), count("stories"),
+        count("conversations"),
+        getCountFromServer(query(collection(db, "reports"),
+          where("status", "==", "open"))).then((s) => s.data().count),
+      ]);
+      cache.stats = { users, posts, stories, convs, reports };
+    }
+    const st = cache.stats;
+    if (!holder?.isConnected) return;
+    holder.innerHTML = `<div class="stat-grid">
+      <div class="stat-card"><b>${st.users}</b><span>${t("Users")}</span></div>
+      <div class="stat-card"><b>${st.convs}</b><span>${t("Chats/Groups")}</span></div>
+      <div class="stat-card"><b>${st.posts}</b><span>${t("Posts")}</span></div>
+      <div class="stat-card"><b>${st.stories}</b><span>${t("Stories")}</span></div>
+      <div class="stat-card ${st.reports ? "alert" : ""}"><b>${st.reports}</b><span>${t("Khuli reports")}</span></div>
+    </div>`;
+  } catch (err) {
+    if (holder?.isConnected) {
+      holder.innerHTML = `<div class="card muted">${esc(t("Ginti load nahi hui: {error}", { error: friendlyError(err) }))}</div>`;
+    }
+  }
+}
+
+const bust = (...keys) => { keys.forEach((k) => { cache[k] = null; }); cache.stats = null; };
+
+// ---------- Users ----------
+
+function renderUsers(body) {
+  const q = userSearch.trim().toLowerCase();
+  const users = [...state.users.values()]
+    .filter((p) => !q || p.name.toLowerCase().includes(q)
+      || (p.usernameLower || "").includes(q))
+    .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  body.innerHTML = `
+    <div class="search-box">${icon("search")}
+      <input class="input" data-admin-user-search type="search" inputmode="search" autocomplete="off"
+        aria-label="${esc(t("User search karo"))}"
+        placeholder="${esc(t("Naam ya username search karo…"))}" value="${esc(userSearch)}" /></div>
+    <div class="muted small" style="margin-bottom:10px">${t("Kul {count} users (200 tak dikhte hain)", { count: state.users.size })}</div>
+    <div class="list">
+      ${users.slice(0, 200).map((p) => `
+      <div class="list-row-wrap">
+        <button class="list-row grow" data-admin-user="${esc(p.uid)}">
+          ${avatarHTML(p)}
+          <span class="grow">
+            <span class="list-name ellipsis" style="display:block">${esc(p.name)}
+              ${p.uid === state.user.uid ? `<span class="admin-tag">${t("Aap (admin)")}</span>` : ""}
+              ${p.banned ? `<span class="banned-tag">${t("Restricted")}</span>` : ""}</span>
+            <span class="list-sub ellipsis" style="display:block">@${esc(p.username)}${p.createdAt ? ` · ${esc(t("{time} se hai", { time: fmtAgo(p.createdAt) }))}` : ""}${p.about ? ` · ${esc(p.about)}` : ""}</span>
+          </span>
+        </button>
+      </div>`).join("") || `<div class="empty">${t("Koi user nahi mila.")}</div>`}
+    </div>`;
+  const search = $("[data-admin-user-search]", body);
+  search.oninput = () => {
+    userSearch = search.value;
+    const pos = search.selectionStart;
+    renderUsers(body);
+    const again = $("[data-admin-user-search]", body);
+    again.focus();
+    try { again.setSelectionRange(pos, pos); } catch (_) {}
+  };
+  $$("[data-admin-user]", body).forEach((b) =>
+    b.onclick = () => openAdminUser(b.dataset.adminUser));
+}
+
+function openAdminUser(uid) {
+  const p = state.users.get(uid);
+  if (!p) { toast(t("User nahi mila."), true); return; }
+  const isMe = uid === state.user.uid;
+  const { root, close } = openModal(`
+    <div style="text-align:center">
+      <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
+      <div class="profile-name">${esc(p.name)}</div>
+      <div class="muted">@${esc(p.username)}${p.banned ? ` · <span class="banned-tag">${t("Restricted")}</span>` : ""}</div>
+      ${p.about ? `<p style="margin-top:8px"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
+      ${p.bio ? `<p style="margin-top:4px">${esc(p.bio)}</p>` : ""}
+      <div class="muted small" style="margin:10px 0">${t("UID:")} <span class="mono">${esc(uid)}</span></div>
+    </div>
+    ${isMe ? `<div class="form-ok">${t("Ye aap khud ho (admin). Khud ko restrict/delete nahi kar sakte.")}</div>` : `
+    <button class="setting-row" data-a="ban">${icon("block")}
+      <span class="grow"><b>${p.banned ? t("Restriction hatao (unban)") : t("User ko restrict karo (ban)")}</b><br>
+      <span class="muted small">${p.banned
+        ? t("User phir se message/post kar payega.")
+        : t("User login to kar payega lekin message, post, story kuch nahi bhej payega. Use 'account restricted' screen dikhegi.")}</span></span></button>
+    <button class="setting-row" data-a="posts">${icon("image")}
+      <span class="grow"><b>${t("Is user ki posts dekho / hatao")}</b></span></button>
+    <button class="setting-row" data-a="delete" style="color:var(--danger)">${icon("trash")}
+      <span class="grow"><b>${t("User profile delete karo")}</b><br>
+      <span class="muted small">${t("Profile aur username hat jayega. Login account Firebase Console se alag se delete karna hoga.")}</span></span></button>`}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
+
+  const banBtn = root.querySelector('[data-a="ban"]');
+  if (banBtn) banBtn.onclick = async () => {
+    const banning = !p.banned;
+    if (banning && !(await confirmModal(t("User ko restrict karo?"),
+      t("{name} (@{username}) ab message, post ya story nahi bhej payega.", { name: p.name, username: p.username }), t("Restrict karo")))) return;
+    try {
+      await updateDoc(doc(db, "users", uid), { banned: banning });
+      toast(banning ? t("User restrict ho gaya.") : t("Restriction hat gayi."));
+      close();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+  const postsBtn = root.querySelector('[data-a="posts"]');
+  if (postsBtn) postsBtn.onclick = () => { close(); openUserPosts(uid); };
+  const delBtn = root.querySelector('[data-a="delete"]');
+  if (delBtn) delBtn.onclick = async () => {
+    if (!(await confirmModal(t("User profile delete karo?"),
+      t("{name} (@{username}) ki profile hat jayegi aur username free ho jayega. Uske purane messages/posts waise hi rahenge jab tak aap unhe alag se na hatao. Ye wapas nahi aayega.", { name: p.name, username: p.username }),
+      t("Delete karo")))) return;
+    try {
+      await deleteDoc(doc(db, "users", uid));
+      if (p.usernameLower) {
+        await deleteDoc(doc(db, "usernames", p.usernameLower)).catch(() => {});
+      }
+      bust("posts");
+      toast(t("User profile delete ho gayi."));
+      close();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+}
+
+async function openUserPosts(uid) {
+  const { root, close } = openModal(`
+    <div class="modal-title">${esc(t("{name} ki posts", { name: userName(uid) }))}</div>
+    <div data-up-list><div class="muted">${t("Load ho rahi hain…")}</div></div>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
+  try {
+    const snap = await getDocs(query(collection(db, "posts"),
+      where("authorId", "==", uid), limit(50)));
+    const posts = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    const holder = $("[data-up-list]", root);
+    holder.innerHTML = posts.length ? posts.map((post) => `
+      <div class="admin-item">
+        <div class="grow">
+          <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
+          <div class="muted small">${esc(fmtTime(post.createdAt))}</div>
+        </div>
+        <button class="btn btn-danger btn-sm" data-del-post="${esc(post.id)}">${t("Delete")}</button>
+      </div>`).join("") : `<div class="empty">${t("Is user ki koi post nahi hai.")}</div>`;
+    $$("[data-del-post]", holder).forEach((b) => b.onclick = async () => {
+      try {
+        await deleteDoc(doc(db, "posts", b.dataset.delPost));
+        bust("posts");
+        toast(t("Post delete ho gayi."));
+        close(); openUserPosts(uid);
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) { toast(friendlyError(err), true); }
+}
+
+// ---------- Reports ----------
+
+async function renderReports(body) {
+  try {
+    if (!cache.reports) {
+      const snap = await getDocs(query(collection(db, "reports"), limit(100)));
+      cache.reports = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    }
+    const list = cache.reports;
+    body.innerHTML = list.length ? list.map((r) => `
+      <div class="card admin-report">
+        <div class="row">
+          <b>${esc(t(r.reason || "Report"))}</b>
+          <span class="grow"></span>
+          <span class="${r.status === "open" ? "banned-tag" : "admin-tag"}">
+            ${r.status === "open" ? t("Khuli hai") : t("Solve ho gayi")}</span>
+        </div>
+        <div class="muted small" style="margin:6px 0">
+          ${esc(t("{type} · {author} ke khilaf · {reporter} ne report ki · {time}", {
+            type: r.targetType === "post" ? t("Post") : t("Message"),
+            author: userName(r.targetAuthorId),
+            reporter: userName(r.reporterId),
+            time: fmtAgo(r.createdAt),
+          }))}
+        </div>
+        ${r.preview ? `<div class="reply-quote">${esc(r.preview)}</div>` : ""}
+        ${r.note ? `<div style="margin-top:6px">${t("Note:")} ${esc(r.note)}</div>` : ""}
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          ${r.status === "open" ? `<button class="btn btn-primary btn-sm" data-resolve="${esc(r.id)}">${t("Solve mark karo")}</button>` : ""}
+          <button class="btn btn-danger btn-sm" data-del-target="${esc(r.id)}">${t("Content delete karo")}</button>
+          ${r.targetAuthorId && r.targetAuthorId !== state.user.uid
+            ? `<button class="btn btn-ghost btn-sm" data-ban-author="${esc(r.targetAuthorId)}">${t("User restrict karo")}</button>` : ""}
+          <button class="btn btn-ghost btn-sm" data-del-report="${esc(r.id)}">${t("Report hatao")}</button>
+        </div>
+      </div>`).join("")
+      : `<div class="empty"><b>${t("Koi report nahi hai.")}</b><br>${t("Users jab kisi post/message ko report karenge, wo yahan dikhega.")}</div>`;
+
+    const refresh = () => { bust("reports"); renderAdmin(body.closest("#view") || body.parentElement); };
+    $$("[data-resolve]", body).forEach((b) => b.onclick = async () => {
+      try {
+        await updateDoc(doc(db, "reports", b.dataset.resolve),
+          { status: "resolved", resolvedAt: serverTimestamp() });
+        toast(t("Report solve mark ho gayi."));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+    $$("[data-del-report]", body).forEach((b) => b.onclick = async () => {
+      try {
+        await deleteDoc(doc(db, "reports", b.dataset.delReport));
+        toast(t("Report hat gayi."));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+    $$("[data-del-target]", body).forEach((b) => b.onclick = async () => {
+      const r = list.find((x) => x.id === b.dataset.delTarget);
+      if (!r) return;
+      if (!(await confirmModal(t("Content delete karo?"),
+        t("Report kiya gaya content sabke liye delete ho jayega."), t("Delete karo")))) return;
+      try {
+        if (r.targetType === "post") {
+          await deleteDoc(doc(db, "posts", r.targetId));
+          bust("posts");
+        } else if (r.convId) {
+          await updateDoc(doc(db, "conversations", r.convId, "messages", r.targetId),
+            { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
+        }
+        await updateDoc(doc(db, "reports", r.id),
+          { status: "resolved", resolvedAt: serverTimestamp() });
+        toast(t("Content delete ho gaya, report solve ho gayi."));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+    $$("[data-ban-author]", body).forEach((b) => b.onclick = async () => {
+      const uid = b.dataset.banAuthor;
+      if (!(await confirmModal(t("User ko restrict karo?"),
+        t("{name} ab kuch bhej nahi payega.", { name: userName(uid) }), t("Restrict karo")))) return;
+      try {
+        await updateDoc(doc(db, "users", uid), { banned: true });
+        toast(t("User restrict ho gaya."));
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}
+
+// ---------- Announcement ----------
+
+async function renderAnnounce(body) {
+  try {
+    if (!cache.announcements) {
+      const snap = await getDocs(query(collection(db, "announcements"), limit(50)));
+      cache.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    }
+    body.innerHTML = `
+      <div class="card">
+        <div class="modal-title" style="margin-bottom:8px">${icon("megaphone")} ${t("Sabko announcement bhejo")}</div>
+        <p class="muted small" style="line-height:1.55;margin-bottom:12px">
+          ${t("Ye saare users ko app ke upar banner me dikhega. User use band kar sakta hai, lekin announcement yahan se delete karne par sabke liye hat jayega.")}
+        </p>
+        <div class="field"><label>${t("Announcement")}</label>
+          <textarea class="input" data-ann-text maxlength="500"
+            placeholder="${esc(t("Jaise: Kal raat 10 baje app update hoga…"))}"></textarea></div>
+        <button class="btn btn-primary btn-block" data-ann-send>${t("Announcement bhejo")}</button>
+      </div>
+      <div class="section-title">${t("Purane announcements")}</div>
+      ${cache.announcements.length ? cache.announcements.map((a) => `
+        <div class="admin-item card">
+          <div class="grow"><div>${esc(a.text)}</div>
+            <div class="muted small">${esc(fmtTime(a.createdAt))}</div></div>
+          <button class="btn btn-danger btn-sm" data-ann-del="${esc(a.id)}">${t("Delete")}</button>
+        </div>`).join("") : `<div class="empty">${t("Abhi koi announcement nahi bheja.")}</div>`}`;
+    $("[data-ann-send]", body).onclick = async (e) => {
+      const text = $("[data-ann-text]", body).value.trim();
+      if (!text) { toast(t("Announcement likho pehle."), true); return; }
+      e.target.disabled = true;
+      try {
+        await addDoc(collection(db, "announcements"), {
+          text, createdBy: state.user.uid, createdAt: serverTimestamp(),
+        });
+        bust("announcements");
+        toast(t("Announcement sabko bhej diya!"));
+        renderAdmin(body.closest("#view"));
+      } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
+    };
+    $$("[data-ann-del]", body).forEach((b) => b.onclick = async () => {
+      try {
+        await deleteDoc(doc(db, "announcements", b.dataset.annDel));
+        bust("announcements");
+        toast(t("Announcement delete ho gaya."));
+        renderAdmin(body.closest("#view"));
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}
+
+// ---------- Saari chats / posts / stories ----------
+
+async function renderAllChats(body) {
+  try {
+    if (!cache.convs) {
+      const snap = await getDocs(query(collection(db, "conversations"), limit(200)));
+      cache.convs = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
+    }
+    body.innerHTML = `
+      <p class="muted small" style="margin-bottom:10px">
+        ${t("App ki saari chats aur groups (200 tak). Kisi par tap karke messages dekho, galat message ya poori chat delete karo.")}</p>
+      <div class="list">
+      ${cache.convs.map((c) => {
+        const title = c.type === "group" ? (c.name || t("Group"))
+          : c.members.map((m) => userName(m)).join(" ↔ ");
+        return `<div class="list-row-wrap">
+          <button class="list-row grow" data-admin-conv="${esc(c.id)}">
+            <span class="grow">
+              <span class="list-name ellipsis" style="display:block">${esc(title)}
+                <span class="muted small">(${c.type === "group" ? t("Group") : t("Private")} · ${t("{count} log", { count: c.members.length })})</span></span>
+              <span class="list-sub ellipsis" style="display:block">${esc(c.lastMessage || "")}</span>
+            </span>
+            <span class="time-label">${esc(fmtTime(c.lastMessageAt))}</span>
+          </button>
+        </div>`;
+      }).join("") || `<div class="empty">${t("Koi chat nahi hai.")}</div>`}
+      </div>`;
+    $$("[data-admin-conv]", body).forEach((b) =>
+      b.onclick = () => openAdminConv(b.dataset.adminConv));
+  } catch (err) {
+    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}
+
+async function openAdminConv(convId) {
+  const conv = cache.convs?.find((c) => c.id === convId)
+    || state.conversations.find((c) => c.id === convId);
+  const title = conv?.type === "group" ? (conv.name || t("Group"))
+    : (conv?.members || []).map((m) => userName(m)).join(" ↔ ") || t("Chat");
+  const { root, close } = openModal(`
+    <div class="modal-title">${esc(title)}</div>
+    <div class="muted small" style="margin-bottom:10px">
+      ${t("Members:")} ${esc((conv?.members || []).map((m) => userName(m)).join(", "))}</div>
+    <div data-ac-msgs><div class="muted">${t("Messages load ho rahe hain…")}</div></div>
+    <button class="btn btn-danger btn-block" data-ac-delete style="margin-top:14px">
+      ${t("Poori chat/group delete karo")}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>`);
+  try {
+    const snap = await getDocs(query(
+      collection(db, "conversations", convId, "messages"),
+      orderBy("createdAt", "asc"), limitToLast(100)));
+    const msgs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const holder = $("[data-ac-msgs]", root);
+    holder.innerHTML = msgs.length ? msgs.map((m) => `
+      <div class="admin-item">
+        <div class="grow">
+          <b>${esc(userName(m.senderId))}</b>
+          <span class="muted small"> · ${esc(fmtTime(m.createdAt))}</span>
+          <div>${m.deletedEveryone ? `<i class="muted">${t("Delete kiya gaya message")}</i>`
+            : esc(m.text || m.poll?.question || `${m.type} ${m.fileName || ""}`)}</div>
+          ${m.mediaUrl && !m.deletedEveryone
+            ? `<a href="${esc(m.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+        </div>
+        ${m.deletedEveryone ? "" : `<button class="btn btn-danger btn-sm" data-ac-del-msg="${esc(m.id)}">${t("Delete")}</button>`}
+      </div>`).join("") : `<div class="empty">${t("Is chat me koi message nahi hai.")}</div>`;
+    $$("[data-ac-del-msg]", holder).forEach((b) => b.onclick = async () => {
+      try {
+        await updateDoc(doc(db, "conversations", convId, "messages", b.dataset.acDelMsg),
+          { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
+        toast(t("Message delete ho gaya."));
+        close(); openAdminConv(convId);
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) { toast(friendlyError(err), true); }
+
+  $("[data-ac-delete]", root).onclick = async () => {
+    if (!(await confirmModal(t("Poori chat delete karo?"),
+      t("\"{title}\" sabke liye delete ho jayegi. Ye wapas nahi aayega.", { title }), t("Delete karo")))) return;
+    try {
+      await deleteDoc(doc(db, "conversations", convId));
+      bust("convs");
+      toast(t("Chat/group delete ho gaya."));
+      close();
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+}
+
+async function renderAllPosts(body) {
+  try {
+    if (!cache.posts) {
+      const snap = await getDocs(query(collection(db, "posts"), limit(100)));
+      cache.posts = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    }
+    body.innerHTML = cache.posts.length ? cache.posts.map((post) => `
+      <div class="admin-item card">
+        ${avatarHTML(state.users.get(post.authorId), "sm")}
+        <div class="grow">
+          <b>${esc(userName(post.authorId))}</b>
+          <span class="muted small"> · ${esc(fmtTime(post.createdAt))}</span>
+          <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
+          ${post.mediaUrl ? `<a href="${esc(post.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+        </div>
+        <button class="btn btn-danger btn-sm" data-admin-del-post="${esc(post.id)}">${t("Delete")}</button>
+      </div>`).join("") : `<div class="empty">${t("Koi post nahi hai.")}</div>`;
+    $$("[data-admin-del-post]", body).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Post delete karo?"), t("Ye post sabke liye hat jayegi."), t("Delete karo")))) return;
+      try {
+        await deleteDoc(doc(db, "posts", b.dataset.adminDelPost));
+        bust("posts");
+        toast(t("Post delete ho gayi."));
+        renderAdmin(body.closest("#view"));
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}
+
+async function renderAllStories(body) {
+  try {
+    if (!cache.stories) {
+      const snap = await getDocs(query(collection(db, "stories"), limit(100)));
+      cache.stories = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+    }
+    body.innerHTML = cache.stories.length ? cache.stories.map((st) => `
+      <div class="admin-item card">
+        ${avatarHTML(state.users.get(st.authorId), "sm")}
+        <div class="grow">
+          <b>${esc(userName(st.authorId))}</b>
+          <span class="muted small"> · ${esc(fmtTime(st.createdAt))}
+            · ${toMillis(st.expiresAt) > Date.now() ? t("chal rahi hai") : t("khatm ho chuki")}</span>
+          <div>${esc(st.text || t("{type} story", { type: st.mediaType }))}</div>
+          ${st.mediaUrl ? `<a href="${esc(st.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+        </div>
+        <button class="btn btn-danger btn-sm" data-admin-del-story="${esc(st.id)}">${t("Delete")}</button>
+      </div>`).join("") : `<div class="empty">${t("Koi story nahi hai.")}</div>`;
+    $$("[data-admin-del-story]", body).forEach((b) => b.onclick = async () => {
+      try {
+        await deleteDoc(doc(db, "stories", b.dataset.adminDelStory));
+        bust("stories");
+        toast(t("Story delete ho gayi."));
+        renderAdmin(body.closest("#view"));
+      } catch (err) { toast(friendlyError(err), true); }
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+  }
+}

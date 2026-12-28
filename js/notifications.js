@@ -8,6 +8,38 @@ import {
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, toast, friendlyError, icon,
 } from "./core.js";
+import { t } from "./i18n.js";
+
+// Notification ka title/body type + actor ke naam se current language me
+// banao. Stored title/body purane (Hinglish) hain — unknown type ya actor
+// na mile to wahi dikhao. Message/comment ka preview (user ka likha)
+// stored body se hi aata hai.
+function localizedNotif(n) {
+  const actor = state.users.get(n.actorId);
+  const name = actor?.name || actor?.username;
+  if (!name) return { title: n.title, body: n.body };
+  switch (n.type) {
+    case "friend_request":
+      return { title: t("{name} ne friend request bheji", { name }),
+               body: t("Dost wale page se accept ya reject karo.") };
+    case "friend_accept":
+      return { title: t("{name} ne request accept kar li", { name }),
+               body: t("Ab aap dono dost ho — chat shuru karo!") };
+    case "message":
+      return { title: t("{name} ka message", { name }),
+               body: n.body || t("Naya message aaya hai.") };
+    case "group":
+      return { title: t("{name} ne aapko group me add kiya", { name }),
+               body: n.body || "" };
+    case "like":
+      return { title: t("{name} ko aapki post pasand aayi", { name }), body: "" };
+    case "comment":
+      return { title: t("{name} ne aapki post par comment kiya", { name }),
+               body: n.body || "" };
+    default:
+      return { title: n.title, body: n.body };
+  }
+}
 
 export const unreadNotifCount = () =>
   state.notifications.filter((n) => !n.read).length;
@@ -26,35 +58,34 @@ export function renderNotifications(el) {
   el.innerHTML = `
     <div class="row">
       <div class="grow">
-        <div class="greeting">Notifications</div>
-        <p class="muted">Message, friend request, like, comment — sab yahan.</p>
+        <div class="greeting">${t("Notifications")}</div>
+        <p class="muted">${t("Message, friend request, like, comment — sab yahan.")}</p>
       </div>
-      ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all>Sab padha hua mark karo</button>` : ""}
+      ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all>${t("Sab padha hua mark karo")}</button>` : ""}
     </div>
     <div style="height:14px"></div>
     ${list.length ? `<div class="list">${list.map((n) => {
       const actor = state.users.get(n.actorId);
+      const { title, body } = localizedNotif(n);
       return `
       <button class="notif-row ${n.read ? "" : "unread"}" data-notif="${esc(n.id)}">
         ${avatarHTML(actor, "sm")}
         <span class="grow">
-          <b>${esc(n.title)}</b>
-          <span style="display:block;font-size:13.5px;line-height:1.45;margin-top:2px">${esc(n.body)}</span>
+          <b>${esc(title)}</b>
+          ${body ? `<span style="display:block;font-size:13.5px;line-height:1.45;margin-top:2px">${esc(body)}</span>` : ""}
           <span class="muted small">${esc(fmtAgo(n.createdAt))}</span>
         </span>
-        ${n.read ? "" : `<span class="unread-pill">Naya</span>`}
+        ${n.read ? "" : `<span class="unread-pill">${t("Naya")}</span>`}
       </button>`;
     }).join("")}</div>`
-    : `<div class="empty"><b>Koi notification nahi hai.</b><br>Message ya friend request aane par yahan dikhega.</div>`}
+    : `<div class="empty"><b>${t("Koi notification nahi hai.")}</b><br>${t("Message ya friend request aane par yahan dikhega.")}</div>`}
     <p class="muted small" style="margin-top:16px;line-height:1.55">
-      ${icon("info")} Ye in-app notifications hain. Phone par background push notification
-      (app band hone par bhi) is web version me nahi hai — uske liye aage Firebase Cloud
-      Messaging jodna padega.
+      ${icon("info")} ${t("Ye in-app notifications hain. Phone par background push notification (app band hone par bhi) is web version me nahi hai — uske liye aage Firebase Cloud Messaging jodna padega.")}
     </p>`;
 
   const markBtn = $("[data-mark-all]", el);
   if (markBtn) markBtn.onclick = async () => {
-    try { await markAllNotificationsRead(); toast("Sab notifications padhe hue mark kar diye."); }
+    try { await markAllNotificationsRead(); toast(t("Sab notifications padhe hue mark kar diye.")); }
     catch (err) { toast(friendlyError(err), true); }
   };
 

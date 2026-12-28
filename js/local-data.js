@@ -13,6 +13,8 @@ import {
 import {
   state, fmtSize, toast, confirmModal, openModal, friendlyError, toMillis,
 } from "./core.js";
+import { t } from "./i18n.js";
+import { getSettings } from "./settings.js";
 
 export { offlineCacheOn };
 
@@ -20,13 +22,15 @@ export { offlineCacheOn };
 // Ye andaza hai (chat cache + photo cache + app files sab milakar).
 export async function localUsageText() {
   try {
-    if (!navigator.storage?.estimate) return "Is browser me naapna possible nahi hai.";
+    if (!navigator.storage?.estimate) return t("Is browser me naapna possible nahi hai.");
     const { usage, quota } = await navigator.storage.estimate();
-    if (!usage) return "Abhi is device par lagbhag kuch save nahi hai.";
-    const quotaText = quota ? ` (browser kul ${fmtSize(quota)} tak de sakta hai)` : "";
-    return `Lagbhag ${fmtSize(usage)} is device par save hai${quotaText}.`;
+    if (!usage) return t("Abhi is device par lagbhag kuch save nahi hai.");
+    return quota
+      ? t("Lagbhag {size} is device par save hai (browser kul {quota} tak de sakta hai).",
+          { size: fmtSize(usage), quota: fmtSize(quota) })
+      : t("Lagbhag {size} is device par save hai.", { size: fmtSize(usage) });
   } catch (_) {
-    return "Is browser me naapna possible nahi hai.";
+    return t("Is browser me naapna possible nahi hai.");
   }
 }
 
@@ -54,7 +58,7 @@ const byOldest = (a, b) => toMillis(a.createdAt) - toMillis(b.createdAt);
 // file me nahi aati, unke links aate hain.
 export async function downloadMyData() {
   const uid = state.user?.uid;
-  if (!uid) throw new Error("Pehle login karo.");
+  if (!uid) throw new Error(t("Pehle login karo."));
   const fetchMine = async (q) => {
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOldest);
@@ -74,7 +78,7 @@ export async function downloadMyData() {
         where("senderId", "==", uid), limit(1000)));
       for (const m of msgs) {
         myMessages.push({
-          chat: conv.type === "group" ? (conv.name || "Group") : "Private chat",
+          chat: conv.type === "group" ? (conv.name || t("Group")) : t("Private chat"),
           chatId: conv.id,
           ...m,
         });
@@ -88,7 +92,8 @@ export async function downloadMyData() {
   const data = {
     app: "YARI",
     exportDate: new Date().toISOString(),
-    note: "Ye aapka apna YARI data hai. Photo/video ki files isme nahi hain, unke links (mediaUrl) hain.",
+    note: t("Ye aapka apna YARI data hai. Photo/video/voice/file ki asal files isme nahi hain — unke original-quality links (mediaUrl) aur naam (fileName) hain, link kholne par original file download ho jayegi. Starred messages aur chat pasand (pin/archive) profile ke andar hain, aur language/theme/settings alag se settings me hain."),
+    settings: plain(getSettings()),
     profile: plain(state.profile),
     dostonKeUid: [...state.friends],
     mereMessages: plain(myMessages),
@@ -116,14 +121,9 @@ export async function downloadMyData() {
 // sab wapas is device par sync ho jayega.
 export async function clearDeviceData() {
   const ok = await confirmModal(
-    "Device se local data saaf karun?",
-    "Is phone/browser se YARI ka save data (chat cache, dekhi hui photos, "
-    + "adhoore likhe drafts) hat jayega aur aap logout ho jaoge. "
-    + "Ghabrao mat: aapka account aur saari chats server par surakshit "
-    + "rahengi — dobara login karte hi sab wapas aa jayega. "
-    + "Dhyaan do: agar koi message abhi tak internet na hone se bheja hi "
-    + "nahi gaya tha (queue me tha), to wo is device se hat jayega.",
-    "Haan, saaf karo");
+    t("Device se local data saaf karun?"),
+    t("Is phone/browser se YARI ka save data (chat cache, dekhi hui photos, adhoore likhe drafts) hat jayega aur aap logout ho jaoge. Ghabrao mat: aapka account aur saari chats server par surakshit rahengi — dobara login karte hi sab wapas aa jayega. Aapki language aur theme pasand is device par bani rahegi, wo saaf nahi hogi. Dhyaan do: agar koi message abhi tak internet na hone se bheja hi nahi gaya tha (queue me tha), to wo is device se hat jayega."),
+    t("Haan, saaf karo"));
   if (!ok) return false;
 
   let persistenceCleared = true;
@@ -147,13 +147,21 @@ export async function clearDeviceData() {
     }
   } catch (_) { /* ignore */ }
 
-  // Drafts + theme waghera (localStorage/sessionStorage ke yari-* keys).
-  for (const store of [localStorage, sessionStorage]) {
-    try {
-      Object.keys(store).filter((k) => k.startsWith("yari-"))
-        .forEach((k) => store.removeItem(k));
-    } catch (_) { /* ignore */ }
-  }
+  // Drafts waghera saaf karo, lekin language/theme/settings pasand aur
+  // band kiye hue announcements is device par rakho — user ki pasand
+  // kabhi reset nahi hoti.
+  const KEEP_KEYS = new Set([
+    "yari-settings", "yari-language", "yari-theme", "yari-ann-dismissed",
+  ]);
+  try {
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith("yari-") && !KEEP_KEYS.has(k))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch (_) { /* ignore */ }
+  try {
+    Object.keys(sessionStorage).filter((k) => k.startsWith("yari-"))
+      .forEach((k) => sessionStorage.removeItem(k));
+  } catch (_) { /* ignore */ }
 
   // Bache hue Firebase IndexedDB databases bhi hata do (agar browser
   // list karne de). Login token bhi isi me hota hai.
@@ -170,16 +178,13 @@ export async function clearDeviceData() {
   } catch (_) { /* ignore */ }
 
   const { root } = openModal(`
-    <div class="modal-title">Local data saaf ho gaya</div>
+    <div class="modal-title">${t("Local data saaf ho gaya")}</div>
     <p style="line-height:1.65;margin-bottom:14px">
-      Is device se YARI ka save data hat gaya hai aur aap logout ho gaye ho.
-      ${persistenceCleared ? "" : `<br><b>Note:</b> chat cache poori tarah saaf
-        nahi ho paya — shayad YARI dusri tab me khula hai. Saari tabs band
-        karke ek baar phir try karna.`}
-      <br>Account aur chats server par hain — dobara login karne par sab
-      wapas sync ho jayega.
+      ${t("Is device se YARI ka save data hat gaya hai aur aap logout ho gaye ho. Aapki language aur theme pasand is device par bani hui hai.")}
+      ${persistenceCleared ? "" : `<br><b>${t("Note:")}</b> ${t("chat cache poori tarah saaf nahi ho paya — shayad YARI dusri tab me khula hai. Saari tabs band karke ek baar phir try karna.")}`}
+      <br>${t("Account aur chats server par hain — dobara login karne par sab wapas sync ho jayega.")}
     </p>
-    <button class="btn btn-primary btn-block" data-reload>Samajh gaya</button>`);
+    <button class="btn btn-primary btn-block" data-reload>${t("Samajh gaya")}</button>`);
   root.querySelector("[data-reload]").onclick = () => location.reload();
   return true;
 }
@@ -190,7 +195,7 @@ export async function handleDownloadMyData(btn) {
   btn.disabled = true;
   try {
     const counts = await downloadMyData();
-    toast(`Data download ho gaya — ${counts.messages} messages, ${counts.posts} posts, ${counts.stories} stories.`);
+    toast(t("Data download ho gaya — {messages} messages, {posts} posts, {stories} stories.", counts));
   } catch (err) {
     toast(friendlyError(err), true);
   } finally {

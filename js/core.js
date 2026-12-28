@@ -1,9 +1,10 @@
 // YARI — shared state, utilities, icons, toast/modal helpers.
 
 import {
-  db, storage, collection, addDoc, serverTimestamp,
-  ref, uploadBytesResumable, getDownloadURL,
+  db, collection, doc, addDoc, updateDoc, serverTimestamp,
 } from "./firebase-init.js";
+import { avatarUrl, originalDownloadUrl } from "./media.js";
+import { t, languageLocale } from "./i18n.js";
 
 export const state = {
   user: null,            // Firebase Auth user
@@ -16,6 +17,8 @@ export const state = {
   posts: [],
   stories: [],
   notifications: [],
+  announcements: [],
+  isAdmin: false,        // admins/{uid} doc hai to true
   view: "home",
   activeChatId: null,
   unsubscribers: [],
@@ -42,7 +45,7 @@ export function initials(name) {
 export function avatarHTML(profile, size = "") {
   if (!profile) return `<div class="avatar ${size}">?</div>`;
   if (profile.photoURL) {
-    return `<img class="avatar ${size}" src="${esc(profile.photoURL)}" alt="${esc(profile.name || "")}" loading="lazy" />`;
+    return `<img class="avatar ${size}" src="${esc(avatarUrl(profile.photoURL))}" alt="${esc(profile.name || "")}" loading="lazy" />`;
   }
   return `<div class="avatar ${size}" aria-hidden="true">${esc(initials(profile.name || profile.username))}</div>`;
 }
@@ -70,19 +73,20 @@ export function fmtTime(ts) {
   const today = new Date();
   const sameDay = d.toDateString() === today.toDateString();
   const yesterday = new Date(today - 864e5).toDateString() === d.toDateString();
-  const time = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  const locale = languageLocale();
+  const time = d.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
   if (sameDay) return time;
-  if (yesterday) return `Kal ${time}`;
-  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short" }) + `, ${time}`;
+  if (yesterday) return t("Kal {time}", { time });
+  return d.toLocaleDateString(locale, { day: "numeric", month: "short" }) + `, ${time}`;
 }
 
 export function fmtAgo(ts) {
   const ms = toMillis(ts);
   if (!ms) return "";
   const diff = Date.now() - ms;
-  if (diff < 60e3) return "abhi";
-  if (diff < 3600e3) return `${Math.floor(diff / 60e3)} min pehle`;
-  if (diff < 86400e3) return `${Math.floor(diff / 3600e3)} ghante pehle`;
+  if (diff < 60e3) return t("abhi");
+  if (diff < 3600e3) return t("{n} min pehle", { n: Math.floor(diff / 60e3) });
+  if (diff < 86400e3) return t("{n} ghante pehle", { n: Math.floor(diff / 3600e3) });
   return fmtTime(ts);
 }
 
@@ -97,9 +101,9 @@ export const pairId = (a, b) => [a, b].sort().join("_");
 export const dmId = (a, b) => `dm_${pairId(a, b)}`;
 
 export function userName(uid) {
-  if (uid === state.user?.uid) return "Aap";
+  if (uid === state.user?.uid) return t("Aap");
   const p = state.users.get(uid);
-  return p?.name || p?.username || "Dost";
+  return p?.name || p?.username || t("Dost");
 }
 
 export function toast(message, isError = false) {
@@ -122,14 +126,14 @@ export function openModal(html) {
   return { root, close };
 }
 
-export function confirmModal(title, body, confirmLabel = "Haan, karo") {
+export function confirmModal(title, body, confirmLabel) {
   return new Promise((resolve) => {
     const { root, close } = openModal(`
       <div class="modal-title">${esc(title)}</div>
       <p class="muted" style="line-height:1.55;margin-bottom:18px">${esc(body)}</p>
       <div class="row" style="gap:10px">
-        <button class="btn btn-ghost grow" data-no>Cancel</button>
-        <button class="btn btn-danger grow" data-yes>${esc(confirmLabel)}</button>
+        <button class="btn btn-ghost grow" data-no>${t("Cancel")}</button>
+        <button class="btn btn-danger grow" data-yes>${esc(confirmLabel || t("Haan, karo"))}</button>
       </div>`);
     $("[data-no]", root).onclick = () => { close(); resolve(false); };
     $("[data-yes]", root).onclick = () => { close(); resolve(true); };
@@ -137,7 +141,7 @@ export function confirmModal(title, body, confirmLabel = "Haan, karo") {
 }
 
 // Photo/video full-screen viewer (download button ke saath).
-export function openMediaViewer(url, type, title = "") {
+export function openMediaViewer(url, type, title = "", fileName = "") {
   const root = $("#modal-root");
   const media = type === "video"
     ? `<video src="${esc(url)}" controls autoplay playsinline></video>`
@@ -145,9 +149,9 @@ export function openMediaViewer(url, type, title = "") {
   root.innerHTML = `
     <div class="viewer">
       <div class="viewer-head">
-        <button class="icon-btn" data-close aria-label="Band karo">${icon("back")}</button>
+        <button class="icon-btn" data-close aria-label="${t("Band karo")}">${icon("back")}</button>
         <div class="grow ellipsis"><b>${esc(title)}</b></div>
-        <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener" download>Download</a>
+        <a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${t("Original download karo")}</a>
       </div>
       <div class="viewer-body">${media}</div>
     </div>`;
@@ -157,6 +161,10 @@ export function openMediaViewer(url, type, title = "") {
 // In-app notification banata hai (dusre user ke liye).
 export async function notify(toUid, type, title, body, refId = "") {
   if (!toUid || toUid === state.user?.uid) return;
+  // Recipient ne is type ki notifications band ki hain to mat banao.
+  const prefs = state.users.get(toUid)?.settings?.notifications;
+  const prefKey = (type === "message" || type === "group") ? "messages" : "social";
+  if (prefs?.[prefKey] === false) return;
   try {
     await addDoc(collection(db, "notifications"), {
       to: toUid, actorId: state.user.uid, type, title, body, refId,
@@ -165,111 +173,8 @@ export async function notify(toUid, type, title, body, refId = "") {
   } catch (e) { console.warn("notification fail", e); }
 }
 
-// Free (Spark) plan ke hisaab se limits. Photo upload se pehle device
-// par compress ho jati hai, isliye raw photo ki limit thodi zyada hai;
-// asal upload aam taur par kuch sau KB ka hota hai.
-export const LIMITS = { photo: 15 * 1024 * 1024, video: 20 * 1024 * 1024, file: 10 * 1024 * 1024 };
-
-export function mediaKind(file) {
-  if (file.type.startsWith("image/")) return "photo";
-  if (file.type.startsWith("video/")) return "video";
-  return "file";
-}
-
-export function validateFile(file) {
-  const kind = mediaKind(file);
-  if (file.size > LIMITS[kind]) {
-    const label = kind === "photo" ? "Photo" : kind === "video" ? "Video" : "File";
-    const tip = kind === "video"
-      ? " Chhota video bhejo — free storage jaldi bhar jata hai."
-      : kind === "file"
-        ? " Chhoti file bhejo — free storage ke liye ye limit hai."
-        : "";
-    throw new Error(`${label} bahut badi hai. Limit ${fmtSize(LIMITS[kind])} hai, ye file ${fmtSize(file.size)} ki hai.${tip}`);
-  }
-  return kind;
-}
-
-// Photo ko device par hi chhota karo (free storage + doston ka data
-// bachane ke liye): sabse badi side maxDim tak, WebP/JPEG quality ~0.8.
-// GIF/SVG waise hi rehte hain (animation/vector kharab na ho). Agar
-// compressed file original se badi nikle ya kuch fail ho, to original
-// file hi wapas milti hai — user ko kuch extra nahi dikhta.
-export async function compressImage(file, maxDim = 1600) {
-  if (!file?.type?.startsWith("image/")) return file;
-  if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
-  try {
-    let bitmap = null;
-    let width = 0, height = 0;
-    if (typeof createImageBitmap === "function") {
-      try {
-        bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-      } catch (_) {
-        bitmap = await createImageBitmap(file);
-      }
-      width = bitmap.width; height = bitmap.height;
-    } else {
-      const url = URL.createObjectURL(file);
-      try {
-        bitmap = await new Promise((resolve, reject) => {
-          const img = new Image();
-          img.onload = () => resolve(img);
-          img.onerror = reject;
-          img.src = url;
-        });
-        width = bitmap.naturalWidth; height = bitmap.naturalHeight;
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    }
-    if (!width || !height) return file;
-    const scale = Math.min(1, maxDim / Math.max(width, height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return file;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close?.();
-
-    const toBlob = (type) => new Promise((resolve) =>
-      canvas.toBlob(resolve, type, 0.8));
-    // WebP transparency bhi rakhta hai aur chhota bhi hota hai. Browser
-    // WebP na bana paye to PNG (transparency wali) ya JPEG.
-    let blob = await toBlob("image/webp");
-    if (!blob || blob.type !== "image/webp") {
-      blob = await toBlob(file.type === "image/png" ? "image/png" : "image/jpeg");
-    }
-    if (!blob || blob.size >= file.size) return file;
-    const ext = blob.type === "image/webp" ? ".webp"
-      : blob.type === "image/png" ? ".png" : ".jpg";
-    const name = String(file.name || "photo").replace(/\.[^.]*$/, "") + ext;
-    const out = new File([blob], name, { type: blob.type, lastModified: Date.now() });
-    out._yariCompressed = true;
-    return out;
-  } catch (_) {
-    return file;
-  }
-}
-
-// Upload se pehle ki taiyaari: photo hai to compress, baaki waise hi.
-export async function prepareUpload(file, { maxDim = 1600 } = {}) {
-  if (file?._yariCompressed) return file;
-  return compressImage(file, maxDim);
-}
-
-// Storage me upload + progress callback (0-100). Download URL return karta hai.
-// Photo yahan bhi compress hoti hai, taaki koi upload point choot na jaye.
-export async function uploadFile(path, file, onProgress, opts) {
-  const prepared = await prepareUpload(file, opts);
-  return new Promise((resolve, reject) => {
-    const task = uploadBytesResumable(ref(storage, path), prepared, { contentType: prepared.type });
-    task.on("state_changed",
-      (snap) => onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100)),
-      (err) => reject(new Error(friendlyError(err))),
-      async () => resolve(await getDownloadURL(task.snapshot.ref)));
-  });
-}
+// Media (photo/video/voice/file) Cloudinary par original quality me
+// jata hai — upload/limits/download ke tools js/media.js me hain.
 
 export function safeFileName(name) {
   return String(name || "file").replace(/[^\w.\-]+/g, "_").slice(-80);
@@ -278,19 +183,27 @@ export function safeFileName(name) {
 export function friendlyError(err) {
   const code = err?.code || "";
   const map = {
-    "auth/email-already-in-use": "Ye username pehle se liya hua hai. Koi aur username try karo.",
-    "auth/invalid-credential": "Username ya password galat hai. Dobara check karo.",
-    "auth/user-not-found": "Is username ka account nahi mila. Pehle account banao.",
-    "auth/wrong-password": "Password galat hai.",
-    "auth/weak-password": "Password kam se kam 6 characters ka hona chahiye.",
-    "auth/too-many-requests": "Bahut zyada try ho gaya. Thodi der baad phir try karo.",
-    "auth/network-request-failed": "Internet connection check karo aur dobara try karo.",
-    "permission-denied": "Permission nahi mili. Shayad aap is chat/group ke member nahi ho, ya rules publish nahi hue.",
-    "storage/unauthorized": "Upload ki permission nahi mili. Storage rules publish hue hain ya nahi, check karo.",
-    "storage/quota-exceeded": "Storage full ho gaya hai (free limit khatm).",
-    "unavailable": "Server se connect nahi ho pa raha. Internet check karo.",
+    "auth/email-already-in-use": t("Is email se account pehle se bana hai. Login karo, ya password bhool gaye ho to reset karo."),
+    "auth/invalid-credential": t("Username ya password galat hai. Dobara check karo."),
+    "auth/user-not-found": t("Is username ka account nahi mila. Pehle account banao."),
+    "auth/wrong-password": t("Password galat hai."),
+    "auth/weak-password": t("Password kam se kam 6 characters ka hona chahiye."),
+    "auth/too-many-requests": t("Bahut zyada try ho gaya. Thodi der baad phir try karo."),
+    "auth/network-request-failed": t("Internet connection check karo aur dobara try karo."),
+    "permission-denied": t("Permission nahi mili. Shayad aap is chat/group ke member nahi ho, ya rules publish nahi hue."),
+    "unavailable": t("Server se connect nahi ho pa raha. Internet check karo."),
+    "auth/invalid-email": t("Email sahi nahi lag raha. Dobara check karo."),
+    "auth/missing-password": t("Password likho."),
+    "auth/user-disabled": t("Ye account band kar diya gaya hai. Admin se baat karo."),
+    "auth/popup-closed-by-user": t("Google login band kar diya gaya. Koi baat nahi — jab chaaho phir try karo."),
+    "auth/cancelled-popup-request": t("Google login ruka hua hai. Ek baar phir try karo."),
+    "auth/popup-blocked": t("Browser ne Google login ki window rok di. Popup allow karke phir try karo."),
+    "auth/account-exists-with-different-credential": t("Is email se account dusre tareeke se bana hai (jaise Google ya email-password). Wahi tareeka use karke login karo."),
+    "auth/credential-already-in-use": t("Ye account pehle se kisi aur login se juda hai. Usi se login karo."),
+    "auth/operation-not-allowed": t("Ye login tareeka abhi on nahi hai. Admin se kaho Firebase me on kare."),
+    "auth/requires-recent-login": t("Suraksha ke liye ek baar phir login karke try karo."),
   };
-  return map[code] || err?.message || "Kuch galat ho gaya. Dobara try karo.";
+  return map[code] || err?.message || t("Kuch galat ho gaya. Dobara try karo.");
 }
 
 // Inline SVG icons (emoji icons nahi).
@@ -327,9 +240,116 @@ const ICON_PATHS = {
   reply: '<path d="M9 17l-5-5 5-5"/><path d="M4 12h9a7 7 0 0 1 7 7v1"/>',
   download: '<path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5"/><path d="M4 19h16"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9 6.6 19.8l1.1-6.1L3.2 9.4l6.1-.8z"/>',
+  forward: '<path d="m15 17 5-5-5-5"/><path d="M20 12H11a7 7 0 0 0-7 7v1"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/>',
+  pinChat: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v8"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5"/>',
+  shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  megaphone: '<path d="m3 11 14-6v14L3 13z"/><path d="M7 13v6a2 2 0 0 0 4 0v-4.5"/>',
+  poll: '<path d="M5 20V10M12 20V4M19 20v-8"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/>',
+  link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7L12.5 18.5"/>',
+  palette: '<circle cx="12" cy="12" r="9"/><circle cx="8.5" cy="10" r=".8" fill="currentColor"/><circle cx="12" cy="7.5" r=".8" fill="currentColor"/><circle cx="15.5" cy="10" r=".8" fill="currentColor"/><path d="M12 21c4 0 9-2.5 9-9"/>',
+  play: '<path d="M7 4.5v15l13-7.5z"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
+  eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 2 12s3.5 6 10 6c1.5 0 2.9-.3 4.1-.9"/>',
 };
 
 export function icon(name) {
   const path = ICON_PATHS[name] || ICON_PATHS.info;
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+// ---------- Chat prefs (pin/archive/clear/mark-unread) ----------
+// Ye pasand profile doc ke chatPrefs map me rehti hai:
+// chatPrefs[convId] = { pinned, archived, markedUnread, clearedAt,
+//                       deletedAt }  (clearedAt/deletedAt = ms number)
+// Isse har chat ke liye alag document nahi banana padta (free plan).
+
+export const chatPref = (convId) => state.profile?.chatPrefs?.[convId] || {};
+
+export async function setChatPref(convId, patch) {
+  const next = { ...chatPref(convId), ...patch };
+  // Local state pehle badlo taaki UI turant dikhe, phir server par bhejo.
+  if (state.profile) {
+    state.profile.chatPrefs = { ...(state.profile.chatPrefs || {}), [convId]: next };
+  }
+  await updateDoc(doc(db, "users", state.user.uid), {
+    [`chatPrefs.${convId}`]: next,
+  });
+}
+
+// ---------- Starred messages ----------
+// profile.starredMessages = [{ convId, messageId, text, senderId, at }]
+// (zyada se zyada 200, sabse naye pehle)
+
+export const isStarred = (messageId) =>
+  (state.profile?.starredMessages || []).some((s) => s.messageId === messageId);
+
+export async function toggleStar(convId, message) {
+  const list = [...(state.profile?.starredMessages || [])];
+  const idx = list.findIndex((s) => s.messageId === message.id);
+  if (idx >= 0) list.splice(idx, 1);
+  else {
+    list.unshift({
+      convId, messageId: message.id,
+      text: (message.text || "").slice(0, 200),
+      type: message.type || "text",
+      mediaUrl: message.mediaUrl || "",
+      fileName: message.fileName || "",
+      senderId: message.senderId,
+      at: Date.now(),
+    });
+  }
+  const trimmed = list.slice(0, 200);
+  if (state.profile) state.profile.starredMessages = trimmed;
+  await updateDoc(doc(db, "users", state.user.uid), { starredMessages: trimmed });
+  return idx < 0;
+}
+
+// ---------- Report (admin ko shikayat) ----------
+
+export function openReportModal({ targetType, targetId, convId = "", targetAuthorId = "", preview = "" }) {
+  const reasons = ["Galat / bura content", "Spam", "Pareshan kar raha hai", "Fake / dhokha", "Kuch aur"];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("flag")} ${t("Report karo")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${t("Ye report sirf app admin ko jayegi. Jiski report kar rahe ho use pata nahi chalega.")}
+    </p>
+    <div class="field"><label>${t("Wajah choose karo")}</label>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        ${reasons.map((r, i) => `<button type="button" class="chip-btn ${i === 0 ? "on" : ""}" data-reason="${esc(r)}">${esc(t(r))}</button>`).join("")}
+      </div>
+    </div>
+    <div class="field"><label>${t("Kuch aur batana hai? (optional)")}</label>
+      <textarea class="input" data-report-note maxlength="300" placeholder="${t("Admin ke liye note…")}"></textarea></div>
+    <button class="btn btn-danger btn-block" data-report-send>${t("Report bhejo")}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  let reason = reasons[0];
+  $$("[data-reason]", root).forEach((b) => b.onclick = () => {
+    reason = b.dataset.reason;
+    $$("[data-reason]", root).forEach((x) => x.classList.toggle("on", x === b));
+  });
+  $("[data-report-send]", root).onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      await addDoc(collection(db, "reports"), {
+        reporterId: state.user.uid,
+        targetType, targetId, convId, targetAuthorId,
+        preview: String(preview || "").slice(0, 200),
+        reason,
+        note: $("[data-report-note]", root).value.trim(),
+        status: "open",
+        createdAt: serverTimestamp(),
+      });
+      close();
+      toast(t("Report admin ko bhej di. Dhanyavaad!"));
+    } catch (err) {
+      toast(friendlyError(err), true);
+      e.target.disabled = false;
+    }
+  };
 }

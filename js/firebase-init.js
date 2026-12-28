@@ -13,7 +13,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   signOut, onAuthStateChanged, updatePassword, reauthenticateWithCredential,
-  EmailAuthProvider, deleteUser,
+  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup,
+  signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
+  fetchSignInMethodsForEmail,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache,
@@ -21,11 +23,8 @@ import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
   deleteDoc, query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp,
   Timestamp, arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
-  terminate, clearIndexedDbPersistence,
+  terminate, clearIndexedDbPersistence, getCountFromServer,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import {
-  getStorage, ref, uploadBytesResumable, getDownloadURL, deleteObject,
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
 
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -69,15 +68,18 @@ const created = createDb();
 export const db = created.instance;
 // Settings me user ko sach batane ke liye: device cache ON hai ya nahi.
 export const offlineCacheOn = created.persistent;
-export const storage = getStorage(app);
+// Media (photo/video/voice/file) Firebase Storage par NAHI jata —
+// free Spark plan par Storage ke liye Blaze chahiye. Media Cloudinary
+// par original quality me jata hai (js/media.js).
 
 export {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut,
   onAuthStateChanged, updatePassword, reauthenticateWithCredential,
-  EmailAuthProvider, deleteUser,
+  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup,
+  signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
+  fetchSignInMethodsForEmail,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp, Timestamp,
   arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
-  terminate, clearIndexedDbPersistence,
-  ref, uploadBytesResumable, getDownloadURL, deleteObject,
+  terminate, clearIndexedDbPersistence, getCountFromServer,
 };

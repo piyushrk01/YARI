@@ -6,7 +6,7 @@ import {
   limit, onSnapshot, updateDoc, serverTimestamp,
 } from "./firebase-init.js";
 import { state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis } from "./core.js";
-import { renderAuthScreen } from "./auth.js";
+import { renderAuthScreen, renderProfileSetup, handleRedirectResult } from "./auth.js";
 import { renderFriends } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
@@ -14,7 +14,12 @@ import {
 } from "./chat.js";
 import { renderHome } from "./social.js";
 import { renderNotifications, unreadNotifCount } from "./notifications.js";
-import { renderProfile, currentTheme, setTheme } from "./profile.js";
+import { renderProfile, openThemePicker } from "./profile.js";
+import { renderAdmin } from "./admin.js";
+import { t, onLanguageChange } from "./i18n.js";
+import { initSettings, reconcileSettings, getSettings } from "./settings.js";
+import { openJoinGroup } from "./chat.js";
+import { logout } from "./auth.js";
 
 const VIEWS = {
   home: renderHome,
@@ -23,6 +28,7 @@ const VIEWS = {
   groups: renderGroups,
   profile: renderProfile,
   notifications: renderNotifications,
+  admin: renderAdmin,
 };
 
 const NAV = [
@@ -35,8 +41,30 @@ const NAV = [
 
 let heartbeat = null;
 let presenceHandler = null;
+let languageListenerOn = false;
+let profileSetupPending = false; // auth hai, profile doc abhi nahi
+let profileSetupTimer = null;
 
 export function startApp() {
+  // Device par save language/theme turant lagao (login screen bhi sahi
+  // language me dikhegi). Logout par ye saaf nahi hote.
+  initSettings();
+  if (!languageListenerOn) {
+    languageListenerOn = true;
+    onLanguageChange(() => {
+      if (state.profile) {
+        renderShell();
+        renderView(); // chat khula ho to ye khud ruk jata hai; room chat.js sambhalta hai
+      } else if (profileSetupPending && state.user) {
+        renderProfileSetup(state.user); // likha hua preserve hota hai (auth.js)
+      } else if (!$("#auth-screen").classList.contains("hidden")) {
+        renderAuthScreen();
+      }
+    });
+  }
+  // Google redirect-login se wapas aaye hon to uska error yahan milega;
+  // user entry onAuthStateChanged se hoti hai.
+  handleRedirectResult();
   state.navigate = navigate;
   state.openChat = (convId) => openChatRoom(convId);
   state.refresh = () => { renderShell(); renderView(); };
@@ -75,6 +103,18 @@ function showAuth() {
   renderAuthScreen();
 }
 
+// Email/Google se aaya naya user: auth hai lekin profile doc nahi.
+// Username + naam choose karne ki screen dikhao; profile bante hi
+// snapshot listener app me le jayega.
+function showProfileSetup() {
+  profileSetupPending = true;
+  $("#app").classList.add("hidden");
+  $("#setup-screen").classList.add("hidden");
+  const authScreen = $("#auth-screen");
+  authScreen.classList.remove("hidden");
+  renderProfileSetup(state.user);
+}
+
 function showApp() {
   $("#auth-screen").classList.add("hidden");
   $("#setup-screen").classList.add("hidden");
@@ -84,6 +124,8 @@ function showApp() {
 }
 
 function teardownSubscriptions() {
+  profileSetupPending = false;
+  if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
   state.unsubscribers.forEach((u) => { try { u(); } catch (_) {} });
   state.unsubscribers = [];
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
@@ -96,6 +138,8 @@ function teardownSubscriptions() {
   state.requestsIn = [];
   state.requestsOut = [];
   state.conversations = [];
+  state.announcements = [];
+  state.isAdmin = false;
   state.posts = [];
   state.stories = [];
   state.notifications = [];
@@ -122,21 +166,58 @@ function subscribeAll(uid) {
     const rerender = () => { if (state.profile) { renderShell(); renderView(); } };
 
     // Meri profile — pehli baar aate hi app dikhao.
-    sub(doc(db, "users", uid), (snap) => {
+    sub(doc(db, "users", uid), async (snap) => {
       if (!snap.exists()) {
-        if (!profileLoaded) reject(new Error("Profile nahi mili. Dobara login karke dekho, ya admin se kaho."));
+        if (profileLoaded) return; // app chal raha hai, purani profile rakho
+        // Username-signup me auth bante hi profile transaction chal raha
+        // hota hai — thoda ruko. Phir bhi profile na mile to ye email/
+        // Google ka naya user hai: profile-setup screen dikhao.
+        if (!profileSetupTimer) {
+          // Grace sirf username-signup ke liye (synthetic @yari.local
+          // email); email/Google user ka profile khud nahi banta,
+          // use setup screen turant dikhao.
+          const grace = state.user?.email?.endsWith("@yari.local") ? 2500 : 0;
+          profileSetupTimer = setTimeout(() => {
+            profileSetupTimer = null;
+            if (!profileLoaded && state.user?.uid === uid) {
+              showProfileSetup();
+              resolve(); // splash hatao, setup screen dikhne do
+            }
+          }, grace);
+        }
         return;
       }
+      if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
+      profileSetupPending = false;
       const prev = state.profile;
       state.profile = { id: snap.id, ...snap.data() };
       state.users.set(uid, state.profile);
       if (!profileLoaded) {
         profileLoaded = true;
+        // Account vs device settings: jo nayi ho wahi lagegi (language/
+        // theme kabhi reset nahi hote). App dikhane se pehle kar lo taaki
+        // pehli screen hi sahi language/theme me aaye.
+        try { await reconcileSettings(uid, state.profile); } catch (_) { /* device wali chalegi */ }
         showApp();
         resolve();
-      } else if (profileSignature(prev) !== profileSignature(state.profile)) {
-        // Sirf lastSeen badla ho (heartbeat) to poora view dobara mat banao.
-        rerender();
+        // Invite link (?join=CODE) se aaye ho to group join karwao.
+        const joinCode = new URLSearchParams(location.search).get("join");
+        if (joinCode) {
+          history.replaceState(null, "", location.pathname);
+          setTimeout(() => openJoinGroup(joinCode), 400);
+        }
+      } else {
+        // Dusre device se settings badli hon to yahan bhi lagao
+        // (account wali updatedAt nayi ho tabhi — loop nahi banega,
+        // kyunki is haalat me reconcile account me kuch nahi likhta).
+        const remoteAt = state.profile.settings?.updatedAt || 0;
+        if (remoteAt > (getSettings().updatedAt || 0)) {
+          reconcileSettings(uid, state.profile).catch(() => {});
+        }
+        if (profileSignature(prev) !== profileSignature(state.profile)) {
+          // Sirf lastSeen badla ho (heartbeat) to poora view dobara mat banao.
+          rerender();
+        }
       }
     });
 
@@ -200,6 +281,20 @@ function subscribeAll(uid) {
       rerender();
     });
 
+    // Main admin hoon ya nahi (admins/{uid} doc hai to haan).
+    sub(doc(db, "admins", uid), (snap) => {
+      const was = state.isAdmin;
+      state.isAdmin = snap.exists();
+      if (was !== state.isAdmin && state.profile) rerender();
+    });
+
+    // Admin ke announcements (sabko banner me dikhte hain).
+    sub(query(collection(db, "announcements"), limit(20)), (snap) => {
+      state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort(byNewest);
+      rerender();
+    });
+
     // Presence heartbeat (online / last seen). Free plan par har write
     // ginna padta hai, isliye 5 minute me ek baar, aur sirf jab app
     // screen par dikh raha ho. "Online" ki seema core.js me 6 minute hai.
@@ -234,23 +329,21 @@ function unreadChatCount() {
 
 function renderShell() {
   if (!state.profile) return;
-  const dark = currentTheme() === "dark";
   const notifCount = unreadNotifCount();
   $("#app-header").innerHTML = `
     <div class="brand"><img src="icons/icon-192.png" alt="" /><span>YARI</span></div>
     <div class="header-spacer"></div>
-    <button class="icon-btn" data-header-search aria-label="Dost search karo">${icon("search")}</button>
-    <button class="icon-btn" data-header-theme aria-label="Theme badlo">${icon(dark ? "sun" : "moon")}</button>
-    <button class="icon-btn" data-header-notifs aria-label="Notifications">
+    <button class="icon-btn" data-header-search aria-label="${t("Dost search karo")}">${icon("search")}</button>
+    ${state.isAdmin ? `<button class="icon-btn" data-header-admin aria-label="${t("Admin Panel")}">${icon("shield")}</button>` : ""}
+    <button class="icon-btn" data-header-theme aria-label="${t("Theme badlo")}">${icon("palette")}</button>
+    <button class="icon-btn" data-header-notifs aria-label="${t("Notifications")}">
       ${icon("bell")}${notifCount ? `<span class="badge">${notifCount > 99 ? "99+" : notifCount}</span>` : ""}
     </button>
-    <button data-header-profile aria-label="Meri profile">${avatarHTML(state.profile, "sm")}</button>`;
+    <button class="icon-btn" data-header-profile aria-label="${t("Meri profile")}">${avatarHTML(state.profile, "sm")}</button>`;
   $("[data-header-search]").onclick = () => navigate("friends");
-  $("[data-header-theme]").onclick = () => {
-    setTheme(dark ? "light" : "dark");
-    renderShell();
-    renderView();
-  };
+  $("[data-header-theme]").onclick = openThemePicker;
+  const adminBtn = $("[data-header-admin]");
+  if (adminBtn) adminBtn.onclick = () => navigate("admin");
   $("[data-header-notifs]").onclick = () => navigate("notifications");
   $("[data-header-profile]").onclick = () => navigate("profile");
 
@@ -261,9 +354,9 @@ function renderShell() {
       ? (item.id === "chats" ? chatCount : 0)
       : item.id === "friends" ? requestCount : 0;
     return `
-    <button class="nav-item ${state.view === item.id ? "active" : ""}" data-nav="${item.id}">
+    <button class="nav-item ${state.view === item.id ? "active" : ""}" data-nav="${item.id}" ${state.view === item.id ? 'aria-current="page"' : ""}>
       ${icon(item.icon)}
-      <span>${item.label}</span>
+      <span>${t(item.label)}</span>
       ${badge ? `<span class="nav-badge">${badge > 99 ? "99+" : badge}</span>` : ""}
     </button>`;
   }).join("");
@@ -273,6 +366,36 @@ function renderShell() {
 }
 
 let renderQueued = false;
+function announcementBannerHTML() {
+  const dismissed = (() => {
+    try { return JSON.parse(localStorage.getItem("yari-ann-dismissed") || "[]"); }
+    catch (_) { return []; }
+  })();
+  const latest = state.announcements.find((a) => !dismissed.includes(a.id));
+  if (!latest) return "";
+  return `<div class="announce-banner" data-announce="${esc(latest.id)}">
+    ${icon("megaphone")}
+    <span class="grow"><b>${t("Admin ka sandesh:")}</b> ${esc(latest.text)}</span>
+    <button class="icon-btn" data-announce-close aria-label="${t("Band karo")}">×</button>
+  </div>`;
+}
+
+function renderBannedScreen(view) {
+  view.innerHTML = `
+    <div class="banned-screen">
+      <div class="banned-icon">${icon("block")}</div>
+      <div class="greeting">${t("Account restricted hai")}</div>
+      <p class="muted" style="line-height:1.65">
+        ${t("Admin ne aapke account par rok laga di hai. Ab aap message, post ya story nahi bhej sakte. Agar lagta hai ye galti se hua hai, to app admin se baat karo.")}
+      </p>
+      <button class="btn btn-ghost btn-block" data-banned-logout style="margin-top:18px">
+        ${icon("logout")} ${t("Logout karo")}</button>
+    </div>`;
+  $("[data-banned-logout]", view).onclick = async () => {
+    try { await logout(); } catch (_) { /* ignore */ }
+  };
+}
+
 function renderView() {
   if (!state.profile || renderQueued) return;
   // Chat khula ho to peeche ka view dobara mat banao (typing disturb hoga).
@@ -290,6 +413,24 @@ function renderView() {
   }
   const view = $("#view");
   const scrollY = window.scrollY;
+  if (state.profile.banned && !state.isAdmin) {
+    renderBannedScreen(view);
+    return;
+  }
   (VIEWS[state.view] || renderHome)(view);
+  const banner = announcementBannerHTML();
+  if (banner) {
+    view.insertAdjacentHTML("afterbegin", banner);
+    const closeBtn = $("[data-announce-close]", view);
+    if (closeBtn) closeBtn.onclick = () => {
+      const id = closeBtn.closest("[data-announce]")?.dataset.announce;
+      try {
+        const dismissed = JSON.parse(localStorage.getItem("yari-ann-dismissed") || "[]");
+        dismissed.push(id);
+        localStorage.setItem("yari-ann-dismissed", JSON.stringify(dismissed.slice(-50)));
+      } catch (_) { /* ignore */ }
+      closeBtn.closest("[data-announce]")?.remove();
+    };
+  }
   window.scrollTo(0, scrollY);
 }

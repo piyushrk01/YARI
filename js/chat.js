@@ -10,10 +10,15 @@ import {
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtTime, fmtAgo, fmtSize, dmId,
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
-  friendlyError, icon, validateFile, mediaKind, uploadFile, prepareUpload,
-  safeFileName,
-  toMillis,
+  friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
+  toggleStar, openReportModal,
 } from "./core.js";
+import {
+  uploadMedia, validateFile, previewUrl, avatarUrl,
+  videoPosterUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
+} from "./media.js";
+import { t, languageLocale } from "./i18n.js";
+import { getSettings } from "./settings.js";
 
 // ---------- Conversation helpers ----------
 
@@ -21,21 +26,62 @@ export function convOtherUid(conv) {
   return conv.members.find((m) => m !== state.user.uid);
 }
 export function convTitle(conv) {
-  if (conv.type === "group") return conv.name || "Group";
+  if (conv.type === "group") return conv.name || t("Group");
   const p = state.users.get(convOtherUid(conv));
-  return p?.name || "Dost";
+  return p?.name || t("Dost");
 }
 export function convSubtitle(conv) {
-  if (conv.type === "group") return `${conv.members.length} members`;
+  if (conv.type === "group") return t("{count} members", { count: conv.members.length });
   const p = state.users.get(convOtherUid(conv));
   if (!p) return "";
-  if (isOnline(p)) return "online";
+  if (isOnline(p)) return t("online");
   if (p.privacy?.showLastSeen === false) return `@${p.username}`;
-  return p.lastSeen ? `last seen ${fmtAgo(p.lastSeen)}` : `@${p.username}`;
+  return p.lastSeen ? t("last seen {time}", { time: fmtAgo(p.lastSeen) }) : `@${p.username}`;
+}
+
+// Stored lastMessage canonical Hinglish rehta hai (purane clients +
+// notifications ke liye); saath me key/params ho to list me har user
+// ko uski apni language me dikhta hai. User ka likha text key ke
+// bina rehta hai — wo kabhi translate nahi hota.
+export function localizedLastMessage(conv) {
+  if (conv.lastMessageKey) {
+    return t(conv.lastMessageKey, conv.lastMessageParams || {});
+  }
+  return conv.lastMessage || "";
+}
+
+// Nayi chat/group par Settings wala disappearing default (ghante)
+// lagao; conversation me timer seconds me rehta hai.
+function disappearingDefaultSec() {
+  return Math.max(0, Number(getSettings().chat.disappearingDefault) || 0) * 3600;
+}
+
+// System message (group bana, dost add hua…): stored text canonical
+// Hinglish, saath me sysKey/sysParams — render har user ki language
+// me hota hai. Fail ho jaye to asal kaam nahi rukta.
+async function postSystemMessage(convId, sysKey, sysParams = {}) {
+  const text = sysKey.replace(/\{(\w+)\}/g, (_, k) => String(sysParams[k] ?? ""));
+  try {
+    await addDoc(collection(db, "conversations", convId, "messages"), {
+      senderId: state.user.uid, text, type: "system",
+      sysKey, sysParams,
+      mediaUrl: "", fileName: "", fileSize: 0,
+      mediaPublicId: "", mediaResourceType: "", mediaFormat: "",
+      duration: 0, viewOnce: false, viewedBy: [], poll: null,
+      forwarded: false, replyTo: null, reactions: {}, edited: false,
+      deletedFor: [], deletedEveryone: false,
+      readBy: [state.user.uid], createdAt: serverTimestamp(),
+      expiresAt: null,
+    });
+    await updateDoc(doc(db, "conversations", convId), {
+      lastMessage: text, lastMessageKey: sysKey, lastMessageParams: sysParams,
+      lastMessageAt: serverTimestamp(), lastSenderId: state.user.uid,
+    });
+  } catch (_) { /* system message na jaye to bhi kaam ho gaya hai */ }
 }
 function convAvatar(conv, size = "") {
   if (conv.type === "group") {
-    if (conv.photoURL) return `<img class="avatar ${size}" src="${esc(conv.photoURL)}" alt="" />`;
+    if (conv.photoURL) return `<img class="avatar ${size}" src="${esc(avatarUrl(conv.photoURL))}" alt="" />`;
     return `<div class="avatar ${size}">${esc((conv.name || "G").trim()[0]?.toUpperCase() || "G")}</div>`;
   }
   const p = state.users.get(convOtherUid(conv));
@@ -52,24 +98,52 @@ export async function ensureDM(otherUid) {
       type: "dm", members: [state.user.uid, otherUid].sort(), admins: [],
       name: "", description: "", photoURL: "", mutedBy: [],
       createdBy: state.user.uid, createdAt: serverTimestamp(),
-      lastMessage: "", lastMessageAt: serverTimestamp(), unread: {},
-      pinnedMessage: null,
+      lastMessage: "", lastMessageKey: "", lastMessageParams: {},
+      lastMessageAt: serverTimestamp(), unread: {},
+      pinnedMessage: null, disappearAfterSec: disappearingDefaultSec(),
+      inviteCode: "",
     });
   }
   return id;
 }
 
-export async function sendMessage(conv, { text = "", type = "text", mediaUrl = "", fileName = "", fileSize = 0, replyTo = null }) {
+export async function sendMessage(conv, {
+  text = "", type = "text", mediaUrl = "", fileName = "", fileSize = 0,
+  replyTo = null, mediaPublicId = "", mediaResourceType = "",
+  mediaFormat = "", duration = 0, viewOnce = false, poll = null,
+  forwarded = false, sysKey = "", sysParams = null,
+}) {
   const me = state.user.uid;
+  const disappearSec = conv.disappearAfterSec || 0;
   const msgRef = await addDoc(collection(db, "conversations", conv.id, "messages"), {
-    senderId: me, text, type, mediaUrl, fileName, fileSize,
+    senderId: me, text, type, sysKey, sysParams: sysParams || {},
+    mediaUrl, fileName, fileSize,
+    mediaPublicId, mediaResourceType, mediaFormat, duration,
+    viewOnce: !!viewOnce, viewedBy: [], poll, forwarded: !!forwarded,
     replyTo, reactions: {}, edited: false, deletedFor: [],
     deletedEveryone: false, readBy: [me], createdAt: serverTimestamp(),
+    expiresAt: disappearSec
+      ? new Date(Date.now() + disappearSec * 1000) : null,
   });
-  const preview = type === "photo" ? "Photo bheji" : type === "video" ? "Video bheji"
-    : type === "file" ? `File: ${fileName}` : text.slice(0, 90);
+  // Preview canonical Hinglish me store hota hai; key/params se chat
+  // list har user ki language me dikhati hai. Text message (user ka
+  // likha) par key nahi lagti.
+  const previewInfo = sysKey ? { text: text.slice(0, 90), key: sysKey, params: sysParams || {} }
+    : type === "photo" ? (viewOnce
+        ? { text: "Ek baar dekhne wali photo", key: "Ek baar dekhne wali photo", params: {} }
+        : { text: "Photo bheji", key: "Photo bheji", params: {} })
+    : type === "video" ? { text: "Video bheji", key: "Video bheji", params: {} }
+    : type === "voice" ? { text: "Voice message", key: "Voice message", params: {} }
+    : type === "poll" ? { text: `Poll: ${poll?.question || ""}`.slice(0, 90),
+        key: "Poll: {question}", params: { question: poll?.question || "" } }
+    : type === "file" ? { text: `File: ${fileName}`,
+        key: "File: {fileName}", params: { fileName } }
+    : { text: text.slice(0, 90), key: "", params: {} };
+  const preview = previewInfo.text;
   const updates = {
-    lastMessage: preview, lastMessageAt: serverTimestamp(), lastSenderId: me,
+    lastMessage: preview, lastMessageKey: previewInfo.key,
+    lastMessageParams: previewInfo.params,
+    lastMessageAt: serverTimestamp(), lastSenderId: me,
   };
   for (const member of conv.members) {
     if (member !== me) updates[`unread.${member}`] = increment(1);
@@ -79,8 +153,6 @@ export async function sendMessage(conv, { text = "", type = "text", mediaUrl = "
   const muted = new Set(conv.mutedBy || []);
   for (const member of conv.members) {
     if (member === me || muted.has(member)) continue;
-    // Jo dost abhi online hai use message app me turant dikhega —
-    // uske liye alag notification document banana free writes ki barbadi hai.
     if (isOnline(state.users.get(member))) continue;
     const title = conv.type === "group"
       ? `${conv.name} me naya message`
@@ -93,72 +165,204 @@ export async function sendMessage(conv, { text = "", type = "text", mediaUrl = "
 // ---------- Chat / group lists ----------
 
 function convRow(conv) {
-  const unread = conv.unread?.[state.user.uid] || 0;
+  const pref = chatPref(conv.id);
+  const unread = (conv.unread?.[state.user.uid] || 0) + (pref.markedUnread ? 1 : 0);
   const muted = (conv.mutedBy || []).includes(state.user.uid);
-  const prefix = conv.lastSenderId === state.user.uid ? "Aap: "
+  const prefix = conv.lastSenderId === state.user.uid ? `${t("Aap")}: `
     : conv.type === "group" && conv.lastSenderId ? `${userName(conv.lastSenderId).split(" ")[0]}: ` : "";
   return `
-  <button class="list-row" data-open-chat="${esc(conv.id)}">
-    ${convAvatar(conv)}
-    <span class="grow">
-      <span class="list-name ellipsis" style="display:block">${esc(convTitle(conv))}${muted ? ' <span class="muted small">(mute)</span>' : ""}</span>
-      <span class="list-sub ellipsis" style="display:block">${esc(prefix + (conv.lastMessage || "Chat shuru karo"))}</span>
-    </span>
-    <span style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
-      <span class="time-label">${esc(fmtTime(conv.lastMessageAt))}</span>
-      ${unread ? `<span class="unread-pill">${unread > 99 ? "99+" : unread}</span>` : ""}
-    </span>
-  </button>`;
+  <div class="list-row-wrap">
+    <button class="list-row grow" data-open-chat="${esc(conv.id)}">
+      ${convAvatar(conv)}
+      <span class="grow">
+        <span class="list-name ellipsis" style="display:block">${pref.pinned ? `<span class="pin-mark">${icon("pinChat")}</span>` : ""}${esc(convTitle(conv))}${muted ? ` <span class="muted small">${icon("mute")}</span>` : ""}</span>
+        <span class="list-sub ellipsis" style="display:block">${esc(prefix + (localizedLastMessage(conv) || t("Chat shuru karo")))}</span>
+      </span>
+      <span style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
+        <span class="time-label ${unread ? "unread-time" : ""}">${esc(fmtTime(conv.lastMessageAt))}</span>
+        ${unread ? `<span class="unread-pill">${unread > 99 ? "99+" : unread}</span>` : ""}
+      </span>
+    </button>
+    <button class="icon-btn row-menu-btn" data-chat-menu="${esc(conv.id)}" aria-label="${esc(t("Chat options"))}">${icon("dots")}</button>
+  </div>`;
 }
 
 function sortedConvs(type) {
   return state.conversations
     .filter((c) => c.type === type)
-    .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
+    .filter((c) => {
+      const pref = chatPref(c.id);
+      // "Delete chat (mere liye)": naya message aane tak chhupi rahegi.
+      return !pref.deletedAt || toMillis(c.lastMessageAt) > pref.deletedAt;
+    })
+    .sort((a, b) => {
+      const pa = chatPref(a.id).pinned ? 1 : 0;
+      const pb = chatPref(b.id).pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt);
+    });
+}
+
+let chatSearch = "";
+let showArchived = false;
+
+function bindConvRows(el) {
+  $$("[data-open-chat]", el).forEach((b) => b.onclick = () => openChatRoom(b.dataset.openChat));
+  $$("[data-chat-menu]", el).forEach((b) => b.onclick = () => {
+    const conv = state.conversations.find((c) => c.id === b.dataset.chatMenu);
+    if (conv) openChatListMenu(conv);
+  });
+}
+
+export function openChatListMenu(conv) {
+  const pref = chatPref(conv.id);
+  const muted = (conv.mutedBy || []).includes(state.user.uid);
+  const { root, close } = openModal(`
+    <div class="modal-title">${esc(convTitle(conv))}</div>
+    <button class="setting-row" data-m="pin">${icon("pinChat")}<span class="grow">${esc(pref.pinned ? t("Chat unpin karo") : t("Chat upar pin karo"))}</span></button>
+    <button class="setting-row" data-m="archive">${icon("archive")}<span class="grow">${esc(pref.archived ? t("Archive se bahar nikalo") : t("Chat archive karo"))}</span></button>
+    <button class="setting-row" data-m="mute">${icon("mute")}<span class="grow">${esc(muted ? t("Notifications on karo (unmute)") : t("Notifications band karo (mute)"))}</span></button>
+    <button class="setting-row" data-m="unread">${icon("eye")}<span class="grow">${esc(pref.markedUnread ? t("Padha hua mark karo") : t("Bina padha mark karo (mark unread)"))}</span></button>
+    <button class="setting-row" data-m="clear">${icon("trash")}<span class="grow">${esc(t("Chat saaf karo (sirf mere liye)"))}</span></button>
+    <button class="setting-row" data-m="delete" style="color:var(--danger)">${icon("trash")}<span class="grow">${esc(t("Chat delete karo (sirf mere liye)"))}</span></button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${esc(t("Cancel"))}</button>`);
+  const run = async (fn, msg) => {
+    try { await fn(); close(); if (msg) toast(msg); state.refresh(); }
+    catch (err) { toast(friendlyError(err), true); }
+  };
+  const on = (m, fn) => { const b = root.querySelector(`[data-m="${m}"]`); if (b) b.onclick = fn; };
+  on("pin", () => run(() => setChatPref(conv.id, { pinned: !pref.pinned }),
+    pref.pinned ? t("Chat unpin ho gayi.") : t("Chat upar pin ho gayi.")));
+  on("archive", () => run(() => setChatPref(conv.id, { archived: !pref.archived }),
+    pref.archived ? t("Chat archive se bahar aa gayi.") : t("Chat archive ho gayi.")));
+  on("mute", () => run(() => toggleMute(conv)));
+  on("unread", () => run(() => setChatPref(conv.id, { markedUnread: !pref.markedUnread })));
+  on("clear", async () => {
+    if (await confirmModal(t("Chat saaf karo?"),
+      t("Purane messages sirf aapke phone se chhup jayenge. Dusre bande ke paas waise hi rahenge."),
+      t("Saaf karo"))) {
+      run(() => setChatPref(conv.id, { clearedAt: Date.now() }), t("Chat saaf ho gayi (sirf aapke liye)."));
+    }
+  });
+  on("delete", async () => {
+    if (await confirmModal(t("Chat delete karo?"),
+      t("Ye chat aapki list se hat jayegi. Naya message aane par wapas dikhegi. Dusre bande par koi asar nahi hoga."),
+      t("Delete karo"))) {
+      run(() => setChatPref(conv.id, { deletedAt: Date.now(), clearedAt: Date.now() }),
+        t("Chat aapki list se hat gayi."));
+    }
+  });
 }
 
 export function renderChats(el) {
-  const dms = sortedConvs("dm");
+  const q = chatSearch.trim().toLowerCase();
+  const all = sortedConvs("dm").filter((c) =>
+    !q || convTitle(c).toLowerCase().includes(q)
+      || (c.lastMessage || "").toLowerCase().includes(q)
+      || localizedLastMessage(c).toLowerCase().includes(q));
+  const active = all.filter((c) => !chatPref(c.id).archived);
+  const archived = all.filter((c) => chatPref(c.id).archived);
+  const list = showArchived ? archived : active;
+  const archivedUnread = archived.reduce(
+    (n, c) => n + (c.unread?.[state.user.uid] || 0), 0);
   el.innerHTML = `
-    <div class="greeting">Chats</div>
-    <p class="muted" style="margin-bottom:14px">Doston ke saath private baat-cheet.</p>
-    ${dms.length ? `<div class="list">${dms.map(convRow).join("")}</div>`
-      : `<div class="empty"><b>Abhi koi chat nahi hai.</b><br>Dost tab me jaakar kisi dost ko choose karo aur pehla message bhejo.</div>`}
-    <button class="btn btn-primary btn-block" data-new-chat style="margin-top:16px">${icon("plus")} Nayi chat shuru karo</button>`;
-  $$("[data-open-chat]", el).forEach((b) => b.onclick = () => openChatRoom(b.dataset.openChat));
+    <div class="greeting">${esc(t("Chats"))}</div>
+    <p class="muted" style="margin-bottom:14px">${esc(t("Doston ke saath private baat-cheet."))}</p>
+    <div class="search-box">
+      ${icon("search")}
+      <input class="input" data-chat-search type="search" inputmode="search"
+        placeholder="${esc(t("Chat ya message search karo…"))}" aria-label="${esc(t("Chat ya message search karo…"))}" value="${esc(chatSearch)}" />
+    </div>
+    <div class="row" style="gap:10px;margin-bottom:12px">
+      <button class="chip-btn ${showArchived ? "" : "on"}" data-tab="active">${esc(t("Chats ({count})", { count: active.length }))}</button>
+      <button class="chip-btn ${showArchived ? "on" : ""}" data-tab="archived">
+        ${icon("archive")} ${esc(t("Archive ({count})", { count: archived.length }))}${archivedUnread ? esc(t(" · {count} naye", { count: archivedUnread })) : ""}</button>
+      <span class="grow"></span>
+      <button class="chip-btn" data-starred>${icon("star")} ${esc(t("Starred"))}</button>
+    </div>
+    ${list.length ? `<div class="list">${list.map(convRow).join("")}</div>`
+      : `<div class="empty">
+          <div class="empty-icon">${icon(q ? "search" : showArchived ? "archive" : "chat")}</div>
+          ${q ? `<b>${esc(t("Is search me koi chat nahi mili."))}</b><br>${esc(t("Naam ya message ke kuch shabd badal kar try karo."))}<br><button class="btn btn-ghost" data-clear-search>${esc(t("Search saaf karo"))}</button>`
+          : showArchived ? `<b>${esc(t("Archive khaali hai."))}</b><br>${esc(t("Kisi chat ke ⋮ menu se use archive kar sakte ho."))}`
+          : `<b>${esc(t("Abhi koi chat nahi hai."))}</b><br>${esc(t("Dost tab me jaakar kisi dost ko choose karo aur pehla message bhejo."))}`}
+        </div>`}
+    <button class="btn btn-primary btn-block" data-new-chat style="margin-top:16px">${icon("plus")} ${esc(t("Nayi chat shuru karo"))}</button>`;
+  bindConvRows(el);
+  const search = $("[data-chat-search]", el);
+  search.oninput = () => {
+    chatSearch = search.value;
+    const pos = search.selectionStart;
+    renderChats(el);
+    const again = $("[data-chat-search]", el);
+    again.focus();
+    try { again.setSelectionRange(pos, pos); } catch (_) {}
+  };
+  $$("[data-tab]", el).forEach((b) => b.onclick = () => {
+    showArchived = b.dataset.tab === "archived";
+    renderChats(el);
+  });
+  const clearSearch = $("[data-clear-search]", el);
+  if (clearSearch) clearSearch.onclick = () => { chatSearch = ""; renderChats(el); };
+  $("[data-starred]", el).onclick = openStarredMessages;
   $("[data-new-chat]", el).onclick = () => state.navigate("friends");
+}
+
+export function openStarredMessages() {
+  const list = state.profile?.starredMessages || [];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("star")} ${esc(t("Starred messages ({count})", { count: list.length }))}</div>
+    ${list.length ? list.map((s, i) => `
+      <button class="list-row" data-star-open="${i}" style="width:100%;text-align:left">
+        <span class="grow">
+          <span class="list-name ellipsis" style="display:block">${esc(userName(s.senderId))}</span>
+          <span class="list-sub ellipsis" style="display:block">${esc(
+            s.text || (s.type === "photo" ? t("Photo") : s.type === "video" ? t("Video")
+              : s.type === "voice" ? t("Voice message") : s.fileName || t("Message")))}</span>
+        </span>
+        <span class="time-label">${esc(fmtTime(s.at))}</span>
+      </button>`).join("")
+      : `<div class="empty"><div class="empty-icon">${icon("star")}</div><b>${esc(t("Koi starred message nahi hai."))}</b><br>${esc(t("Chat me kisi message par tap karke Star dabao, wo yahan save ho jayega."))}</div>`}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${esc(t("Band karo"))}</button>`);
+  $$("[data-star-open]", root).forEach((b) => b.onclick = () => {
+    const s = list[Number(b.dataset.starOpen)];
+    close();
+    if (s?.convId) state.openChat(s.convId);
+  });
 }
 
 export function renderGroups(el) {
   const groups = sortedConvs("group");
   el.innerHTML = `
-    <div class="greeting">Groups</div>
-    <p class="muted" style="margin-bottom:14px">Poori gang ek saath — photo, video, sab kuch.</p>
+    <div class="greeting">${esc(t("Groups"))}</div>
+    <p class="muted" style="margin-bottom:14px">${esc(t("Poori gang ek saath — photo, video, poll, sab kuch."))}</p>
     ${groups.length ? `<div class="list">${groups.map(convRow).join("")}</div>`
-      : `<div class="empty"><b>Abhi koi group nahi hai.</b><br>Neeche button dabakar pehla group banao aur doston ko add karo.</div>`}
-    <button class="btn btn-primary btn-block" data-create-group style="margin-top:16px">${icon("plus")} Naya group banao</button>`;
-  $$("[data-open-chat]", el).forEach((b) => b.onclick = () => openChatRoom(b.dataset.openChat));
+      : `<div class="empty"><div class="empty-icon">${icon("users")}</div><b>${esc(t("Abhi koi group nahi hai."))}</b><br>${esc(t("Neeche button dabakar pehla group banao, ya invite code se kisi group me jud jao."))}</div>`}
+    <button class="btn btn-primary btn-block" data-create-group style="margin-top:16px">${icon("plus")} ${esc(t("Naya group banao"))}</button>
+    <button class="btn btn-ghost btn-block" data-join-group style="margin-top:10px">${icon("link")} ${esc(t("Invite code se group join karo"))}</button>`;
+  bindConvRows(el);
   $("[data-create-group]", el).onclick = openCreateGroup;
+  $("[data-join-group]", el).onclick = () => openJoinGroup();
 }
 
 export function openCreateGroup() {
   const friendProfiles = [...state.friends]
     .map((uid) => state.users.get(uid)).filter(Boolean);
   if (!friendProfiles.length) {
-    toast("Group banane ke liye pehle kam se kam ek dost hona chahiye.", true);
+    toast(t("Group banane ke liye pehle kam se kam ek dost hona chahiye."), true);
     state.navigate("friends");
     return;
   }
   const selected = new Set();
   const { root, close } = openModal(`
-    <div class="modal-title">Naya group banao</div>
-    <div class="field"><label>Group ka naam</label>
-      <input class="input" data-g-name maxlength="60" placeholder="Jaise: Apni Gang" /></div>
-    <div class="field"><label>Description (optional)</label>
-      <input class="input" data-g-desc maxlength="160" placeholder="Group kis liye hai?" /></div>
-    <div class="field"><label>Group photo (optional)</label>
+    <div class="modal-title">${esc(t("Naya group banao"))}</div>
+    <div class="field"><label>${esc(t("Group ka naam"))}</label>
+      <input class="input" data-g-name maxlength="60" placeholder="${esc(t("Jaise: Apni Gang"))}" /></div>
+    <div class="field"><label>${esc(t("Description (optional)"))}</label>
+      <input class="input" data-g-desc maxlength="160" placeholder="${esc(t("Group kis liye hai?"))}" /></div>
+    <div class="field"><label>${esc(t("Group photo (optional)"))}</label>
       <input class="input" type="file" accept="image/*" data-g-photo /></div>
-    <div class="field"><label>Dost choose karo (<span data-g-count>0</span> selected)</label>
+    <div class="field"><label>${esc(t("Dost choose karo"))} (<span data-g-count>0</span> ${esc(t("selected"))})</label>
       <div data-g-members>
         ${friendProfiles.map((p) => `
           <button type="button" class="member-check" data-member="${esc(p.uid)}">
@@ -168,8 +372,8 @@ export function openCreateGroup() {
       </div>
     </div>
     <div data-g-error></div>
-    <button class="btn btn-primary btn-block" data-g-create>Group banao</button>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">Cancel</button>`);
+    <button class="btn btn-primary btn-block" data-g-create>${esc(t("Group banao"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
 
   $$("[data-member]", root).forEach((btn) => {
     btn.onclick = () => {
@@ -184,38 +388,40 @@ export function openCreateGroup() {
   $("[data-g-create]", root).onclick = async (e) => {
     const name = $("[data-g-name]", root).value.trim();
     const errBox = $("[data-g-error]", root);
-    if (!name) { errBox.innerHTML = `<div class="form-error">Group ka naam likho.</div>`; return; }
-    if (!selected.size) { errBox.innerHTML = `<div class="form-error">Kam se kam ek dost choose karo.</div>`; return; }
+    if (!name) { errBox.innerHTML = `<div class="form-error">${esc(t("Group ka naam likho."))}</div>`; return; }
+    if (!selected.size) { errBox.innerHTML = `<div class="form-error">${esc(t("Kam se kam ek dost choose karo."))}</div>`; return; }
     e.target.disabled = true;
-    e.target.textContent = "Group ban raha hai…";
+    e.target.textContent = t("Group ban raha hai…");
     try {
       const members = [state.user.uid, ...selected];
       const convRef = await addDoc(collection(db, "conversations"), {
         type: "group", members, admins: [state.user.uid],
         name, description: $("[data-g-desc]", root).value.trim(), photoURL: "",
         mutedBy: [], createdBy: state.user.uid, createdAt: serverTimestamp(),
-        lastMessage: "Group ban gaya", lastMessageAt: serverTimestamp(),
+        lastMessage: "Group ban gaya", lastMessageKey: "Group ban gaya",
+        lastMessageParams: {}, lastMessageAt: serverTimestamp(),
         unread: {}, pinnedMessage: null,
+        disappearAfterSec: disappearingDefaultSec(), inviteCode: "",
       });
+      await postSystemMessage(convRef.id, "{name} ne group banaya",
+        { name: state.profile?.name || "Dost" });
       const photo = $("[data-g-photo]", root).files[0];
       if (photo) {
-        validateFile(photo);
-        const prepared = await prepareUpload(photo, { maxDim: 512 });
-        const url = await uploadFile(
-          `conversations/${convRef.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
-        await updateDoc(convRef, { photoURL: url });
+        validateFile(photo, "photo");
+        const up = await uploadMedia(photo, { kind: "photo", folder: "yari/groups" });
+        await updateDoc(convRef, { photoURL: up.url, photoPublicId: up.publicId });
       }
       for (const uid of selected) {
         await notify(uid, "group", "Naye group me add hue",
           `${state.profile.name} ne aapko "${name}" group me add kiya.`, convRef.id);
       }
       close();
-      toast("Group ban gaya!");
+      toast(t("Group ban gaya!"));
       openChatRoom(convRef.id);
     } catch (err) {
       errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
       e.target.disabled = false;
-      e.target.textContent = "Group banao";
+      e.target.textContent = t("Group banao");
     }
   };
 }
@@ -233,10 +439,10 @@ export async function openChatRoom(convId) {
   if (!conv) {
     try {
       const snap = await getDoc(doc(db, "conversations", convId));
-      if (!snap.exists()) { toast("Ye chat nahi mili.", true); return; }
+      if (!snap.exists()) { toast(t("Ye chat nahi mili."), true); return; }
       conv = { id: snap.id, ...snap.data() };
     } catch (err) {
-      toast("Ye chat khul nahi payi — shayad aap ab iske member nahi ho.", true);
+      toast(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."), true);
       return;
     }
   }
@@ -273,7 +479,7 @@ function drawRoomShell() {
   const draft = localStorage.getItem(`yari-draft-${conv.id}`) || "";
   el.innerHTML = `
     <div class="chat-head">
-      <button class="icon-btn back-btn" data-back aria-label="Wapas">${icon("back")}</button>
+      <button class="icon-btn back-btn" data-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
       <button class="row grow" data-info style="text-align:left;min-width:0">
         ${convAvatar(conv, "sm")}
         <span class="grow">
@@ -281,22 +487,23 @@ function drawRoomShell() {
           <span class="list-sub ellipsis" data-subtitle style="display:block">${esc(convSubtitle(conv))}</span>
         </span>
       </button>
-      <button class="icon-btn" data-search-toggle aria-label="Chat me search">${icon("search")}</button>
-      <button class="icon-btn" data-info-btn aria-label="Jaankari">${icon("dots")}</button>
+      <button class="icon-btn" data-search-toggle aria-label="${esc(t("Chat me search"))}">${icon("search")}</button>
+      <button class="icon-btn" data-info-btn aria-label="${esc(t("Jaankari"))}">${icon("dots")}</button>
     </div>
     <div data-pinned></div>
     <div class="chat-search hidden" data-search-bar>
-      <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="Is chat me message dhundho…" />
+      <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="${esc(t("Is chat me message dhundho…"))}" aria-label="${esc(t("Is chat me message dhundho…"))}" />
     </div>
     <div class="messages" data-messages></div>
     <div class="typing-line" data-typing></div>
     <div data-context-bar></div>
     <div data-upload></div>
     <div class="composer-bar" data-composer>
-      <button class="icon-btn attach-btn" data-attach aria-label="Photo, video ya file bhejo">${icon("plus")}</button>
-      <button class="icon-btn attach-btn" data-emoji aria-label="Emoji">${icon("heart")}</button>
-      <textarea data-input rows="1" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter" placeholder="Message likho…">${esc(draft)}</textarea>
-      <button class="send-btn" data-send aria-label="Bhejo">${icon("send")}</button>
+      <button class="icon-btn attach-btn" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("plus")}</button>
+      <button class="icon-btn attach-btn" data-emoji aria-label="${esc(t("Emoji"))}">${icon("heart")}</button>
+      <textarea data-input rows="1" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
+      <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
+      <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
     </div>`;
 
   $("[data-back]", el).onclick = () => { closeChatRoom(); state.refresh(); };
@@ -314,19 +521,31 @@ function drawRoomShell() {
 
   const input = $("[data-input]", el);
   const autoGrow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 120) + "px"; };
+  const syncSendMic = () => {
+    const hasText = !!input.value.trim() || !!room.editingId;
+    $("[data-send]", el)?.classList.toggle("hidden", !hasText);
+    $("[data-mic]", el)?.classList.toggle("hidden", hasText);
+  };
+  room.syncSendMic = syncSendMic;
   input.addEventListener("input", () => {
     autoGrow();
+    syncSendMic();
     if (!room.editingId) localStorage.setItem(`yari-draft-${conv.id}`, input.value);
     sendTyping();
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && window.innerWidth > 760) {
+    // Settings me Enter-to-send on ho to har screen par Enter bheje;
+    // off ho to sirf badi screen par (phone par Enter = nayi line).
+    if (e.key === "Enter" && !e.shiftKey
+        && (getSettings().chat.enterToSend || window.innerWidth > 760)) {
       e.preventDefault();
       handleSend();
     }
   });
   $("[data-send]", el).onclick = handleSend;
+  $("[data-mic]", el).onclick = startVoiceRecording;
   autoGrow();
+  syncSendMic();
   updateComposerState();
   renderPinned();
 }
@@ -341,13 +560,13 @@ function updateComposerState() {
   if (conv.type === "dm") {
     const other = state.users.get(convOtherUid(conv));
     if ((state.profile.blocked || []).includes(convOtherUid(conv))) {
-      blockedNote = "Aapne is user ko block kiya hua hai. Message bhejne ke liye pehle unblock karo (upar naam par tap karo).";
+      blockedNote = t("Aapne is user ko block kiya hua hai. Message bhejne ke liye pehle unblock karo (upar naam par tap karo).");
     } else if ((other?.blocked || []).includes(state.user.uid)) {
-      blockedNote = "Is user ko abhi message nahi bheja ja sakta.";
+      blockedNote = t("Is user ko abhi message nahi bheja ja sakta.");
     }
   }
   if (!conv.members.includes(state.user.uid)) {
-    blockedNote = "Aap ab is group ke member nahi ho.";
+    blockedNote = t("Aap ab is group ke member nahi ho.");
   }
   if (blockedNote) {
     composer.dataset.blocked = "1";
@@ -376,11 +595,13 @@ function subscribeRoom() {
     const now = Date.now();
     room.typingUsers = snap.docs
       .map((d) => d.data())
-      .filter((t) => t.uid !== state.user.uid && now - toMillis(t.at) < 6000);
+      .filter((u) => u.uid !== state.user.uid && now - toMillis(u.at) < 6000);
     const line = $("[data-typing]", $("#chat-room"));
     if (line) {
       line.textContent = room.typingUsers.length
-        ? `${room.typingUsers.map((t) => userName(t.uid).split(" ")[0]).join(", ")} likh raha hai…`
+        ? t("{names} likh raha hai…", {
+            names: room.typingUsers.map((u) => userName(u.uid).split(" ")[0]).join(", "),
+          })
         : "";
     }
   }, () => {}));
@@ -410,9 +631,9 @@ function renderPinned() {
     <div class="pinned-bar">
       <span style="color:var(--cyan);display:flex">${icon("pin")}</span>
       <button class="grow ellipsis" data-pinned-jump style="text-align:left">
-        <b>Pinned:</b> ${esc(conv.pinnedMessage.text || "Media")}
+        <b>${esc(t("Pinned:"))}</b> ${esc(conv.pinnedMessage.textKey ? t(conv.pinnedMessage.textKey) : (conv.pinnedMessage.text || t("Media")))}
       </button>
-      <button class="muted small" data-pinned-remove>Hatao</button>
+      <button class="muted small" data-pinned-remove aria-label="${esc(t("Pinned message hatao"))}">${esc(t("Hatao"))}</button>
     </div>`;
   $("[data-pinned-jump]", holder).onclick = () => {
     document.getElementById(`msg-${conv.pinnedMessage.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -424,6 +645,9 @@ function renderPinned() {
 }
 
 async function markRead(conv) {
+  if (chatPref(conv.id).markedUnread) {
+    setChatPref(conv.id, { markedUnread: false }).catch(() => {});
+  }
   if ((conv.unread?.[state.user.uid] || 0) > 0) {
     try {
       await updateDoc(doc(db, "conversations", conv.id), { [`unread.${state.user.uid}`]: 0 });
@@ -433,11 +657,14 @@ async function markRead(conv) {
 
 async function markMessagesRead() {
   if (!room) return;
+  const conv0 = currentConv();
+  if (conv0) markRead(conv0); // apni unread ginti saaf karna receipt nahi hai
+  // Settings me read receipts band hon to dusre ko "padha gaya" (✓✓)
+  // nahi dikhega — readBy me apna naam mat jodo.
+  if (getSettings().chat.readReceipts === false) return;
   const me = state.user.uid;
   const unreadMsgs = room.messages.filter(
     (m) => m.senderId !== me && !(m.readBy || []).includes(me));
-  const conv = currentConv();
-  if (conv) markRead(conv);
   if (!unreadMsgs.length) return;
   try {
     const batch = writeBatch(db);
@@ -469,27 +696,81 @@ function clearTyping() {
   deleteDoc(doc(db, "conversations", room.convId, "typing", state.user.uid)).catch(() => {});
 }
 
+function fmtDuration(sec) {
+  const n = Math.max(0, Math.round(sec || 0));
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+
+function pollHTML(m) {
+  const poll = m.poll || {};
+  const options = poll.options || [];
+  const votes = poll.votes || {};
+  const total = Object.keys(votes).length;
+  const myVote = votes[state.user.uid];
+  const counts = options.map((_, i) =>
+    Object.values(votes).filter((v) => v === i).length);
+  return `<div class="poll-box">
+    <div class="poll-q">${icon("poll")} ${esc(poll.question || t("Poll"))}</div>
+    ${options.map((opt, i) => {
+      const pct = total ? Math.round((counts[i] / total) * 100) : 0;
+      return `<button class="poll-option ${myVote === i ? "voted" : ""}"
+          data-poll-vote="${esc(m.id)}" data-option="${i}">
+        <span class="poll-bar" style="width:${pct}%"></span>
+        <span class="poll-label">${myVote === i ? "✓ " : ""}${esc(opt)}</span>
+        <span class="poll-count">${counts[i]} · ${pct}%</span>
+      </button>`;
+    }).join("")}
+    <div class="muted small">${esc(t(total === 1 ? "{count} vote" : "{count} votes", { count: total }))}${esc(myVote !== undefined ? t(" · aapka vote lag gaya, badalne ke liye dusra option dabao") : t(" · vote karne ke liye option dabao"))}</div>
+  </div>`;
+}
+
 function messageHTML(m, conv) {
   const me = state.user.uid;
   const mine = m.senderId === me;
   if ((m.deletedFor || []).includes(me)) return "";
+  if (m.type === "system" || m.sysKey) {
+    const sysText = m.sysKey ? t(m.sysKey, m.sysParams || {}) : (m.text || "");
+    return `<div style="text-align:center;margin:6px 0" id="msg-${esc(m.id)}">
+      <span class="chip">${esc(sysText)}</span></div>`;
+  }
   const sender = state.users.get(m.senderId);
   let body = "";
   if (m.deletedEveryone) {
-    body = `<div class="bubble deleted">Ye message delete kar diya gaya</div>`;
+    body = `<div class="bubble deleted">${esc(t("Ye message delete kar diya gaya"))}</div>`;
   } else {
     let media = "";
-    if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(m.mediaUrl)}" alt="Photo" loading="lazy" data-view-media="${esc(m.mediaUrl)}" data-media-type="photo" />`;
+    const viewedOnce = (m.viewedBy || []).includes(me);
+    if (m.viewOnce && m.mediaUrl && !mine && viewedOnce) {
+      media = `<div class="view-once-done">${icon("eyeOff")} ${esc(t("Photo/video dekha ja chuka hai — ek baar wala tha, ab nahi khulega."))}</div>`;
+    } else if (m.viewOnce && m.mediaUrl && !mine) {
+      media = `<button class="view-once-btn" data-view-once="${esc(m.id)}">
+        ${icon("eye")} ${esc(m.type === "video"
+          ? t("Ek baar dekhne wali video — dekhne ke liye tap karo")
+          : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>`;
+    } else if (m.type === "photo" && m.mediaUrl) {
+      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 720))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" />`;
     } else if (m.type === "video" && m.mediaUrl) {
-      media = `<video class="msg-media" src="${esc(m.mediaUrl)}" controls playsinline preload="metadata"></video>`;
+      media = `<video class="msg-media" src="${esc(m.mediaUrl)}" poster="${esc(videoPosterUrl(m.mediaUrl))}" controls playsinline preload="metadata"></video>`;
+    } else if (m.type === "voice" && m.mediaUrl) {
+      media = `<div class="voice-row">${icon("mic")}
+        <audio src="${esc(m.mediaUrl)}" controls preload="metadata" aria-label="${esc(t("Voice message"))}"></audio>
+        <span class="small">${esc(fmtDuration(m.duration))}</span></div>`;
     } else if (m.type === "file" && m.mediaUrl) {
-      media = `<a class="file-chip" href="${esc(m.mediaUrl)}" target="_blank" rel="noopener" download>
-        ${icon("file")}<span>${esc(m.fileName || "File")}<br><span class="small" style="opacity:.75">${esc(fmtSize(m.fileSize))} · Download</span></span></a>`;
+      media = `<a class="file-chip" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}" target="_blank" rel="noopener" download>
+        ${icon("file")}<span>${esc(m.fileName || t("File"))}<br><span class="small" style="opacity:.75">${esc(fmtSize(m.fileSize))} · ${esc(t("Original download karo"))}</span></span></a>`;
+    } else if (m.type === "poll") {
+      media = pollHTML(m);
     }
+    const downloadBtn = m.mediaUrl && !m.viewOnce && ["photo", "video", "voice"].includes(m.type)
+      ? `<a class="orig-download" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}"
+           target="_blank" rel="noopener" download>${icon("download")}
+           ${esc(t("Original download karo"))}${m.fileSize ? ` (${esc(fmtSize(m.fileSize))})` : ""}</a>`
+      : "";
     const quote = m.replyTo
-      ? `<span class="reply-quote"><b>${esc(userName(m.replyTo.senderId))}:</b> ${esc(m.replyTo.text || "Media")}</span>` : "";
-    body = `<div class="bubble" data-bubble="${esc(m.id)}" role="button" tabindex="0">${quote}${media}${esc(m.text || "")}</div>`;
+      ? `<span class="reply-quote"><b>${esc(userName(m.replyTo.senderId))}:</b> ${esc(m.replyTo.textKey ? t(m.replyTo.textKey) : (m.replyTo.text || t("Media")))}</span>` : "";
+    const fwd = m.forwarded ? `<span class="forwarded-label">${icon("forward")} ${esc(t("Forward kiya gaya"))}</span>` : "";
+    const star = isStarred(m.id) ? `<span class="star-mark">${icon("star")}</span>` : "";
+    body = `<div class="bubble" data-bubble="${esc(m.id)}" role="button" tabindex="0">${fwd}${quote}${media}${esc(m.text || "")}${downloadBtn}${star}</div>`;
   }
   const reactions = Object.entries(m.reactions || {});
   const reactionHTML = reactions.length
@@ -497,20 +778,23 @@ function messageHTML(m, conv) {
         `<span class="reaction-pill" title="${esc(userName(uid))}">${esc(emoji)}</span>`).join("")}</div>` : "";
   const readTick = mine
     ? ((m.readBy || []).length > 1
-        ? `<span class="ticks" title="Padha gaya">✓✓</span>`
-        : `<span title="Bhej diya">✓</span>`)
+        ? `<span class="ticks" title="${esc(t("Padha gaya"))}" aria-label="${esc(t("Padha gaya"))}">✓✓</span>`
+        : `<span title="${esc(t("Bhej diya"))}" aria-label="${esc(t("Bhej diya"))}">✓</span>`)
     : "";
   const actions = room.actionId === m.id && !m.deletedEveryone ? `
     <div class="msg-actions">
-      <button data-mact="reply" data-id="${esc(m.id)}">Reply</button>
+      <button data-mact="reply" data-id="${esc(m.id)}">${esc(t("Reply"))}</button>
       ${["❤️", "😂", "👍", "😮", "🙏"].map((e) =>
-        `<button data-mact="react" data-emoji="${e}" data-id="${esc(m.id)}" aria-label="Reaction ${e}">${e}</button>`).join("")}
-      ${m.text ? `<button data-mact="copy" data-id="${esc(m.id)}">Copy</button>` : ""}
-      <button data-mact="pin" data-id="${esc(m.id)}">Pin</button>
-      ${m.mediaUrl ? `<button data-mact="download" data-id="${esc(m.id)}">Download</button>` : ""}
-      ${mine && m.type === "text" ? `<button data-mact="edit" data-id="${esc(m.id)}">Edit</button>` : ""}
-      <button data-mact="delete-me" data-id="${esc(m.id)}">Mere liye delete</button>
-      ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">Sabke liye delete</button>` : ""}
+        `<button data-mact="react" data-emoji="${e}" data-id="${esc(m.id)}" aria-label="${esc(t("Reaction {emoji}", { emoji: e }))}">${e}</button>`).join("")}
+      <button data-mact="star" data-id="${esc(m.id)}">${esc(isStarred(m.id) ? t("Unstar") : t("Star"))}</button>
+      <button data-mact="forward" data-id="${esc(m.id)}">${esc(t("Forward"))}</button>
+      ${m.text ? `<button data-mact="copy" data-id="${esc(m.id)}">${esc(t("Copy"))}</button>` : ""}
+      <button data-mact="pin" data-id="${esc(m.id)}">${esc(t("Pin"))}</button>
+      ${m.mediaUrl && !m.viewOnce ? `<button data-mact="download" data-id="${esc(m.id)}">${esc(t("Original download"))}</button>` : ""}
+      ${mine && m.type === "text" ? `<button data-mact="edit" data-id="${esc(m.id)}">${esc(t("Edit"))}</button>` : ""}
+      ${!mine ? `<button data-mact="report" data-id="${esc(m.id)}">${esc(t("Report"))}</button>` : ""}
+      <button data-mact="delete-me" data-id="${esc(m.id)}">${esc(t("Mere liye delete"))}</button>
+      ${mine || state.isAdmin ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
     </div>` : "";
   return `
   <div class="msg-row ${mine ? "me" : "them"}" id="msg-${esc(m.id)}">
@@ -519,7 +803,7 @@ function messageHTML(m, conv) {
       ${!mine && conv.type === "group" ? `<div class="msg-sender">${esc(userName(m.senderId))}</div>` : ""}
       ${body}
       ${reactionHTML}
-      <div class="msg-meta">${m.edited && !m.deletedEveryone ? "<span>edited</span>" : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
+      <div class="msg-meta">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${m.expiresAt ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
       ${actions}
     </div>
   </div>`;
@@ -532,8 +816,22 @@ function renderMessages() {
   const conv = currentConv();
   const nearBottom = holder.scrollHeight - holder.scrollTop - holder.clientHeight < 180;
   const q = room.search.trim().toLowerCase();
-  let msgs = room.messages;
-  if (q) msgs = msgs.filter((m) => (m.text || "").toLowerCase().includes(q));
+  const clearedAt = chatPref(conv.id).clearedAt || 0;
+  const now = Date.now();
+  let msgs = room.messages.filter((m) => {
+    const created = toMillis(m.createdAt);
+    if (clearedAt && created && created <= clearedAt) return false;
+    // Disappearing message: time pura ho gaya to chhupao aur delete
+    // karne ki koshish karo (rules expired message delete karne dete hain).
+    if (m.expiresAt && toMillis(m.expiresAt) <= now) {
+      deleteDoc(doc(db, "conversations", conv.id, "messages", m.id)).catch(() => {});
+      return false;
+    }
+    return true;
+  });
+  if (q) msgs = msgs.filter((m) => (m.text || "").toLowerCase().includes(q)
+    || (m.poll?.question || "").toLowerCase().includes(q)
+    || (m.sysKey ? t(m.sysKey, m.sysParams || {}).toLowerCase().includes(q) : false));
 
   let html = "";
   let lastDay = "";
@@ -542,26 +840,40 @@ function renderMessages() {
     const day = ms ? new Date(ms).toDateString() : "";
     if (day && day !== lastDay) {
       lastDay = day;
-      const label = day === new Date().toDateString() ? "Aaj"
-        : day === new Date(Date.now() - 864e5).toDateString() ? "Kal"
-        : new Date(ms).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+      const label = day === new Date().toDateString() ? t("Aaj")
+        : day === new Date(Date.now() - 864e5).toDateString() ? t("Kal")
+        : new Date(ms).toLocaleDateString(languageLocale(),
+            { day: "numeric", month: "long", year: "numeric" });
       html += `<span class="chip day-chip">${esc(label)}</span>`;
     }
     html += messageHTML(m, conv);
   }
   holder.innerHTML = html || `<div class="empty" style="margin:auto">
-    ${q ? "Is search me koi message nahi mila." : "<b>Baatchit shuru karo!</b><br>Neeche pehla message, photo ya video bhejo."}
+    <div class="empty-icon">${icon(q ? "search" : "chat")}</div>
+    ${q ? `<b>${esc(t("Is search me koi message nahi mila."))}</b><br>${esc(t("Kuch aur shabd try karo."))}`
+      : `<b>${esc(t("Baatchit shuru karo!"))}</b><br>${esc(t("Neeche pehla message, photo ya video bhejo."))}<br><button class="btn btn-primary" data-empty-attach>${icon("plus")} ${esc(t("Photo, video ya file bhejo"))}</button>`}
   </div>`;
+  const emptyAttach = $("[data-empty-attach]", holder);
+  if (emptyAttach) emptyAttach.onclick = openAttachMenu;
 
   $$("[data-bubble]", holder).forEach((b) => {
     b.onclick = (e) => {
-      if (e.target.closest("[data-view-media], a, video")) return;
+      if (e.target.closest("[data-view-media], [data-view-once], [data-poll-vote], a, video, audio")) return;
       room.actionId = room.actionId === b.dataset.bubble ? null : b.dataset.bubble;
       renderMessages();
     };
   });
   $$("[data-view-media]", holder).forEach((img) => {
-    img.onclick = () => openMediaViewer(img.dataset.viewMedia, img.dataset.mediaType, convTitle(conv));
+    img.onclick = () => {
+      const m = room.messages.find((x) => x.id === img.dataset.viewMedia);
+      if (m) openMediaViewer(m.mediaUrl, "photo", convTitle(conv), m.fileName);
+    };
+  });
+  $$("[data-view-once]", holder).forEach((btn) => {
+    btn.onclick = () => openViewOnce(btn.dataset.viewOnce);
+  });
+  $$("[data-poll-vote]", holder).forEach((btn) => {
+    btn.onclick = () => votePoll(btn.dataset.pollVote, Number(btn.dataset.option));
   });
   $$("[data-mact]", holder).forEach((btn) => {
     btn.onclick = () => handleMessageAction(btn.dataset.mact, btn.dataset.id, btn.dataset.emoji);
@@ -578,7 +890,10 @@ async function handleMessageAction(action, id, emoji) {
   const msgRef = doc(db, "conversations", conv.id, "messages", id);
   try {
     if (action === "reply") {
-      room.replyTo = { id: m.id, text: (m.text || (m.type === "photo" ? "Photo" : m.type === "video" ? "Video" : "File")).slice(0, 120), senderId: m.senderId };
+      room.replyTo = { id: m.id,
+        text: (m.text || (m.type === "photo" ? "Photo" : m.type === "video" ? "Video" : "File")).slice(0, 120),
+        textKey: m.text ? "" : (m.type === "photo" ? "Photo" : m.type === "video" ? "Video" : "File"),
+        senderId: m.senderId };
       room.actionId = null;
       drawContextBar();
       renderMessages();
@@ -592,21 +907,37 @@ async function handleMessageAction(action, id, emoji) {
       room.actionId = null;
     } else if (action === "copy") {
       await navigator.clipboard.writeText(m.text || "");
-      toast("Message copy ho gaya.");
+      toast(t("Message copy ho gaya."));
       room.actionId = null; renderMessages();
     } else if (action === "pin") {
       await updateDoc(doc(db, "conversations", conv.id), {
-        pinnedMessage: { id: m.id, text: (m.text || "Media message").slice(0, 120), senderId: m.senderId },
+        pinnedMessage: { id: m.id, text: (m.text || "Media message").slice(0, 120),
+          textKey: m.text ? "" : "Media message", senderId: m.senderId },
       });
-      toast("Message pin kar diya.");
+      toast(t("Message pin kar diya."));
       room.actionId = null; renderMessages();
+    } else if (action === "star") {
+      const starred = await toggleStar(conv.id, m);
+      toast(starred ? t("Message star ho gaya. Chats tab me Starred me milega.") : t("Star hata diya."));
+      room.actionId = null; renderMessages();
+    } else if (action === "forward") {
+      room.actionId = null; renderMessages();
+      openForwardPicker(m);
+    } else if (action === "report") {
+      room.actionId = null; renderMessages();
+      openReportModal({
+        targetType: "message", targetId: m.id, convId: conv.id,
+        targetAuthorId: m.senderId,
+        preview: m.text || m.poll?.question || `${m.type} message`,
+      });
     } else if (action === "download") {
-      window.open(m.mediaUrl, "_blank", "noopener");
+      window.open(originalDownloadUrl(m.mediaUrl, m.fileName), "_blank", "noopener");
     } else if (action === "edit") {
       room.editingId = m.id;
       room.actionId = null;
       const input = $("[data-input]", $("#chat-room"));
       input.value = m.text || "";
+      room.syncSendMic?.();
       input.focus();
       drawContextBar();
       renderMessages();
@@ -614,8 +945,8 @@ async function handleMessageAction(action, id, emoji) {
       await updateDoc(msgRef, { deletedFor: arrayUnion(state.user.uid) });
       room.actionId = null;
     } else if (action === "delete-all") {
-      if (await confirmModal("Sabke liye delete?", "Ye message sabke phone se hat jayega.", "Delete karo")) {
-        await updateDoc(msgRef, { deletedEveryone: true, text: "", mediaUrl: "" });
+      if (await confirmModal(t("Sabke liye delete?"), t("Ye message sabke phone se hat jayega."), t("Delete karo"))) {
+        await updateDoc(msgRef, { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
       }
       room.actionId = null;
     }
@@ -627,12 +958,13 @@ function drawContextBar() {
   if (!holder) return;
   if (room.editingId) {
     holder.innerHTML = `<div class="reply-bar">${icon("edit")}
-      <span class="grow">Message edit kar rahe ho</span>
-      <button class="muted" data-cancel-context>Cancel</button></div>`;
+      <span class="grow">${esc(t("Message edit kar rahe ho"))}</span>
+      <button class="muted" data-cancel-context>${esc(t("Cancel"))}</button></div>`;
   } else if (room.replyTo) {
     holder.innerHTML = `<div class="reply-bar">${icon("reply")}
-      <span class="grow ellipsis"><b>${esc(userName(room.replyTo.senderId))}</b> ko reply: ${esc(room.replyTo.text)}</span>
-      <button class="muted" data-cancel-context>Cancel</button></div>`;
+      <span class="grow ellipsis">${esc(t("{name} ko reply: {text}", { name: userName(room.replyTo.senderId),
+          text: room.replyTo.textKey ? t(room.replyTo.textKey) : room.replyTo.text }))}</span>
+      <button class="muted" data-cancel-context>${esc(t("Cancel"))}</button></div>`;
   } else {
     holder.innerHTML = "";
     return;
@@ -658,7 +990,7 @@ async function handleSend() {
         { text, edited: true });
       room.editingId = null;
       drawContextBar();
-      toast("Message edit ho gaya.");
+      toast(t("Message edit ho gaya."));
     } else {
       await sendMessage(conv, { text, replyTo: room.replyTo });
       room.replyTo = null;
@@ -666,6 +998,7 @@ async function handleSend() {
     }
     input.value = "";
     input.style.height = "auto";
+    room.syncSendMic?.();
     localStorage.removeItem(`yari-draft-${conv.id}`);
     clearTyping();
   } catch (err) { toast(friendlyError(err), true); }
@@ -674,9 +1007,9 @@ async function handleSend() {
 function openEmojiPicker() {
   const emojis = ["😀","😂","🥰","😍","😎","🤔","😢","😡","👍","👎","🙏","👏","🔥","❤️","🎉","😴","🤗","😜","🥳","💯"];
   const { root, close } = openModal(`
-    <div class="modal-title">Emoji choose karo</div>
+    <div class="modal-title">${esc(t("Emoji choose karo"))}</div>
     <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px">
-      ${emojis.map((e) => `<button class="btn btn-ghost" data-emoji-pick="${e}" style="font-size:24px;padding:12px">${e}</button>`).join("")}
+      ${emojis.map((e) => `<button class="btn btn-ghost" data-emoji-pick="${e}" aria-label="${esc(t("Emoji {emoji}", { emoji: e }))}" style="font-size:24px;padding:12px">${e}</button>`).join("")}
     </div>`);
   $$("[data-emoji-pick]", root).forEach((b) => {
     b.onclick = () => {
@@ -689,25 +1022,33 @@ function openEmojiPicker() {
 
 function openAttachMenu() {
   const { root, close } = openModal(`
-    <div class="modal-title">Kya bhejna hai?</div>
-    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
-      <button class="btn btn-ghost" data-pick="image/*" data-multiple="1" style="flex-direction:column;padding:18px 6px">${icon("image")} Photo</button>
-      <button class="btn btn-ghost" data-pick="video/*" style="flex-direction:column;padding:18px 6px">${icon("video")} Video</button>
-      <button class="btn btn-ghost" data-pick="*" data-multiple="1" style="flex-direction:column;padding:18px 6px">${icon("file")} File</button>
+    <div class="modal-title">${esc(t("Kya bhejna hai?"))}</div>
+    <div class="attach-grid">
+      <button class="btn btn-ghost attach-tile" data-pick="image/*" data-multiple="1">${icon("image")} ${esc(t("Photo"))}</button>
+      <button class="btn btn-ghost attach-tile" data-pick="video/*">${icon("video")} ${esc(t("Video"))}</button>
+      <button class="btn btn-ghost attach-tile" data-pick="*" data-multiple="1">${icon("file")} ${esc(t("Document"))}</button>
+      <button class="btn btn-ghost attach-tile" data-poll>${icon("poll")} ${esc(t("Poll"))}</button>
+      <button class="btn btn-ghost attach-tile" data-voice>${icon("mic")} ${esc(t("Voice"))}</button>
     </div>
+    ${isMediaConfigured ? `
     <p class="muted small" style="margin-top:14px;line-height:1.55">
-      Photo bhejne se pehle khud chhoti ho jati hai (15 MB tak ki photo chalegi). Video 20 MB aur file 10 MB tak — chhote video bhejo, free storage hai. Photo ek saath kai bhej sakte ho.
-      Camera se photo lene ke liye Photo dabao — phone camera ka option bhi dega.
-    </p>
+      ${esc(t("Photo/video original quality me jayega — koi compression nahi."))}
+      ${esc(t('Saamne wale ko preview ke saath "Original download karo" ka link milega.'))}
+      ${esc(t("Limit: photo 25 MB, video 100 MB, document 25 MB."))}
+      ${esc(t("Camera se photo lene ke liye Photo dabao."))}
+    </p>` : `<div class="form-error" style="margin-top:14px">${esc(t(MEDIA_PENDING_MSG))}</div>`}
     <input type="file" data-file-input class="hidden" />`);
   const input = $("[data-file-input]", root);
   $$("[data-pick]", root).forEach((b) => {
     b.onclick = () => {
+      if (!isMediaConfigured) { toast(t(MEDIA_PENDING_MSG), true); return; }
       input.accept = b.dataset.pick === "*" ? "" : b.dataset.pick;
       input.multiple = !!b.dataset.multiple;
       input.click();
     };
   });
+  $("[data-poll]", root).onclick = () => { close(); openPollComposer(); };
+  $("[data-voice]", root).onclick = () => { close(); startVoiceRecording(); };
   input.onchange = () => {
     const files = [...input.files];
     close();
@@ -726,46 +1067,58 @@ function confirmAndSendFiles(files) {
     if (kind === "video") return `<video src="${url}" controls playsinline style="width:100%;border-radius:12px;max-height:260px"></video>`;
     return `<div class="file-chip" style="background:var(--surface-2)">${icon("file")}<span>${esc(file.name)}<br><span class="small muted">${esc(fmtSize(file.size))}</span></span></div>`;
   }).join('<div style="height:10px"></div>');
+  const canViewOnce = valid.length === 1 && ["photo", "video"].includes(valid[0].kind);
   const { root, close } = openModal(`
-    <div class="modal-title">${valid.length > 1 ? `${valid.length} files bhejo` : "Bhejne se pehle dekho"}</div>
+    <div class="modal-title">${esc(valid.length > 1 ? t("{count} files bhejo", { count: valid.length }) : t("Bhejne se pehle dekho"))}</div>
     ${previews}
-    <div class="field" style="margin-top:14px"><label>Caption (optional)</label>
-      <input class="input" data-caption placeholder="Kuch likhna hai iske saath?" /></div>
-    <button class="btn btn-primary btn-block" data-send-files>Bhejo</button>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">Cancel</button>`);
+    <div class="field" style="margin-top:14px"><label>${esc(t("Caption (optional)"))}</label>
+      <input class="input" data-caption placeholder="${esc(t("Kuch likhna hai iske saath?"))}" /></div>
+    ${canViewOnce ? `
+    <div class="setting-row">${icon("eye")}
+      <span class="grow"><b>${esc(t("Ek baar dekhne wala (view once)"))}</b><br>
+      <span class="muted small">${esc(t("Saamne wala ek baar dekh payega, phir band ho jayega. Download link nahi milega. (Screenshot phir bhi liya ja sakta hai.)"))}</span></span>
+      <label class="switch"><input type="checkbox" data-view-once /><span class="track"></span></label>
+    </div>` : ""}
+    <button class="btn btn-primary btn-block" data-send-files style="margin-top:10px">${esc(t("Original quality me bhejo"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
   $("[data-send-files]", root).onclick = async (e) => {
     const caption = $("[data-caption]", root).value.trim();
+    const viewOnce = !!$("[data-view-once]", root)?.checked;
     e.target.disabled = true;
     close();
-    await uploadAndSend(valid, caption);
+    await uploadAndSend(valid, caption, viewOnce);
   };
 }
 
-async function uploadAndSend(valid, caption) {
+async function uploadAndSend(valid, caption, viewOnce = false) {
   const conv = currentConv();
   const holder = $("[data-upload]", $("#chat-room"));
   try {
     for (let i = 0; i < valid.length; i++) {
       const { file, kind } = valid[i];
       if (holder) {
-        holder.innerHTML = `<div class="upload-bar">Upload ho raha hai: ${esc(file.name)} (${i + 1}/${valid.length})
+        holder.innerHTML = `<div class="upload-bar">${esc(t("Original upload ho raha hai: {fileName} ({current}/{total})", { fileName: file.name, current: i + 1, total: valid.length }))}
           <div class="progress"><div data-progress style="width:0%"></div></div></div>`;
       }
-      const prepared = await prepareUpload(file);
-      const path = `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`;
-      const url = await uploadFile(path, prepared, (pct) => {
-        const bar = holder?.querySelector("[data-progress]");
-        if (bar) bar.style.width = pct + "%";
+      const up = await uploadMedia(file, {
+        kind, folder: "yari/chat",
+        onProgress: (pct) => {
+          const bar = holder?.querySelector("[data-progress]");
+          if (bar) bar.style.width = pct + "%";
+        },
       });
       await sendMessage(conv, {
-        text: i === 0 ? caption : "", type: kind, mediaUrl: url,
-        fileName: prepared.name, fileSize: prepared.size,
+        text: i === 0 ? caption : "", type: kind, mediaUrl: up.url,
+        mediaPublicId: up.publicId, mediaResourceType: up.resourceType,
+        mediaFormat: up.format, duration: up.duration || 0,
+        fileName: up.fileName, fileSize: up.bytes,
+        viewOnce: viewOnce && i === 0,
         replyTo: i === 0 ? room.replyTo : null,
       });
     }
     room.replyTo = null;
     drawContextBar();
-    toast("Bhej diya!");
+    toast(t("Bhej diya — original quality me!"));
   } catch (err) {
     toast(friendlyError(err), true);
   } finally {
@@ -773,7 +1126,365 @@ async function uploadAndSend(valid, caption) {
   }
 }
 
+// ---------- Voice message ----------
+
+let recorder = null;
+
+export async function startVoiceRecording() {
+  if (!room) return;
+  if (!isMediaConfigured) { toast(t(MEDIA_PENDING_MSG), true); return; }
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    toast(t("Is browser me voice record nahi ho sakta. Chrome me khol kar try karo."), true);
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (_) {
+    toast(t("Mic ki permission nahi mili. Browser settings me mic allow karo, phir try karo."), true);
+    return;
+  }
+  const chunks = [];
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+    .find((t) => MediaRecorder.isTypeSupported(t)) || "";
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const startedAt = Date.now();
+  recorder = { rec, stream, chunks, startedAt, cancelled: false };
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    const wasCancelled = recorder?.cancelled;
+    recorder = null;
+    closeRecordingUI();
+    if (wasCancelled) return;
+    const duration = Math.round((Date.now() - startedAt) / 1000);
+    if (duration < 1 || !chunks.length) { toast(t("Voice bahut chhoti thi, dobara bolo."), true); return; }
+    const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+    const file = new File(chunks, `voice-${Date.now()}.${ext}`,
+      { type: mime || "audio/webm" });
+    try {
+      validateFile(file, "voice");
+      const conv = currentConv();
+      const holder = $("[data-upload]", $("#chat-room"));
+      if (holder) holder.innerHTML = `<div class="upload-bar">${esc(t("Voice message bhej rahe hain…"))}
+        <div class="progress"><div data-progress style="width:0%"></div></div></div>`;
+      const up = await uploadMedia(file, {
+        kind: "voice", folder: "yari/voice",
+        onProgress: (pct) => {
+          const bar = holder?.querySelector("[data-progress]");
+          if (bar) bar.style.width = pct + "%";
+        },
+      });
+      await sendMessage(conv, {
+        type: "voice", mediaUrl: up.url, mediaPublicId: up.publicId,
+        mediaResourceType: up.resourceType, mediaFormat: up.format,
+        duration: up.duration || duration,
+        fileName: up.fileName, fileSize: up.bytes,
+        replyTo: room.replyTo,
+      });
+      room.replyTo = null;
+      drawContextBar();
+      if (holder) holder.innerHTML = "";
+      toast(t("Voice message bhej diya!"));
+    } catch (err) {
+      toast(friendlyError(err), true);
+      const holder = $("[data-upload]", $("#chat-room"));
+      if (holder) holder.innerHTML = "";
+    }
+  };
+  rec.start();
+  openRecordingUI(startedAt);
+}
+
+function openRecordingUI(startedAt) {
+  const holder = $("[data-context-bar]", $("#chat-room"));
+  if (!holder) return;
+  holder.innerHTML = `<div class="recording-bar">
+    <span class="rec-dot"></span>
+    <span class="grow"><b>${esc(t("Record ho raha hai…"))}</b> <span data-rec-time>0:00</span></span>
+    <button class="btn btn-ghost btn-sm" data-rec-cancel>${esc(t("Cancel"))}</button>
+    <button class="btn btn-primary btn-sm" data-rec-send>${esc(t("Bhejo"))}</button>
+  </div>`;
+  const timeEl = $("[data-rec-time]", holder);
+  const timer = setInterval(() => {
+    if (!recorder) { clearInterval(timer); return; }
+    const sec = Math.floor((Date.now() - startedAt) / 1000);
+    if (timeEl) timeEl.textContent = fmtDuration(sec);
+    if (sec >= 300) { clearInterval(timer); recorder?.rec.stop(); }
+  }, 500);
+  $("[data-rec-cancel]", holder).onclick = () => {
+    if (recorder) { recorder.cancelled = true; recorder.rec.stop(); }
+  };
+  $("[data-rec-send]", holder).onclick = () => recorder?.rec.stop();
+}
+function closeRecordingUI() {
+  const holder = $("[data-context-bar]", $("#chat-room"));
+  if (holder) holder.innerHTML = "";
+  drawContextBar();
+}
+
+// ---------- Poll ----------
+
+export function openPollComposer() {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("poll")} ${esc(t("Poll banao"))}</div>
+    <div class="field"><label>${esc(t("Sawaal"))}</label>
+      <input class="input" data-poll-q maxlength="200" placeholder="${esc(t("Jaise: Kal movie chalein?"))}" /></div>
+    <div data-poll-options>
+      <div class="field"><label>${esc(t("Option {count}", { count: 1 }))}</label><input class="input" data-poll-opt maxlength="80" placeholder="${esc(t("Haan"))}" /></div>
+      <div class="field"><label>${esc(t("Option {count}", { count: 2 }))}</label><input class="input" data-poll-opt maxlength="80" placeholder="${esc(t("Nahi"))}" /></div>
+    </div>
+    <button class="btn btn-ghost btn-block" data-poll-add>${esc(t("+ Aur option jodo"))}</button>
+    <div data-poll-error></div>
+    <button class="btn btn-primary btn-block" data-poll-send style="margin-top:12px">${esc(t("Poll bhejo"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
+  $("[data-poll-add]", root).onclick = () => {
+    const holder = $("[data-poll-options]", root);
+    const n = holder.querySelectorAll("[data-poll-opt]").length + 1;
+    if (n > 6) { toast(t("Zyada se zyada 6 options."), true); return; }
+    const div = document.createElement("div");
+    div.className = "field";
+    div.innerHTML = `<label>${esc(t("Option {count}", { count: n }))}</label><input class="input" data-poll-opt maxlength="80" />`;
+    holder.appendChild(div);
+  };
+  $("[data-poll-send]", root).onclick = async (e) => {
+    const question = $("[data-poll-q]", root).value.trim();
+    const options = $$("[data-poll-opt]", root).map((i) => i.value.trim()).filter(Boolean);
+    const errBox = $("[data-poll-error]", root);
+    if (!question) { errBox.innerHTML = `<div class="form-error">${esc(t("Sawaal likho."))}</div>`; return; }
+    if (options.length < 2) { errBox.innerHTML = `<div class="form-error">${esc(t("Kam se kam 2 options likho."))}</div>`; return; }
+    e.target.disabled = true;
+    try {
+      await sendMessage(currentConv(), {
+        type: "poll",
+        poll: { question, options, votes: {} },
+        replyTo: room.replyTo,
+      });
+      room.replyTo = null;
+      drawContextBar();
+      close();
+      toast(t("Poll bhej diya!"));
+    } catch (err) {
+      errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      e.target.disabled = false;
+    }
+  };
+}
+
+async function votePoll(messageId, optionIndex) {
+  const conv = currentConv();
+  const m = room.messages.find((x) => x.id === messageId);
+  if (!m?.poll) return;
+  const votes = { ...(m.poll.votes || {}) };
+  if (votes[state.user.uid] === optionIndex) delete votes[state.user.uid];
+  else votes[state.user.uid] = optionIndex;
+  try {
+    await updateDoc(doc(db, "conversations", conv.id, "messages", messageId),
+      { "poll.votes": votes });
+  } catch (err) { toast(friendlyError(err), true); }
+}
+
+// ---------- View once ----------
+
+async function openViewOnce(messageId) {
+  const conv = currentConv();
+  const m = room.messages.find((x) => x.id === messageId);
+  if (!m) return;
+  // Pehle "dekha" mark karo, phir dikhao — band karte hi gayab.
+  try {
+    await updateDoc(doc(db, "conversations", conv.id, "messages", messageId),
+      { viewedBy: arrayUnion(state.user.uid) });
+  } catch (err) { toast(friendlyError(err), true); return; }
+  const root = $("#modal-root");
+  root.innerHTML = `
+    <div class="viewer">
+      <div class="viewer-head">
+        <button class="icon-btn" data-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
+        <div class="grow"><b>${esc(m.type === "video" ? t("Ek baar wala video") : t("Ek baar wala photo"))}</b>
+          <div class="small" style="opacity:.8">${esc(t("Band karte hi ye dobara nahi khulega"))}</div></div>
+      </div>
+      <div class="viewer-body">
+        ${m.type === "video"
+          ? `<video src="${esc(m.mediaUrl)}" controls autoplay playsinline></video>`
+          : `<img src="${esc(previewUrl(m.mediaUrl, 1080))}" alt="${esc(t("Photo"))}" />`}
+      </div>
+      ${m.text ? `<div class="story-caption">${esc(m.text)}</div>` : ""}
+    </div>`;
+  $("[data-close]", root).onclick = () => { root.innerHTML = ""; renderMessages(); };
+}
+
+// ---------- Forward ----------
+
+export function openForwardPicker(message) {
+  const targets = [...state.conversations]
+    .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
+  if (!targets.length) { toast(t("Forward karne ke liye koi chat nahi hai."), true); return; }
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("forward")} ${esc(t("Kise forward karun?"))}</div>
+    <div class="list">
+      ${targets.map((c) => `
+        <button class="list-row" data-forward-to="${esc(c.id)}">
+          ${convAvatar(c, "sm")}
+          <span class="grow"><b>${esc(convTitle(c))}</b>
+            <br><span class="muted small">${esc(c.type === "group" ? t("Group") : t("Private chat"))}</span></span>
+          <span class="muted">${esc(t("Bhejo"))}</span>
+        </button>`).join("")}
+    </div>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${esc(t("Cancel"))}</button>`);
+  $$("[data-forward-to]", root).forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const conv = state.conversations.find((c) => c.id === b.dataset.forwardTo);
+      await sendMessage(conv, {
+        text: message.text || "", type: message.type || "text",
+        mediaUrl: message.mediaUrl || "", fileName: message.fileName || "",
+        fileSize: message.fileSize || 0,
+        mediaPublicId: message.mediaPublicId || "",
+        mediaResourceType: message.mediaResourceType || "",
+        mediaFormat: message.mediaFormat || "",
+        duration: message.duration || 0,
+        poll: message.type === "poll"
+          ? { question: message.poll.question, options: message.poll.options, votes: {} }
+          : null,
+        forwarded: true,
+      });
+      toast(t('"{name}" ko forward kar diya.', { name: convTitle(conv) }));
+      close();
+    } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+  });
+}
+
+// ---------- Group invite code ----------
+
+const inviteCodeGen = () =>
+  Array.from({ length: 8 }, () =>
+    "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("");
+
+export async function ensureInviteCode(conv) {
+  if (conv.inviteCode) return conv.inviteCode;
+  const code = inviteCodeGen();
+  await setDoc(doc(db, "inviteCodes", code), {
+    convId: conv.id, groupName: conv.name || "Group",
+    createdBy: state.user.uid, createdAt: serverTimestamp(),
+  });
+  await updateDoc(doc(db, "conversations", conv.id), { inviteCode: code });
+  return code;
+}
+
+export async function joinGroupByCode(rawCode) {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) throw new Error(t("Invite code likho."));
+  const snap = await getDoc(doc(db, "inviteCodes", code));
+  if (!snap.exists()) throw new Error(t("Ye invite code galat hai ya band ho chuka hai."));
+  const { convId, groupName } = snap.data();
+  const convSnap = await getDoc(doc(db, "conversations", convId)).catch(() => null);
+  if (convSnap?.exists() && (convSnap.data().members || []).includes(state.user.uid)) {
+    return { convId, groupName, already: true };
+  }
+  // Rules check karte hain ki lastJoinCode asal inviteCodes doc se
+  // milta hai — bina code jaane koi group me nahi ghus sakta.
+  await updateDoc(doc(db, "conversations", convId), {
+    members: arrayUnion(state.user.uid),
+    lastJoinCode: code,
+  });
+  await postSystemMessage(convId, "{name} group me jud gaya",
+    { name: state.profile?.name || "Dost" });
+  return { convId, groupName, already: false };
+}
+
+export function openJoinGroup(prefill = "") {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("link")} ${esc(t("Invite code se group join karo"))}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${esc(t("Group admin se mila 8-akshar wala code yahan likho, ya invite link kholo — link se code khud bhar jayega."))}
+    </p>
+    <div class="field"><label>${esc(t("Invite code"))}</label>
+      <input class="input mono" data-join-code maxlength="12" autocapitalize="characters"
+        placeholder="${esc(t("Jaise: K7QX2MNP"))}" value="${esc(prefill)}" /></div>
+    <div data-join-error></div>
+    <button class="btn btn-primary btn-block" data-join-btn>${esc(t("Group join karo"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
+  $("[data-join-btn]", root).onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const res = await joinGroupByCode($("[data-join-code]", root).value);
+      close();
+      toast(res.already
+        ? t('Aap pehle se "{name}" me ho.', { name: res.groupName })
+        : t('"{name}" group join ho gaya!', { name: res.groupName }));
+      state.openChat(res.convId);
+    } catch (err) {
+      $("[data-join-error]", root).innerHTML =
+        `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      e.target.disabled = false;
+    }
+  };
+}
+
 // ---------- Chat info (DM + group management) ----------
+
+const DISAPPEAR_OPTIONS = [
+  { sec: 0, label: "Band (messages rahenge)" },
+  { sec: 24 * 3600, label: "24 ghante baad gayab" },
+  { sec: 7 * 24 * 3600, label: "7 din baad gayab" },
+];
+
+function disappearRowHTML(conv) {
+  const current = DISAPPEAR_OPTIONS.find((o) => o.sec === (conv.disappearAfterSec || 0));
+  return `<button class="setting-row" data-act="disappear">${icon("timer")}
+    <span class="grow"><b>${esc(t("Gayab hone wale messages"))}</b><br>
+    <span class="muted small">${esc(t("Abhi: {label} — naye messages par lagega",
+      { label: current ? t(current.label) : t("Band") }))}</span></span></button>`;
+}
+
+function openDisappearPicker(conv, closeInfo) {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("timer")} ${esc(t("Gayab hone wale messages"))}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${esc(t("Timer on karne ke baad bheje gaye naye messages chune hue time ke baad is chat se gayab ho jayenge (dono taraf se). Purane messages par asar nahi hoga."))}
+    </p>
+    ${DISAPPEAR_OPTIONS.map((o) => `
+      <button class="setting-row" data-disappear="${o.sec}">
+        <span class="grow"><b>${esc(t(o.label))}</b></span>
+        ${(conv.disappearAfterSec || 0) === o.sec ? "<b>✓</b>" : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${esc(t("Cancel"))}</button>`);
+  $$("[data-disappear]", root).forEach((b) => b.onclick = async () => {
+    try {
+      await updateDoc(doc(db, "conversations", conv.id),
+        { disappearAfterSec: Number(b.dataset.disappear) });
+      toast(t("Setting save ho gayi."));
+      close(); closeInfo?.();
+    } catch (err) { toast(friendlyError(err), true); }
+  });
+}
+
+function commonInfoRowsHTML(conv) {
+  return `
+    ${disappearRowHTML(conv)}
+    <button class="setting-row" data-act="starred">${icon("star")}<span class="grow">${esc(t("Starred messages dekho"))}</span></button>
+    <button class="setting-row" data-act="clear-chat">${icon("trash")}<span class="grow">${esc(t("Chat saaf karo (sirf mere liye)"))}</span></button>`;
+}
+
+function bindCommonInfoRows(root, conv, close) {
+  const on = (act, fn) => {
+    const b = root.querySelector(`[data-act="${act}"]`);
+    if (b) b.onclick = fn;
+  };
+  on("disappear", () => openDisappearPicker(conv, close));
+  on("starred", () => { close(); openStarredMessages(); });
+  on("clear-chat", async () => {
+    if (await confirmModal(t("Chat saaf karo?"),
+      t("Purane messages sirf aapke phone se chhup jayenge."), t("Saaf karo"))) {
+      try {
+        await setChatPref(conv.id, { clearedAt: Date.now() });
+        toast(t("Chat saaf ho gayi (sirf aapke liye)."));
+        close(); renderMessages();
+      } catch (err) { toast(friendlyError(err), true); }
+    }
+  });
+}
+
 
 function openChatInfo() {
   const conv = currentConv();
@@ -787,20 +1498,23 @@ function openChatInfo() {
     const { root, close } = openModal(`
       <div style="text-align:center">
         <div style="display:flex;justify-content:center">${avatarHTML(other, "lg")}</div>
-        <div class="profile-name">${esc(other?.name || "Dost")}</div>
+        <div class="profile-name">${esc(other?.name || t("Dost"))}</div>
         <div class="muted">@${esc(other?.username || "")} · ${esc(convSubtitle(conv))}</div>
-        ${other?.bio ? `<p style="margin:12px 0;line-height:1.55">${esc(other.bio)}</p>` : ""}
+        ${other?.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${esc(t("About:"))}</b> ${esc(other.about)}</p>` : ""}
+        ${other?.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(other.bio)}</p>` : ""}
       </div>
       <div style="margin-top:18px">
-        <button class="setting-row" data-act="mute">${icon("bell")}<span class="grow">${muted ? "Notifications on karo (unmute)" : "Notifications band karo (mute)"}</span></button>
-        <button class="setting-row" data-act="block">${icon("block")}<span class="grow">${blocked ? "Unblock karo" : "Block karo"}</span></button>
-        <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">Band karo</button>
+        ${commonInfoRowsHTML(conv)}
+        <button class="setting-row" data-act="mute">${icon("bell")}<span class="grow">${esc(muted ? t("Notifications on karo (unmute)") : t("Notifications band karo (mute)"))}</span></button>
+        <button class="setting-row" data-act="block">${icon("block")}<span class="grow">${esc(blocked ? t("Unblock karo") : t("Block karo"))}</span></button>
+        <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${esc(t("Band karo"))}</button>
       </div>`);
+    bindCommonInfoRows(root, conv, close);
     $("[data-act='mute']", root).onclick = async () => { await toggleMute(conv); close(); };
     $("[data-act='block']", root).onclick = async () => {
       const { blockUser, unblockUser } = await import("./friends.js");
       if (blocked) await unblockUser(convOtherUid(conv));
-      else if (await confirmModal("Block karo?", "Ye user aapko message nahi bhej payega.", "Block karo")) {
+      else if (await confirmModal(t("Block karo?"), t("Ye user aapko message nahi bhej payega."), t("Block karo"))) {
         await blockUser(convOtherUid(conv));
       }
       close();
@@ -816,11 +1530,11 @@ function openChatInfo() {
     return `
     <div class="row" style="padding:9px 0;border-bottom:1px solid var(--border)">
       ${avatarHTML(p, "sm")}
-      <span class="grow"><b>${esc(uid === me ? "Aap" : p?.name || "Dost")}</b>
-        <br><span class="muted small">@${esc(p?.username || "")}${admin ? " · Admin" : ""}</span></span>
+      <span class="grow"><b>${esc(uid === me ? t("Aap") : p?.name || t("Dost"))}</b>
+        <br><span class="muted small">@${esc(p?.username || "")}${admin ? esc(t(" · Admin")) : ""}</span></span>
       ${isAdmin && uid !== me ? `
-        ${admin ? "" : `<button class="btn btn-ghost btn-sm" data-make-admin="${esc(uid)}">Admin banao</button>`}
-        <button class="btn btn-danger btn-sm" data-remove-member="${esc(uid)}">Hatao</button>` : ""}
+        ${admin ? "" : `<button class="btn btn-ghost btn-sm" data-make-admin="${esc(uid)}">${esc(t("Admin banao"))}</button>`}
+        <button class="btn btn-danger btn-sm" data-remove-member="${esc(uid)}">${esc(t("Hatao"))}</button>` : ""}
     </div>`;
   }).join("");
 
@@ -828,35 +1542,68 @@ function openChatInfo() {
     <div style="text-align:center">
       <div style="display:flex;justify-content:center">${convAvatar(conv, "lg")}</div>
       <div class="profile-name">${esc(conv.name)}</div>
-      <div class="muted">${conv.members.length} members</div>
+      <div class="muted">${esc(t("{count} members", { count: conv.members.length }))}</div>
       ${conv.description ? `<p style="margin:10px 0;line-height:1.55">${esc(conv.description)}</p>` : ""}
     </div>
-    <div class="section-title">Members</div>
+    <div class="section-title">${esc(t("Members"))}</div>
     ${memberRows}
     <div style="margin-top:16px">
+      ${commonInfoRowsHTML(conv)}
       ${isAdmin ? `
-      <button class="setting-row" data-act="add-members">${icon("plus")}<span class="grow">Dost add karo</span></button>
-      <button class="setting-row" data-act="edit-group">${icon("edit")}<span class="grow">Group ka naam / photo badlo</span></button>` : ""}
-      <button class="setting-row" data-act="mute">${icon("bell")}<span class="grow">${muted ? "Notifications on karo (unmute)" : "Notifications band karo (mute)"}</span></button>
-      <button class="setting-row" data-act="leave" style="color:#f87171">${icon("logout")}<span class="grow">Group chhod do</span></button>
-      ${isAdmin ? `<button class="setting-row" data-act="delete-group" style="color:#f87171">${icon("trash")}<span class="grow">Group delete karo (sabke liye)</span></button>` : ""}
-      <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">Band karo</button>
+      <button class="setting-row" data-act="invite">${icon("link")}<span class="grow"><b>${esc(t("Invite link / code"))}</b><br><span class="muted small">${esc(t("Link bhejo, dost khud group join kar lega"))}</span></span></button>
+      <button class="setting-row" data-act="add-members">${icon("plus")}<span class="grow">${esc(t("Dost add karo"))}</span></button>
+      <button class="setting-row" data-act="edit-group">${icon("edit")}<span class="grow">${esc(t("Group ka naam / photo badlo"))}</span></button>` : ""}
+      <button class="setting-row" data-act="mute">${icon("bell")}<span class="grow">${esc(muted ? t("Notifications on karo (unmute)") : t("Notifications band karo (mute)"))}</span></button>
+      <button class="setting-row" data-act="leave" style="color:var(--danger)">${icon("logout")}<span class="grow">${esc(t("Group chhod do"))}</span></button>
+      ${isAdmin ? `<button class="setting-row" data-act="delete-group" style="color:var(--danger)">${icon("trash")}<span class="grow">${esc(t("Group delete karo (sabke liye)"))}</span></button>` : ""}
+      <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${esc(t("Band karo"))}</button>
     </div>`);
 
+  bindCommonInfoRows(root, conv, close);
+  const inviteBtn = $("[data-act='invite']", root);
+  if (inviteBtn) inviteBtn.onclick = async () => {
+    inviteBtn.disabled = true;
+    try {
+      const code = await ensureInviteCode(conv);
+      const link = `${location.origin}${location.pathname}?join=${code}`;
+      close();
+      const m = openModal(`
+        <div class="modal-title">${icon("link")} ${esc(t("Group invite"))}</div>
+        <p class="muted" style="line-height:1.55;margin-bottom:12px">
+          ${esc(t("Ye link ya code jise bhejoge, wo khud is group me jud jayega. Code kisi anjaan ko mat do."))}
+        </p>
+        <div class="field"><label>${esc(t("Invite code"))}</label>
+          <input class="input mono" readonly value="${esc(code)}" /></div>
+        <div class="field"><label>${esc(t("Invite link"))}</label>
+          <input class="input" readonly value="${esc(link)}" /></div>
+        <button class="btn btn-primary btn-block" data-copy-invite>${esc(t("Link copy karo"))}</button>
+        <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Band karo"))}</button>`);
+      $("[data-copy-invite]", m.root).onclick = async () => {
+        try { await navigator.clipboard.writeText(link); toast(t("Invite link copy ho gaya.")); }
+        catch (_) { toast(t("Copy nahi hua — link upar se khud copy kar lo."), true); }
+      };
+    } catch (err) { toast(friendlyError(err), true); inviteBtn.disabled = false; }
+  };
   const convRef = doc(db, "conversations", conv.id);
   $$("[data-remove-member]", root).forEach((b) => b.onclick = async () => {
     const uid = b.dataset.removeMember;
-    if (!(await confirmModal("Member hatao?", `${userName(uid)} group se hat jayega.`, "Hatao"))) return;
+    if (!(await confirmModal(t("Member hatao?"),
+      t("{name} group se hat jayega.", { name: userName(uid) }), t("Hatao")))) return;
     try {
+      const removedName = userName(uid);
       await updateDoc(convRef, { members: arrayRemove(uid), admins: arrayRemove(uid) });
-      toast("Member hata diya.");
+      await postSystemMessage(conv.id, "{name} ne {member} ko group se hataya",
+        { name: state.profile?.name || "Dost", member: removedName });
+      toast(t("Member hata diya."));
       close(); refreshRoomHeader();
     } catch (err) { toast(friendlyError(err), true); }
   });
   $$("[data-make-admin]", root).forEach((b) => b.onclick = async () => {
     try {
       await updateDoc(convRef, { admins: arrayUnion(b.dataset.makeAdmin) });
-      toast("Admin bana diya.");
+      await postSystemMessage(conv.id, "{name} ab admin hai",
+        { name: userName(b.dataset.makeAdmin) });
+      toast(t("Admin bana diya."));
       close();
     } catch (err) { toast(friendlyError(err), true); }
   });
@@ -867,7 +1614,7 @@ function openChatInfo() {
   const editBtn = $("[data-act='edit-group']", root);
   if (editBtn) editBtn.onclick = () => { close(); openEditGroup(conv); };
   $("[data-act='leave']", root).onclick = async () => {
-    if (!(await confirmModal("Group chhod do?", "Aap is group ke messages nahi dekh paoge. Dobara add hone par hi wapas aa sakte ho.", "Chhod do"))) return;
+    if (!(await confirmModal(t("Group chhod do?"), t("Aap is group ke messages nahi dekh paoge. Dobara add hone par hi wapas aa sakte ho."), t("Chhod do")))) return;
     try {
       const updates = { members: arrayRemove(me), admins: arrayRemove(me) };
       const remainingAdmins = (conv.admins || []).filter((a) => a !== me);
@@ -879,18 +1626,18 @@ function openChatInfo() {
       close();
       closeChatRoom();
       state.navigate("groups");
-      toast("Group chhod diya.");
+      toast(t("Group chhod diya."));
     } catch (err) { toast(friendlyError(err), true); }
   };
   const delBtn = $("[data-act='delete-group']", root);
   if (delBtn) delBtn.onclick = async () => {
-    if (!(await confirmModal("Group delete karo?", "Group sab members ke liye delete ho jayega. Ye wapas nahi aayega.", "Delete karo"))) return;
+    if (!(await confirmModal(t("Group delete karo?"), t("Group sab members ke liye delete ho jayega. Ye wapas nahi aayega."), t("Delete karo")))) return;
     try {
       await deleteDoc(convRef);
       close();
       closeChatRoom();
       state.navigate("groups");
-      toast("Group delete ho gaya.");
+      toast(t("Group delete ho gaya."));
     } catch (err) { toast(friendlyError(err), true); }
   };
 }
@@ -902,7 +1649,7 @@ async function toggleMute(conv) {
     await updateDoc(doc(db, "conversations", conv.id), {
       mutedBy: muted ? arrayRemove(me) : arrayUnion(me),
     });
-    toast(muted ? "Notifications on kar di." : "Mute kar diya. Ab is chat ke notifications nahi aayenge.");
+    toast(muted ? t("Notifications on kar di.") : t("Mute kar diya. Ab is chat ke notifications nahi aayenge."));
   } catch (err) { toast(friendlyError(err), true); }
 }
 
@@ -911,19 +1658,19 @@ function openAddMembers(conv) {
     .filter((uid) => !conv.members.includes(uid))
     .map((uid) => state.users.get(uid)).filter(Boolean);
   if (!candidates.length) {
-    toast("Add karne ke liye koi dost bacha nahi hai — sab pehle se group me hain ya friend list khaali hai.", true);
+    toast(t("Add karne ke liye koi dost bacha nahi hai — sab pehle se group me hain ya friend list khaali hai."), true);
     return;
   }
   const selected = new Set();
   const { root, close } = openModal(`
-    <div class="modal-title">Dost add karo</div>
+    <div class="modal-title">${esc(t("Dost add karo"))}</div>
     ${candidates.map((p) => `
       <button type="button" class="member-check" data-member="${esc(p.uid)}">
         <span class="checkbox"></span>${avatarHTML(p, "sm")}
         <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
       </button>`).join("")}
-    <button class="btn btn-primary btn-block" data-add style="margin-top:14px">Selected dost add karo</button>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">Cancel</button>`);
+    <button class="btn btn-primary btn-block" data-add style="margin-top:14px">${esc(t("Selected dost add karo"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
   $$("[data-member]", root).forEach((btn) => {
     btn.onclick = () => {
       const uid = btn.dataset.member;
@@ -933,15 +1680,19 @@ function openAddMembers(conv) {
     };
   });
   $("[data-add]", root).onclick = async (e) => {
-    if (!selected.size) { toast("Pehle dost choose karo.", true); return; }
+    if (!selected.size) { toast(t("Pehle dost choose karo."), true); return; }
     e.target.disabled = true;
     try {
       await updateDoc(doc(db, "conversations", conv.id), { members: arrayUnion(...selected) });
+      await postSystemMessage(conv.id, "{name} ne {members} ko add kiya", {
+        name: state.profile?.name || "Dost",
+        members: [...selected].map((uid) => userName(uid)).join(", "),
+      });
       for (const uid of selected) {
         await notify(uid, "group", "Group me add hue",
           `${state.profile.name} ne aapko "${conv.name}" group me add kiya.`, conv.id);
       }
-      toast("Dost add ho gaye.");
+      toast(t("Dost add ho gaye."));
       close();
       refreshRoomHeader();
     } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
@@ -950,31 +1701,31 @@ function openAddMembers(conv) {
 
 function openEditGroup(conv) {
   const { root, close } = openModal(`
-    <div class="modal-title">Group badlo</div>
-    <div class="field"><label>Group ka naam</label>
+    <div class="modal-title">${esc(t("Group badlo"))}</div>
+    <div class="field"><label>${esc(t("Group ka naam"))}</label>
       <input class="input" data-e-name maxlength="60" value="${esc(conv.name)}" /></div>
-    <div class="field"><label>Description</label>
+    <div class="field"><label>${esc(t("Description"))}</label>
       <input class="input" data-e-desc maxlength="160" value="${esc(conv.description || "")}" /></div>
-    <div class="field"><label>Nayi group photo (optional)</label>
+    <div class="field"><label>${esc(t("Nayi group photo (optional)"))}</label>
       <input class="input" type="file" accept="image/*" data-e-photo /></div>
     <div data-e-error></div>
-    <button class="btn btn-primary btn-block" data-e-save>Save karo</button>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">Cancel</button>`);
+    <button class="btn btn-primary btn-block" data-e-save>${esc(t("Save karo"))}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
   $("[data-e-save]", root).onclick = async (e) => {
     const name = $("[data-e-name]", root).value.trim();
-    if (!name) { $("[data-e-error]", root).innerHTML = `<div class="form-error">Naam khaali nahi ho sakta.</div>`; return; }
+    if (!name) { $("[data-e-error]", root).innerHTML = `<div class="form-error">${esc(t("Naam khaali nahi ho sakta."))}</div>`; return; }
     e.target.disabled = true;
     try {
       const updates = { name, description: $("[data-e-desc]", root).value.trim() };
       const photo = $("[data-e-photo]", root).files[0];
       if (photo) {
-        validateFile(photo);
-        const prepared = await prepareUpload(photo, { maxDim: 512 });
-        updates.photoURL = await uploadFile(
-          `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
+        validateFile(photo, "photo");
+        const up = await uploadMedia(photo, { kind: "photo", folder: "yari/groups" });
+        updates.photoURL = up.url;
+        updates.photoPublicId = up.publicId;
       }
       await updateDoc(doc(db, "conversations", conv.id), updates);
-      toast("Group update ho gaya.");
+      toast(t("Group update ho gaya."));
       close();
       refreshRoomHeader();
     } catch (err) {
