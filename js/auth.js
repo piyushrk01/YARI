@@ -483,7 +483,7 @@ export function renderAuthScreen() {
     const signupMode = mode === "signup";
     root.innerHTML = `
     <div class="auth-card">
-      <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+      <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
       <div class="auth-title">YARI</div>
       <p class="auth-sub">${t("Doston ke liye private chat, photo, video, groups aur stories.")}</p>
       ${languagePickerHTML()}
@@ -680,7 +680,7 @@ export function renderProfileSetup(user) {
     const email = isSyntheticEmail(user?.email) ? "" : user.email;
     root.innerHTML = `
     <div class="auth-card">
-      <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+      <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
       <div class="auth-title">YARI</div>
       <p class="auth-sub">${t("Bas ek kadam aur — apna naam aur username choose karo.")}</p>
       ${languagePickerHTML()}
@@ -808,7 +808,7 @@ export function renderAddEmailScreen(user) {
     const authEmail = isSyntheticEmail(user?.email) ? "" : user.email;
     root.innerHTML = `
     <div class="auth-card">
-      <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+      <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
       <div class="auth-title">${t("Apna email jodo")}</div>
       <p class="auth-sub">${t("Ab har YARI account ke liye email zaroori hai. Email save karte hi app khul jayega.")}</p>
       ${languagePickerHTML()}

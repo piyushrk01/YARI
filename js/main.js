@@ -14,7 +14,7 @@ import {
   clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
 } from "./history.js";
 import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasEmail, handleRedirectResult } from "./auth.js";
-import { renderFriends, openUserProfile } from "./friends.js";
+import { renderFriends, renderUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
   refreshRoomHeader, isBlockedDM,
@@ -72,6 +72,8 @@ const VIEWS = {
   friends: renderFriends,
   groups: renderGroups,
   profile: renderProfile,
+  // Dusre user ki profile: card/modal nahi, poori screen ka page.
+  user: (el) => renderUserProfile(el, state.profileUid),
   settings: renderSettings,
   notifications: renderNotifications,
   admin: renderAdminView,
@@ -123,18 +125,21 @@ export function startApp() {
   // user entry onAuthStateChanged se hoti hai.
   handleRedirectResult();
   state.navigate = navigate;
+  state.openUserProfile = (uid) => navigateUser(uid);
   state.openChat = (convId) => openChatRoom(convId);
   // Android back / swipe-back: modal -> chat room -> pichla tab ->
   // Home. Sirf Home par back dabane se app band hogi.
   initHistory({
-    applyView: (view) => applyView(view),
+    applyView: (view, entry) => applyView(view, entry),
     closeChat: () => { closeChatRoom({ keepHistory: true }); },
     isChatOpen,
     isModalOpen,
     currentView: () => state.view,
-    refresh: () => { renderShell(); renderView(); },
+    refresh: () => { renderShell(); renderView(true); },
   });
-  state.refresh = () => { renderShell(); renderView(); };
+  // Explicit refresh (setting badli, post hua, modal band hua):
+  // hamesha turant render — typing guard ke peeche atke nahi.
+  state.refresh = () => { renderShell(); renderView(true); };
 
   onAuthStateChanged(auth, async (user) => {
     teardownSubscriptions();
@@ -248,6 +253,14 @@ function restoreRoute() {
   const route = readSavedRoute(uid);
   if (!route) { saveRoute({ view: "home", chatId: null, profileUid: null }); return; }
   let view = ROUTE_VIEWS.includes(route.view) ? route.view : "home";
+  // Khuli hui dusre ki profile refresh par bhi full-screen page
+  // bankar wapas aaye (purana route modal wala tha).
+  if (route.profileUid && route.profileUid !== uid) {
+    view = "user";
+    state.profileUid = route.profileUid;
+  } else if (view === "user") {
+    view = "friends"; // uid ke bina user page nahi khulta
+  }
   const joinCode = new URLSearchParams(location.search).get("join");
   const banned = state.profile?.banned && !state.isAdmin;
   const openRest = async () => {
@@ -268,18 +281,8 @@ function restoreRoute() {
       }
     }
     if (route.profileUid === uid) saveRoute({ profileUid: null });
-    else if (route.profileUid) {
-      // Users list load hone ka thoda intezaar karo.
-      for (let i = 0; i < 25 && !state.users.has(route.profileUid); i++) {
-        await new Promise((r) => setTimeout(r, 200));
-        if (state.user?.uid !== uid) return;
-      }
-      if (state.users.has(route.profileUid)) {
-        openUserProfile(route.profileUid);
-      } else {
-        saveRoute({ profileUid: null });
-      }
-    }
+    // profileUid wala page view="user" se pehle hi khul chuka hai;
+    // users list aate hi snapshot re-render use bhar dega.
   };
   if (view === "admin" && !state.isAdmin) {
     // Admin status snapshot se aata hai, profile se thoda peeche
@@ -305,8 +308,9 @@ function restoreRoute() {
   state.view = view;
   seedHistory(view === "home"
     ? [{ kind: "view", view: "home" }]
-    : [{ kind: "view", view: "home" }, { kind: "view", view }]);
-  saveRoute({ view });
+    : [{ kind: "view", view: "home" },
+       { kind: "view", view, profileUid: state.profileUid || null }]);
+  saveRoute({ view, profileUid: view === "user" ? state.profileUid : null });
   // Chat/profile data ke saath khulein; tab turant dikh jayega.
   setTimeout(openRest, 60);
 }
@@ -466,31 +470,53 @@ function subscribeAll(uid) {
       state.users.set(uid, state.profile);
       if (!profileLoaded) {
         profileLoaded = true;
-        // Account vs device settings: jo nayi ho wahi lagegi (language/
-        // theme kabhi reset nahi hote). App dikhane se pehle kar lo taaki
-        // pehli screen hi sahi language/theme me aaye.
-        // Private state load + purane profile fields migrate/scrub
-        // (settings/blocked/starred/chatPrefs ab dusre users ko
-        // raw profile doc se nahi milenge).
-        try {
-          const priv = await loadAndMigratePrivateState(uid, snap.data());
-          ownPrivate = { ...ownPrivate, ...priv.data };
-          state.profile.blocked = ownPrivate.blocked || [];
-          state.profile.starredMessages = ownPrivate.starredMessages || [];
-          state.profile.chatPrefs = ownPrivate.chatPrefs || {};
-          if (ownPrivate.email) {
-            state.profile.email = ownPrivate.email;
-            state.profile.emailLower = ownPrivate.emailLower || "";
+        // FAST STARTUP (v1.8.0): pehle app profile snapshot aate hi
+        // 3 network kaam (private state, settings reconcile, device
+        // gate) ek ke baad ek await hote the, tab jaakar pehli
+        // screen dikhti thi — yahi khulne ki deri thi. Ab pehli
+        // screen TURANT dikhti hai (profile Firestore ke device
+        // cache se aati hai), aur wo teenon kaam background me
+        // parallel chalte hain. Device limit/email gate background
+        // me pakde jayein to screen tab badal jati hai.
+        const emailKnown = profileHasEmail(state.profile);
+        let appShown = false;
+        const showOnce = () => {
+          if (appShown || state.user?.uid !== uid) return;
+          appShown = true;
+          showApp();
+          resolve();
+          const joinCode = new URLSearchParams(location.search).get("join");
+          if (joinCode) {
+            history.replaceState(history.state, "", location.pathname);
+            setTimeout(() => openJoinGroup(joinCode), 400);
           }
-        } catch (_) { /* legacy fields se chalega */ }
-        try {
-          await reconcileSettings(uid, state.profile, ownPrivate.settings);
-        } catch (_) { /* device wali chalegi */ }
-        // Is device par save profile photo/cover (Cloudinary na ho tab).
-        loadLocalProfileImages(uid).then(() => rerender()).catch(() => {});
-        // Device limit (admin exempt): 3 se zyada devices par entry nahi.
-        try {
-          const gate = await ensureDeviceAllowed(uid);
+        };
+        if (emailKnown) showOnce();
+        (async () => {
+          try {
+            const priv = await loadAndMigratePrivateState(uid, snap.data());
+            ownPrivate = { ...ownPrivate, ...priv.data };
+            if (state.profile) {
+              state.profile.blocked = ownPrivate.blocked || [];
+              state.profile.starredMessages = ownPrivate.starredMessages || [];
+              state.profile.chatPrefs = ownPrivate.chatPrefs || {};
+              if (ownPrivate.email) {
+                state.profile.email = ownPrivate.email;
+                state.profile.emailLower = ownPrivate.emailLower || "";
+              }
+            }
+          } catch (_) { /* legacy fields se chalega */ }
+          // Settings reconcile + device gate parallel (serial nahi).
+          const [, gate] = await Promise.all([
+            reconcileSettings(uid, state.profile, ownPrivate.settings)
+              .catch(() => {}),
+            ensureDeviceAllowed(uid).catch((err) => {
+              console.warn("Device check nahi ho paya, entry de rahe hain:", err);
+              return { allowed: true };
+            }),
+          ]);
+          if (state.user?.uid !== uid) return;
+          loadLocalProfileImages(uid).then(() => rerender()).catch(() => {});
           if (!gate.allowed) {
             showDeviceLimit(gate.devices);
             resolve();
@@ -498,24 +524,15 @@ function subscribeAll(uid) {
           }
           startDeviceHeartbeat(uid);
           state.unsubscribers.push(watchOwnDevice(uid));
-        } catch (err) {
-          console.warn("Device check nahi ho paya, entry de rahe hain:", err);
-        }
-        if (!profileHasEmail(state.profile)) {
-          // Email har user ke liye zaroori hai — purane account ko
-          // pehle email jodna hoga, tabhi app khulega.
-          showAddEmail();
-          resolve();
-          return;
-        }
-        showApp();
-        resolve();
-        // Invite link (?join=CODE) se aaye ho to group join karwao.
-        const joinCode = new URLSearchParams(location.search).get("join");
-        if (joinCode) {
-          history.replaceState(history.state, "", location.pathname);
-          setTimeout(() => openJoinGroup(joinCode), 400);
-        }
+          if (!profileHasEmail(state.profile)) {
+            showAddEmail();
+            resolve();
+            return;
+          }
+          addEmailPending = false;
+          showOnce();
+          rerender(); // private state/settings lagne ke baad taaza screen
+        })();
       } else {
         // Dusre device se settings badli hon to yahan bhi lagao
         // (account wali updatedAt nayi ho tabhi — loop nahi banega,
@@ -798,7 +815,11 @@ function subscribeAll(uid) {
 }
 
 // View lagao bina history chhede (back handler yahi bulata hai).
-function applyView(view) {
+function applyView(view, entry = null) {
+  if (view === "user") {
+    if (entry?.profileUid) state.profileUid = entry.profileUid;
+    if (!state.profileUid) view = "friends";
+  }
   // Tab shift animation ki direction: nav order me aage = right se,
   // peeche = left se. Class CONTENT render hone ke BAAD lagti hai:
   // pehle lagane par naya content aate-aate animation ka bada hissa
@@ -811,8 +832,10 @@ function applyView(view) {
   const viewChanged = state.view !== view;
   state.view = view;
   closeChatRoom({ keepHistory: true });
-  // Refresh restore: ab is tab par hain (chat/profile band).
-  saveRoute({ view, chatId: null, profileUid: null });
+  // Refresh restore: ab is page par hain. User profile page par
+  // profileUid route me rehta hai, baaki page par saaf ho jata hai.
+  saveRoute({ view, chatId: null,
+    profileUid: view === "user" ? state.profileUid : null });
   renderShell();
   // Tab asal me badla hai to turant render — typing guard ki wajah
   // se purana tab 4 second atka nahi rahega (draft renderView
@@ -852,11 +875,25 @@ function logoRefresh(btn) {
 // phone back dabane par pichle tab par wapas aaya ja sake. Wahi tab
 // dobara tap ho to entry nahi banti.
 function navigate(view) {
+  if (view === "user") return; // user page navigateUser se khulta hai
   const changed = view !== state.view;
   const chatWasOpen = isChatOpen();
   if (chatWasOpen) closeChatRoom(); // chat entry sync-pop
   applyView(view);
   if (changed) pushHistory({ kind: "view", view });
+}
+
+// Dusre user ki profile full-screen page ke roop me kholo.
+// Back dabane par pichle page (Friends/feed jahan se aaye) par
+// wapas — history entry view wali hai, modal wali nahi.
+function navigateUser(uid) {
+  if (!uid) return;
+  if (uid === state.user?.uid) { navigate("profile"); return; }
+  const changed = state.view !== "user" || state.profileUid !== uid;
+  if (isChatOpen()) closeChatRoom(); // chat entry sync-pop
+  state.profileUid = uid;
+  applyView("user", { profileUid: uid });
+  if (changed) pushHistory({ kind: "view", view: "user", profileUid: uid });
 }
 
 // DM unread -> Chats badge, group unread -> Groups badge.
@@ -894,7 +931,7 @@ const prevBadgeCounts = {};  // pop sirf count badhne par
 function buildShell() {
   shellBuilt = true;
   $("#app-header").innerHTML = `
-    <button type="button" class="brand brand-btn" data-header-logo><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>
+    <button type="button" class="brand brand-btn" data-header-logo><img src="icons/logo-mark.svg" alt="" /><span>YARI</span></button>
     <div class="header-spacer"></div>
     <button class="icon-btn" data-header-search>${icon("search")}</button>
     <button class="icon-btn hidden" data-header-admin>${icon("shield")}</button>
@@ -1009,6 +1046,10 @@ function renderShell() {
 }
 let renderQueued = false;
 let renderQueueTimer = null;
+// Aakhri keystroke ka samay: snapshot re-render sirf tab ruke jab
+// user SACH me abhi type kar raha ho (neeche renderView dekho).
+let lastInputAt = 0;
+document.addEventListener("input", () => { lastInputAt = Date.now(); }, true);
 function announcementBannerHTML() {
   const dismissed = (() => {
     try { return JSON.parse(localStorage.getItem("yari-ann-dismissed") || "[]"); }
@@ -1061,34 +1102,38 @@ function renderView(force = false) {
       catch (_) { /* ignore */ }
     }
   }
-  // User kuch type kar raha ho ya post ke liye photo choose ki ho to
-  // re-render rok do (composer/comment disturb na ho). LEKIN search
-  // box par focus ho to mat roko: dost search karke wahi rukne par
-  // aayi hui friend request/message bina refresh ke kabhi dikhta hi
-  // nahi tha (ye guard har 4 second me dobara queue ho jata tha).
-  // Search ke liye render turant karo aur focus+cursor wapas rakho.
+  // ATKA SCREEN BUG (v1.8.0 fix): pehle ye guard focus wale
+  // input ya post-media preview dekh kar re-render ko 4 second
+  // rok deta tha, aur rukne par wahi haalat phir milti thi —
+  // isliye post/setting ke baad screen wahi atki rehti thi aur
+  // refresh karna padta tha. Ab:
+  //  - Explicit refresh (force) kabhi nahi rukta.
+  //  - Snapshot re-render sirf tab thoda rukta hai jab user
+  //    sach me abhi type kar raha ho (aakhri keystroke <900ms).
+  //  - Media preview render rokta hi nahi — composer file
+  //    module me rehti hai aur preview dobara ban jata hai.
+  //  - Focus/value/cursor har input ke liye wapas rakha jata hai.
   const active = document.activeElement;
-  const inView = active && ["TEXTAREA", "INPUT"].includes(active.tagName)
+  const inView = active && ["TEXTAREA", "INPUT", "SELECT"].includes(active.tagName)
     && $("#view").contains(active);
   const isSearchBox = inView && (active.type === "search"
     || [...active.attributes].some((a) => a.name.startsWith("data-") && a.name.includes("search")));
-  const typingInView = inView && !isSearchBox;
-  const mediaChosen = !!document.querySelector("[data-post-preview] .media-preview");
-  // Force = user khud tab badal raha hai; typing/media guard sirf
-  // peeche se aaye snapshot re-render ke liye hai, tab switch ke liye nahi.
-  if (!force && (typingInView || mediaChosen)) {
+  const activelyTyping = inView && !isSearchBox
+    && Date.now() - lastInputAt < 900;
+  if (!force && activelyTyping) {
     renderQueued = true;
     renderQueueTimer = setTimeout(() => {
       renderQueued = false;
       renderQueueTimer = null;
       renderView();
-    }, 4000);
+    }, 1000);
     return;
   }
-  const focusRestore = isSearchBox ? {
+  const focusRestore = inView ? {
     attrs: [...active.attributes]
       .filter((a) => a.name.startsWith("data-"))
-      .map((a) => `[${a.name}]`).join(""),
+      .map((a) => a.value ? `[${a.name}="${CSS.escape(a.value)}"]` : `[${a.name}]`)
+      .join(""),
     value: active.value,
     start: active.selectionStart,
     end: active.selectionEnd,
@@ -1126,8 +1171,15 @@ function renderView(force = false) {
   if (focusRestore?.attrs) {
     const again = view.querySelector(focusRestore.attrs);
     if (again) {
-      if (again.value !== focusRestore.value) again.value = focusRestore.value;
-      again.focus();
+      // Post ho chuka ho to composer khaali hi rahega — purana
+      // text focus-restore se wapas nahi aana chahiye. Isliye
+      // value sirf search/comment jaise box me wapas rakho jahan
+      // render ne use khaali kar diya ho lekin draft bacha ho.
+      if (again.value !== focusRestore.value
+          && !again.hasAttribute("data-post-text")) {
+        again.value = focusRestore.value;
+      }
+      again.focus({ preventScroll: true });
       try { again.setSelectionRange(focusRestore.start, focusRestore.end); } catch (_) {}
     }
   }

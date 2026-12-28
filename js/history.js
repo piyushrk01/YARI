@@ -29,7 +29,7 @@ let pendingPushes = []; // sync-pop chal raha ho to push queue me
 // to purana route kabhi restore nahi hota. Logout par clearRoute().
 const ROUTE_KEY = "yari-route";
 export const ROUTE_VIEWS = ["home", "chats", "friends", "groups",
-  "profile", "notifications", "admin", "settings"];
+  "profile", "notifications", "admin", "settings", "user"];
 let routeUid = null;
 let currentRoute = { view: "home", chatId: null, profileUid: null };
 
@@ -56,7 +56,7 @@ export function hashToRoute(hash = location.hash) {
   if (m) {
     return m[1] === "chat"
       ? { view: "chats", chatId: m[2], profileUid: null }
-      : { view: "friends", chatId: null, profileUid: m[2] };
+      : { view: "user", chatId: null, profileUid: m[2] };
   }
   const v = String(hash || "").match(/^#\/(\w+)$/);
   if (v && ROUTE_VIEWS.includes(v[1])) {
@@ -67,6 +67,9 @@ export function hashToRoute(hash = location.hash) {
 function entryHash(entry) {
   if (entry.hash) return entry.hash;
   if (entry.kind === "chat" && entry.convId) return `#/chat/${entry.convId}`;
+  if (entry.kind === "view" && entry.view === "user" && entry.profileUid) {
+    return `#/user/${entry.profileUid}`;
+  }
   if (entry.kind === "view" && entry.view) return `#/${entry.view}`;
   return location.hash || routeToHash(currentRoute); // modal: wahi hash
 }
@@ -138,6 +141,7 @@ export function seedHistory(entries) {
     stack.push(entry);
     const stateObj = { yari: true, gen: generation, depth: i,
       kind: entry.kind, view: entry.view || null,
+      profileUid: entry.profileUid || null,
       convId: entry.convId || null };
     try {
       const url = location.pathname + location.search + entryHash(entry);
@@ -175,6 +179,7 @@ function doPush(entry) {
     history.pushState(
       { yari: true, gen: generation, depth: stack.length - 1,
         kind: entry.kind, view: entry.view || null,
+        profileUid: entry.profileUid || null,
         convId: entry.convId || null },
       "", location.pathname + location.search + entryHash(entry));
   } catch (_) { /* ignore */ }
@@ -244,8 +249,8 @@ function onPopState(event) {
   if (!target) return;
   if (target.kind === "view") {
     if (handlers.isChatOpen?.()) handlers.closeChat?.();
-    if (handlers.currentView?.() !== target.view) {
-      handlers.applyView?.(target.view);
+    if (handlers.currentView?.() !== target.view || target.view === "user") {
+      handlers.applyView?.(target.view, target);
     } else {
       handlers.refresh?.();
     }

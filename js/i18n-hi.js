@@ -2,6 +2,9 @@
 // Key Hinglish hai, value Hindi. Sirf Hindi choose ho tabhi
 // ye file download/parse hoti hai.
 export default {
+  "Like/comment count sabko dikhe?": "Like/comment की गिनती सबको दिखे?",
+  "Chhupao chunne par dusro ko like/comment ki ginti nahi dikhegi. Aapko khud dikhegi.": "छिपाओ चुनने पर दूसरों को like/comment की गिनती नहीं दिखेगी। आपको खुद दिखेगी।",
+  "count chhupa hai": "गिनती छिपी है",
   "Sheeshe jaisa saaf": "शीशे जैसा साफ़",
   "Settings": "सेटिंग्स",
   "User Settings → Account → Blue tick se request bhejega, wo yahan dikhegi.": "यूज़र Settings → Account → Blue tick से रिक्वेस्ट भेजेगा, वह यहाँ दिखेगी।",

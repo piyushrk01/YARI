@@ -77,6 +77,8 @@ export function normalizePost(p) {
     commentCount: Number(p.commentCount) || 0,
     visibility: p.visibility || "friends",
     download: p.download || "friends",
+    // Purani post me field nahi = count public (dikhna).
+    hideCounts: p.hideCounts === true,
     text: p.text || "",
     mediaUrl: p.mediaUrl || "",
   };
@@ -523,6 +525,8 @@ export function friendlyError(err) {
     "auth/credential-already-in-use": t("Ye account pehle se kisi aur login se juda hai. Usi se login karo."),
     "auth/operation-not-allowed": t("Ye login tareeka abhi on nahi hai. Admin se kaho Firebase me on kare."),
     "auth/requires-recent-login": t("Suraksha ke liye ek baar phir login karke try karo."),
+    "auth/user-mismatch": t("Ye dusra account hai. Apne hi account se confirm karo, phir try karo."),
+    "auth/provider-already-linked": t("Ye login tareeka pehle se is account se juda hai."),
   };
   return map[code] || err?.message || t("Kuch galat ho gaya. Dobara try karo.");
 }

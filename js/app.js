@@ -50,7 +50,7 @@ function showSetupScreen() {
   el.classList.remove("hidden");
   el.innerHTML = `
   <div class="auth-card">
-    <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+    <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
     <div class="auth-title">YARI</div>
     <p class="auth-sub">${t("Doston ke liye private chat, photo, video, groups aur stories.")}</p>
     <div class="form-ok" style="text-align:center">

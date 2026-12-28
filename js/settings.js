@@ -38,7 +38,7 @@ import {
 
 export const DEFAULT_SETTINGS = {
   language: "en",                 // default English
-  theme: "midnight",
+  theme: "amoled", // default AMOLED Black (owner, v1.8.0)
   // profileVisibility: "private" (default, sirf dost) ya "public"
   // (koi bhi logged-in user profile + public posts dekh sakta hai).
   // Profile PHOTO hamesha sabko dikhti hai, is setting se nahi rukti.
@@ -282,8 +282,12 @@ export async function updateSettings(uid, patch) {
   applySettings(next);
   settingsSyncFailed = false;
   if (uid) {
-    try { await queueWrite(uid, next); }
-    catch (_) { settingsSyncFailed = true; /* device par save hai, login par sync hoga */ }
+    // ATKA SCREEN FIX: account write ka intezaar mat karo.
+    // Firestore write slow/offline ho to promise der tak atka
+    // rehta tha aur modal/screen wahi ruk jati thi. Setting
+    // device par turant lag chuki hai; account sync background
+    // me hoga, fail ho to nishan lag jayega.
+    queueWrite(uid, next).catch(() => { settingsSyncFailed = true; });
   }
   return next;
 }

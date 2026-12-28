@@ -47,7 +47,7 @@ export function showFatalError() {
   el.className = "fatal-error";
   el.innerHTML = `
     <div class="fatal-error-card">
-      <img src="icons/icon-192.png" alt="" class="fatal-error-logo" />
+      <img src="icons/logo-mark.svg" alt="" class="fatal-error-logo" />
       <h2>${t("Kuch gadbad ho gayi")}</h2>
       <p>${t("Fikr mat karo — aapka data, chats aur settings bilkul safe hain. Refresh karne se app dobara khul jayega.")}</p>
       <button type="button" class="btn btn-primary" data-fatal-reload>${t("Refresh karo")}</button>

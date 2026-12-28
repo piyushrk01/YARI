@@ -12,7 +12,7 @@ import {
 } from "./core.js";
 import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
-import { saveRoute, getCurrentRoute } from "./history.js";
+import { goBack } from "./history.js";
 import { savePrivateState } from "./private-state.js";
 import { t } from "./i18n.js";
 import { socialLinksHTML } from "./social-links.js";
@@ -124,9 +124,22 @@ function userRow(profile, actionsHTML) {
   </div>`;
 }
 
+// Profile kholo: card/modal NAHI, poori screen ka page
+// (main.js ka "user" view). Back button pichle page par le jata hai.
 export function openUserProfile(uid) {
+  if (state.openUserProfile) { state.openUserProfile(uid); return; }
+  toast(t("User nahi mila."), true);
+}
+
+export function renderUserProfile(el, uid) {
   const p = state.users.get(uid);
-  if (!p) { toast(t("User nahi mila."), true); return; }
+  if (!p) {
+    el.innerHTML = `
+      <button class="icon-btn page-back" data-page-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
+      <div class="empty">${t("Load ho raha hai…")}</div>`;
+    el.querySelector("[data-page-back]").onclick = () => goBack();
+    return;
+  }
   const isFriend = state.friends.has(uid);
   const blocked = isBlocked(uid);
   const sent = state.requestsOut.find((r) => r.to === uid);
@@ -173,7 +186,7 @@ export function openUserProfile(uid) {
     : [];
   const postRows = theirPosts.map((post) => `
       <div class="profile-post">
-        <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}</div>
+        <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}${post.hideCounts && uid !== state.user.uid ? "" : ` · ${icon("heart")} ${(post.likes || []).length} · ${icon("comment")} ${post.commentCount || 0}`}</div>
         ${post.text ? `<div style="line-height:1.55;margin-top:4px">${esc(post.text)}</div>` : ""}
         ${post.mediaType === "photo" && post.mediaUrl
           ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
@@ -183,8 +196,10 @@ export function openUserProfile(uid) {
         ${post.mediaUrl && canDownloadMedia(post)
           ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}" target="_blank" rel="noopener" download>${icon("download")} ${t("Original download karo")}</a>` : ""}
       </div>`).join("");
-  const { root, close } = openModal(`
-    <div class="user-profile">
+  const root = el;
+  el.innerHTML = `
+    <div class="user-profile user-profile-page">
+      <button class="icon-btn page-back" data-page-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
       ${full ? `<div class="cover profile-cover"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>` : ""}
       <div class="user-profile-body${full ? " has-cover" : ""}">
       <div class="profile-top">
@@ -222,21 +237,9 @@ export function openUserProfile(uid) {
       <div class="section-title" data-user-posts-title>${t("Posts ({count})", { count: theirPosts.length })}</div>
       ${theirPosts.length ? `<div>${postRows}</div>`
         : `<div class="empty">${t("Abhi koi post nahi hai.")}</div>`}` : ""}
-      <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>
       </div>
-    </div>`, {
-    hash: `#/user/${uid}`,
-    // Band hone par route se profile hatao — lekin Message dabakar
-    // chat khul gayi ho to chat wala route mat chhedo.
-    onClose: () => {
-      // chatId route me rehta hai, sirf profile hat ti hai.
-      if (getCurrentRoute().profileUid === uid) {
-        saveRoute({ profileUid: null });
-      }
-    },
-  });
-  // Refresh restore: khuli hui profile route me yaad rakho.
-  saveRoute({ profileUid: uid });
+    </div>`;
+  root.querySelector("[data-page-back]").onclick = () => goBack();
   const avatarView = root.querySelector("[data-avatar-view]");
   if (avatarView) avatarView.onclick = () =>
     openMediaViewer(p.photoURL, "photo", p.name, "", { allowDownload: false });
@@ -261,7 +264,7 @@ export function openUserProfile(uid) {
         btns.forEach((b) => { b.disabled = false; });
         return;
       }
-      close(); state.refresh();
+      state.refresh(); // page wahi rahe, nayi haalat dikhe
     } catch (err) {
       toast(friendlyError(err), true);
       btns.forEach((b) => { b.disabled = false; });
@@ -291,7 +294,7 @@ export function openUserProfile(uid) {
     state.openChat(convId);
   });
   const myBtn = root.querySelector('[data-act="my-profile"]');
-  if (myBtn) myBtn.onclick = () => { close(); state.navigate("profile"); };
+  if (myBtn) myBtn.onclick = () => state.navigate("profile");
 }
 
 let searchText = "";

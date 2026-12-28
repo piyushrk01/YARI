@@ -333,7 +333,7 @@ async function openUserPosts(uid) {
       <div class="admin-item">
         <div class="grow">
           <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
-          <div class="muted small">${esc(fmtTime(post.createdAt))}</div>
+          <div class="muted small">${esc(fmtTime(post.createdAt))} · ${icon("heart")} ${(post.likes || []).length} · ${icon("comment")} ${post.commentCount || 0}${post.hideCounts ? ` · ${t("count chhupa hai")}` : ""}</div>
           ${adminDownloadLink(post)}
         </div>
         <button class="btn btn-danger btn-sm" data-del-post="${esc(post.id)}">${t("Delete")}</button>
@@ -368,7 +368,7 @@ async function renderReports(body) {
     }
     const list = cache.reports;
     body.innerHTML = list.length ? list.map((r) => `
-      <div class="card admin-report">
+      <div class="admin-report">
         <div class="row">
           <b>${esc(t(r.reason || "Report"))}</b>
           <span class="grow"></span>
@@ -477,7 +477,7 @@ async function renderAnnounce(body) {
       </div>
       <div class="section-title">${t("Purane announcements")}</div>
       ${cache.announcements.length ? cache.announcements.map((a) => `
-        <div class="admin-item card">
+        <div class="admin-item">
           <div class="grow"><div>${esc(a.text)}</div>
             <div class="muted small">${esc(fmtTime(a.createdAt))}</div></div>
           <button class="btn btn-danger btn-sm" data-ann-del="${esc(a.id)}">${t("Delete")}</button>
@@ -669,12 +669,13 @@ async function renderAllPosts(body) {
     }
     body.innerHTML = adminSearchHTML("data-admin-post-search", t("Post ya user search karo…"))
       + (cache.posts.length ? cache.posts.map((post) => `
-      <div class="admin-item card">
+      <div class="admin-item">
         ${avatarHTML(state.users.get(post.authorId), "sm")}
         <div class="grow">
           <b>${esc(userName(post.authorId))}</b>
           <span class="muted small"> · ${esc(fmtTime(post.createdAt))}</span>
           <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
+          <div class="muted small">${icon("heart")} ${(post.likes || []).length} · ${icon("comment")} ${post.commentCount || 0}${post.hideCounts ? ` · ${t("count chhupa hai")}` : ""}</div>
           ${adminDownloadLink(post)}
         </div>
         <button class="btn btn-danger btn-sm" data-admin-del-post="${esc(post.id)}">${t("Delete")}</button>
@@ -706,7 +707,7 @@ async function renderAllStories(body) {
     }
     body.innerHTML = adminSearchHTML("data-admin-story-search", t("Story ya user search karo…"))
       + (cache.stories.length ? cache.stories.map((st) => `
-      <div class="admin-item card">
+      <div class="admin-item">
         ${avatarHTML(state.users.get(st.authorId), "sm")}
         <div class="grow">
           <b>${esc(userName(st.authorId))}</b>

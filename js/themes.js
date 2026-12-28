@@ -39,7 +39,7 @@ const IDS = new Set(THEMES.map((t) => t.id));
 export function normalizeTheme(value) {
   if (value === "dark") return "midnight";
   if (value === "light") return "pearl";
-  return IDS.has(value) ? value : "midnight";
+  return IDS.has(value) ? value : "amoled";
 }
 
 export function currentTheme() {

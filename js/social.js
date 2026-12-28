@@ -734,6 +734,10 @@ const defaultPostVisibility = () =>
 // Is post ko download kaun kar sakta hai: default Settings -> Privacy
 // wali choice se, composer me har post ke liye alag badal sakte ho.
 let composerDownload = "friends";
+// Like/comment count chhupana hai ya nahi (is post ke liye).
+// Hide ho to dusro ko count nahi dikhta; author ko dikhta hai
+// aur Admin Panel me sab dikhta hai. Default public (dikhna).
+let composerHideCounts = false;
 const defaultPostDownload = () =>
   normalizePostDownload(getSettings().privacy?.postDownload);
 
@@ -781,7 +785,7 @@ export function feedComposerHTML() {
   composerVisibility = defaultPostVisibility();
   composerDownload = defaultPostDownload();
   return `
-  <div class="card composer">
+  <div class="composer">
     <div class="row" style="align-items:flex-start">
       ${avatarHTML(state.profile, "sm")}
       <textarea class="input grow auto-grow" data-post-text rows="1" maxlength="1000"
@@ -811,14 +815,41 @@ export function feedComposerHTML() {
       ${[["friends", "users", t("Sirf dost")], ["public", "globe", t("Koi bhi")], ["none", "block", t("Koi bhi nahi")]].map(([id, ic, label]) => `
       <button type="button" data-post-dl="${id}" class="${composerDownload === id ? "on" : ""}" aria-pressed="${composerDownload === id}">${icon(ic)} ${label}</button>`).join("")}
     </div>
+    <div class="muted small" style="margin-top:12px;font-weight:750">${icon("eye")} ${t("Like/comment count sabko dikhe?")}</div>
+    <div class="visibility-picker" role="group" aria-label="${esc(t("Like/comment count sabko dikhe?"))}">
+      <button type="button" data-post-counts="public" class="${composerHideCounts ? "" : "on"}" aria-pressed="${!composerHideCounts}">${icon("globe")} ${t("Public")}</button>
+      <button type="button" data-post-counts="hide" class="${composerHideCounts ? "on" : ""}" aria-pressed="${composerHideCounts}">${icon("lock")} ${t("Chhupao")}</button>
+    </div>
+    <p class="muted small" style="margin-top:8px">${t("Chhupao chunne par dusro ko like/comment ki ginti nahi dikhegi. Aapko khud dikhegi.")}</p>
     <p class="muted small" style="margin-top:10px" data-post-limit-note>${t("Is hafte ki post limit gin rahe hain…")}</p>
     </details>
     ${isMediaConfigured ? "" : `<div class="form-error" style="margin-top:8px">${esc(MEDIA_PENDING_MSG)}</div>`}
   </div>`;
 }
 
+function paintComposerPreview(root) {
+  const preview = $("[data-post-preview]", root);
+  if (!preview || !composerFile) return;
+  const url = URL.createObjectURL(composerFile);
+  preview.innerHTML = `
+    <div class="media-preview">
+      ${mediaKind(composerFile) === "video"
+        ? `<video src="${url}" controls playsinline></video>`
+        : `<img src="${url}" alt="${esc(t("Preview"))}" />`}
+      <button class="media-remove" data-post-remove aria-label="${esc(t("Hatao"))}">×</button>
+    </div>`;
+  $("[data-post-remove]", preview).onclick = () => {
+    composerFile = null;
+    preview.innerHTML = "";
+    $$("[data-post-file]", root).forEach((i) => { i.value = ""; });
+  };
+}
+
 export function bindFeedComposer(root) {
-  composerFile = null;
+  // composerFile yahan saaf NAHI karte: snapshot re-render par
+  // choose ki hui photo/video ka preview dobara ban jaye, warna
+  // user ko lagega file gayab ho gayi (atka-screen fix ka hissa).
+  if (composerFile) paintComposerPreview(root);
   // Post draft refresh par bhi bache — likhte hi save, post hone par saaf.
   const postText = $("[data-post-text]", root);
   // Box lines ke saath khud bada ho (max ~6 lines), draft bhi bache.
@@ -840,6 +871,14 @@ export function bindFeedComposer(root) {
   }
   composerVisibility = defaultPostVisibility();
   composerDownload = defaultPostDownload();
+  $$("[data-post-counts]", root).forEach((b) => b.onclick = () => {
+    composerHideCounts = b.dataset.postCounts === "hide";
+    $$("[data-post-counts]", root).forEach((x) => {
+      const on = (x.dataset.postCounts === "hide") === composerHideCounts;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
+  });
   $$("[data-post-dl]", root).forEach((b) => b.onclick = () => {
     composerDownload = b.dataset.postDl;
     $$("[data-post-dl]", root).forEach((x) => {
@@ -869,20 +908,7 @@ export function bindFeedComposer(root) {
       if (!file) return;
       try { validateFile(file); } catch (err) { toast(err.message, true); return; }
       composerFile = file;
-      const url = URL.createObjectURL(file);
-      const preview = $("[data-post-preview]", root);
-      preview.innerHTML = `
-        <div class="media-preview">
-          ${mediaKind(file) === "video"
-            ? `<video src="${url}" controls playsinline></video>`
-            : `<img src="${url}" alt="${esc(t("Preview"))}" />`}
-          <button class="media-remove" data-post-remove aria-label="${esc(t("Hatao"))}">×</button>
-        </div>`;
-      $("[data-post-remove]", preview).onclick = () => {
-        composerFile = null;
-        preview.innerHTML = "";
-        input.value = "";
-      };
+      paintComposerPreview(root);
     };
   });
   const submit = $("[data-post-submit]", root);
@@ -912,20 +938,39 @@ export function bindFeedComposer(root) {
         });
         mediaUrl = up.url;
       }
-      await addDoc(collection(db, "posts"), {
+      const addPromise = addDoc(collection(db, "posts"), {
         authorId: state.user.uid, text, mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
         audience: audience(), visibility: composerVisibility,
-        download: composerDownload,
+        download: composerDownload, hideCounts: composerHideCounts,
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
       });
+      // Upload ke baad screen atki na rahe: server ack slow ho to
+      // post device cache se feed me dikh hi jayegi (Firestore
+      // latency compensation); ack background me pura hoga.
+      const acked = await Promise.race([
+        addPromise.then(() => true),
+        new Promise((r) => setTimeout(() => r(false), 6000)),
+      ]);
+      if (!acked) {
+        addPromise.catch((err) => toast(friendlyError(err), true));
+      }
       toast(composerVisibility === "public"
         ? t("Post ho gayi! Sabko dikhegi.")
         : t("Post ho gayi! Doston ko dikhegi."));
       composerFile = null;
+      composerHideCounts = false;
       try { localStorage.removeItem("yari-post-draft"); } catch (_) {}
+      // Composer abhi saaf karo taaki refresh par purana text/
+      // preview wapas na aaye aur nayi post turant dikhe.
+      const box = $("[data-post-text]", root);
+      if (box) { box.value = ""; box.blur(); }
+      const preview = $("[data-post-preview]", root);
+      if (preview) preview.innerHTML = "";
+      status.textContent = "";
+      submit.disabled = false;
       state.refresh();
     } catch (err) {
       toast(friendlyError(err), true);
@@ -950,7 +995,7 @@ function postHTML(post) {
          ${t("Original download karo")}${post.fileSize ? ` (${esc(fmtSize(post.fileSize))})` : ""}</a>`
     : "";
   return `
-  <article class="card post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
+  <article class="post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
     <div class="post-head">
       <button class="post-author-btn" data-author="${esc(post.authorId)}" aria-label="${esc(author?.name || t("Dost"))}">${avatarHTML(author, "sm")}</button>
       <div class="grow">
@@ -966,9 +1011,9 @@ function postHTML(post) {
     ${downloadBtn}
     <div class="post-actions">
       <button data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}">
-        ${icon("heart")} ${(post.likes || []).length || ""} ${t("Pasand")}</button>
+        ${icon("heart")} ${post.hideCounts && !mine ? "" : ((post.likes || []).length || "")} ${t("Pasand")}</button>
       <button data-post-comments="${esc(post.id)}">
-        ${icon("comment")} ${post.commentCount || ""} ${t("Comment")}</button>
+        ${icon("comment")} ${post.hideCounts && !mine ? "" : (post.commentCount || "")} ${t("Comment")}</button>
       <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Share")}</button>
     </div>
     <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
@@ -1040,9 +1085,22 @@ function openPostMenu(post) {
     <button class="setting-row" data-pm-download>${icon("download")}
       <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br>
       <span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(postDownloadOf(post)) }))}</span></span></button>
+    <button class="setting-row" data-pm-counts>${icon("eye")}
+      <span class="grow"><b>${t("Like/comment count sabko dikhe?")}</b><br>
+      <span class="muted small">${esc(t("Abhi: {name}", { name: post.hideCounts ? t("Chhupao") : t("Public") }))}</span></span></button>
     <button class="setting-row" data-pm-delete style="color:var(--danger)">${icon("trash")}
       <span class="grow"><b>${t("Post delete karo")}</b></span></button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $("[data-pm-counts]", root).onclick = async () => {
+    try {
+      const next = !post.hideCounts;
+      await updateDoc(doc(db, "posts", post.id), { hideCounts: next });
+      post.hideCounts = next;
+      close();
+      toast(t("Setting save ho gayi."));
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
   $("[data-pm-download]", root).onclick = () => { close(); openPostDownloadSheet(post); };
   $("[data-pm-edit]", root).onclick = () => { close(); openPostEditSheet(post); };
   $("[data-pm-vis]", root).onclick = () => { close(); openPostVisibilitySheet(post); };

@@ -2,6 +2,9 @@
 // Key Hinglish hai, value English. Sirf English choose ho tabhi
 // ye file download/parse hoti hai.
 export default {
+  "Like/comment count sabko dikhe?": "Show like/comment counts to everyone?",
+  "Chhupao chunne par dusro ko like/comment ki ginti nahi dikhegi. Aapko khud dikhegi.": "If you choose Hide, others will not see the like/comment counts. You will still see them.",
+  "count chhupa hai": "counts hidden",
   "Sheeshe jaisa saaf": "Frosted glass look",
   "Settings": "Settings",
   "User Settings → Account → Blue tick se request bhejega, wo yahan dikhegi.": "When a user sends a request from Settings → Account → Blue tick, it will show here.",

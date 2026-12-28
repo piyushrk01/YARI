@@ -178,7 +178,7 @@ export function renderDeviceLimitScreen(devices = []) {
   const root = $("#auth-screen");
   root.innerHTML = `
     <div class="auth-card">
-      <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+      <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
       <div class="auth-title">${t("Device limit poori ho gayi")}</div>
       <p class="auth-sub">${t("Ye account pehle se 3 devices par use ho raha hai. Ek account zyada se zyada 3 devices par chal sakta hai.")}</p>
       ${devices.length ? `<div class="card" style="text-align:left;margin-bottom:14px">
