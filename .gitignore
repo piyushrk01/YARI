@@ -1,0 +1,28 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Firebase local / CLI
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Node (sirf local testing ke liye, app ko build step nahi chahiye)
+node_modules/
+
+# PWA PNG icons — binary hain, commit mat karo. Ye deploy ke samay
+# GitHub Actions me tools/generate_icons.py se khud ban jate hain
+# (local testing ke liye: python3 tools/generate_icons.py).
+# icons/logo.svg text file hai, wo commit hota hai.
+icons/icon-192.png
+icons/icon-512.png
+icons/icon-maskable-512.png
+
+# Secrets — kabhi commit mat karo
+.env
+.env.*
+*.key
+service-account*.json
