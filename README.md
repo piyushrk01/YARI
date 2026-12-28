@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.3.0
+- **Current version:** 1.3.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -83,8 +83,11 @@ restored identically across them:
   original quality. With Cloudinary configured, the photo is saved to the
   account and visible to friends; without it, the photo stays on that
   device only (the app says so clearly).
-- **Pronouns and social media links:** Edit profile has a pronouns
-  field and an "Other social media links" section — choose the
+- **Pronouns and social media links:** Edit profile has one
+  highlighted "Bio and social links" card — bio, pronouns, then the
+  "Other social media links" section (an empty link row is shown up
+  front, and the profile's "Bio + social links" button opens Edit
+  profile scrolled straight to that card). Choose the
   platform (Instagram, GitHub, Facebook, YouTube, X, LinkedIn,
   Telegram, WhatsApp, Snapchat, Spotify, or a generic website), paste
   the link below it, up to 5 links. On save, each link gets that
@@ -95,6 +98,9 @@ restored identically across them:
   bio, pronouns, or social links (same as the about text). Only
   `https://` links are accepted (`https://` is added automatically if
   missing); dangerous schemes such as `javascript:` are blocked.
+- **Logo tap refresh:** tapping the YARI logo in the header refreshes
+  fast without reloading the page — data re-syncs, the current tab
+  re-renders, and the view scrolls to the top.
 - **Refresh restore:** refreshing reopens the same tab/chat/profile you
   were on (the route is remembered on the device and in the URL hash,
   e.g. `#/chat/...`). Logout clears it, and a different account never
@@ -724,7 +730,7 @@ appears, with one automatic reload at boot (loop-protected).
    bad commit (or re-upload the files from the last good commit). The
    backup zip has the same files.
 2. Do not move the version backwards — raise it one patch in
-   `js/version.js` + `version.json` (for example 1.3.0) and bump
+   `js/version.js` + `version.json` (for example 1.3.1) and bump
    `SHELL_CACHE` again, so users get the "new version" banner and land
    on the good code.
 3. If the rules changed too, re-publish the old rules in the Firebase
