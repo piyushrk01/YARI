@@ -58,7 +58,9 @@ export const unreadNotifCount = () =>
   visibleNotifications().filter((n) => !n.read).length;
 
 export async function markAllNotificationsRead() {
-  const unread = state.notifications.filter((n) => !n.read);
+  // Sirf dikh rahi (visible) notifications mark karo — band type
+  // wali chup-chaap read nahi hongi.
+  const unread = visibleNotifications().filter((n) => !n.read);
   if (!unread.length) return;
   const batch = writeBatch(db);
   unread.slice(0, 400).forEach((n) =>
@@ -68,15 +70,14 @@ export async function markAllNotificationsRead() {
 
 export function renderNotifications(el) {
   const list = visibleNotifications();
+  const prefs = getSettings().notifications || {};
+  const someOff = prefs.messages === false || prefs.social === false;
   el.innerHTML = `
-    <div class="row">
-      <div class="grow">
-        <div class="greeting">${t("Notifications")}</div>
-        <p class="muted">${t("Message, friend request, like, comment — sab yahan.")}</p>
-      </div>
-      ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all>${t("Sab padha hua mark karo")}</button>` : ""}
-    </div>
-    <div style="height:14px"></div>
+    <div class="greeting">${t("Notifications")}</div>
+    <p class="muted" style="margin-bottom:12px">${t("Message, friend request, like, comment — sab yahan.")}</p>
+    ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all style="margin-bottom:14px">${t("Sab padha hua mark karo")}</button>` : ""}
+    ${!state.loaded.notifications && !list.length
+      ? `<div class="empty">${t("Load ho raha hai…")}</div>` : ""}
     ${list.length ? `<div class="list">${list.map((n) => {
       const actor = state.users.get(n.actorId);
       const { title, body } = localizedNotif(n);
@@ -91,11 +92,16 @@ export function renderNotifications(el) {
         ${n.read ? "" : `<span class="unread-pill">${t("Naya")}</span>`}
       </button>`;
     }).join("")}</div>`
-    : `<div class="empty"><b>${t("Koi notification nahi hai.")}</b><br>${t("Message ya friend request aane par yahan dikhega.")}</div>`}
+    : state.loaded.notifications ? `<div class="empty"><b>${t("Koi notification nahi hai.")}</b><br>${someOff
+        ? t("Kuch notification types Settings me band hain, isliye wo yahan nahi dikhte.")
+        : t("Message ya friend request aane par yahan dikhega.")}${someOff
+        ? `<br><button class="btn btn-ghost btn-sm" data-notif-settings style="margin-top:12px">${t("Settings kholo")}</button>` : ""}</div>` : ""}
     <p class="muted small" style="margin-top:16px;line-height:1.55">
       ${icon("info")} ${t("Ye in-app notifications hain. Phone par background push notification (app band hone par bhi) is web version me nahi hai — uske liye aage Firebase Cloud Messaging jodna padega.")}
     </p>`;
 
+  const settingsBtn = $("[data-notif-settings]", el);
+  if (settingsBtn) settingsBtn.onclick = () => state.navigate("profile");
   const markBtn = $("[data-mark-all]", el);
   if (markBtn) markBtn.onclick = async () => {
     try { await markAllNotificationsRead(); toast(t("Sab notifications padhe hue mark kar diye.")); }
@@ -112,7 +118,10 @@ export function renderNotifications(el) {
     } else if (n.type === "friend_request" || n.type === "friend_accept") {
       state.navigate("friends");
     } else if (n.type === "like" || n.type === "comment") {
-      state.navigate("home");
+      if (n.refId) {
+        const { openPostFromNotification } = await import("./social.js");
+        openPostFromNotification(n.refId, n.type === "comment");
+      } else state.navigate("home");
     }
   });
 }

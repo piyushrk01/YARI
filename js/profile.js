@@ -14,21 +14,21 @@ import {
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
   icon, toMillis, fmtAgo, confirmModal, localCoverUrl, localPhotoUrl,
-  setLocalImageOverride, isOnline,
+  setLocalImageOverride, isOnline, fetchPostsByAuthor,
 } from "./core.js";
 import {
   listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
 } from "./devices.js";
 import { previewUrl, isMediaConfigured } from "./media.js";
 import {
-  openWallpaperPicker, openFontPicker, wallpaperName, fontName,
+  openWallpaperPicker, openFontPicker, wallpaperName, fontName, fontSizeLabel,
   pickGalleryPhoto, localImageDelete, loadLocalProfileImages,
 } from "./appearance.js";
 import { THEMES, currentTheme } from "./themes.js";
 import { APP_VERSION, BUILD_DATE } from "./version.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import {
-  getSettings, updateSettings,
+  getSettings, updateSettings, settingsSyncFailed,
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
   normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
@@ -186,11 +186,11 @@ function openRetentionDefaultPicker() {
 
 // Settings ki switch wali row. data-setting="privacy.showLastSeen"
 // jaisa path rehta hai; renderProfile ek hi handler se sab bandhta hai.
-function switchRowHTML(iconName, title, desc, settingPath, checked) {
+function switchRowHTML(iconName, title, desc, settingPath, checked, disabled = false) {
   return `
-      <div class="setting-row">${icon(iconName)}
+      <div class="setting-row" ${disabled ? 'style="opacity:.45"' : ""}>${icon(iconName)}
         <span class="grow"><b>${esc(title)}</b><br><span class="muted small">${esc(desc)}</span></span>
-        <label class="switch"><input type="checkbox" data-setting="${settingPath}" ${checked ? "checked" : ""} aria-label="${esc(title)}" /><span class="track"></span></label>
+        <label class="switch"><input type="checkbox" data-setting="${settingPath}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} aria-label="${esc(title)}" /><span class="track"></span></label>
       </div>`;
 }
 
@@ -308,12 +308,14 @@ export function openPostDownloadPicker() {
   });
 }
 
+let myPostsCache = { uid: "", at: 0, posts: [] };
+
 export function renderProfile(el) {
   const p = state.profile;
   const settings = getSettings();
   const myPosts = state.posts.filter((post) => post.authorId === state.user.uid);
   const blockedProfiles = (p.blocked || [])
-    .map((uid) => state.users.get(uid)).filter(Boolean);
+    .map((uid) => state.users.get(uid) || { uid, name: t("Delete ho chuka user"), username: "" });
   const themeName = THEMES.find((theme) => theme.id === settings.theme)?.name || "Midnight";
   const langMeta = LANGUAGES.find((l) => l.id === settings.language) || LANGUAGES[0];
   const disappearLabel = disappearOptions()
@@ -364,6 +366,7 @@ export function renderProfile(el) {
           <button class="btn btn-primary grow" data-edit-profile>${icon("edit")} ${t("Profile badlo")}</button>
           <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
         </div>
+        <button class="btn btn-ghost btn-block" data-copy-username style="margin-top:10px">${icon("share")} ${t("Mera username copy karo")} (@${esc(p.username)})</button>
       </div>
     </div>
 
@@ -376,7 +379,7 @@ export function renderProfile(el) {
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
       <button class="setting-row" data-font-picker>${icon("edit")}
-        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))}</span></span></button>
+        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
     </div>
 
     <div class="section-title">${t("Privacy")}</div>
@@ -428,7 +431,8 @@ export function renderProfile(el) {
         "chat.autoDownload", settings.chat.autoDownload)}
       ${switchRowHTML("globe", t("Auto-download sirf Wi-Fi par"),
         t("Mobile data bachega — Wi-Fi na ho to auto-download nahi hoga"),
-        "chat.autoDownloadWifiOnly", settings.chat.autoDownloadWifiOnly)}
+        "chat.autoDownloadWifiOnly", settings.chat.autoDownloadWifiOnly,
+        !settings.chat.autoDownload)}
     </div>
 
     <div class="section-title">${t("Account")}</div>
@@ -470,18 +474,37 @@ export function renderProfile(el) {
     </div>
 
     <div class="section-title" data-my-posts-title>${t("Meri posts")}</div>
-    ${myPosts.length ? "" : `<div class="empty">${t("Abhi koi post nahi ki. Home tab se pehli post karo!")}<br><button class="btn btn-ghost btn-sm" data-goto-home style="margin-top:12px">${t("Home par jao")}</button></div>`}
+    ${myPosts.length ? "" : `<div class="empty" data-my-posts-empty>${t("Abhi koi post nahi ki. Home tab se pehli post karo!")}<br><button class="btn btn-ghost btn-sm" data-goto-home style="margin-top:12px">${t("Home par jao")}</button></div>`}
     <div data-my-posts></div>
     ${joined ? `<div class="profile-joined">${esc(t("YARI par {time} se hai", { time: joined }))}</div>` : ""}
   `;
 
   const postsHolder = $("[data-my-posts]", el);
-  if (myPosts.length) {
+  const paintPosts = (posts) => {
+    if (!postsHolder?.isConnected) return;
+    const countEl = $("[data-stat-posts] b", el);
+    if (countEl) countEl.textContent = String(posts.length);
+    const emptyEl = $("[data-my-posts-empty]", el);
+    if (emptyEl) emptyEl.style.display = posts.length ? "none" : "";
+    if (!posts.length) { postsHolder.innerHTML = ""; return; }
     const original = state.posts;
-    state.posts = myPosts;
+    state.posts = posts;
     postsHolder.innerHTML = feedHTML();
     bindFeed(postsHolder);
     state.posts = original;
+  };
+  paintPosts(myPosts);
+  // Feed sirf taaza 60 posts rakhta hai — apni saari posts server
+  // se lao taaki purani post profile se gayab na lage aur count
+  // sahi rahe. 60 second cache: baar-baar render par reads na badein.
+  const nowMs = Date.now();
+  if (myPostsCache.uid === state.user.uid && nowMs - myPostsCache.at < 60000) {
+    paintPosts(myPostsCache.posts);
+  } else {
+    fetchPostsByAuthor(state.user.uid).then((posts) => {
+      myPostsCache = { uid: state.user.uid, at: Date.now(), posts };
+      paintPosts(posts);
+    }).catch(() => { /* feed wali list hi dikhegi */ });
   }
 
   // Stats clickable: Dost -> friends list, Posts -> apni posts.
@@ -491,6 +514,13 @@ export function renderProfile(el) {
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   $("[data-edit-profile]", el).onclick = () => openEditProfile();
+  $("[data-copy-username]", el).onclick = async () => {
+    const text = `@${p.username}`;
+    try {
+      if (navigator.share) await navigator.share({ title: "YARI", text: t("YARI par mera username {username} hai — dost search karke request bhejo!", { username: text }) });
+      else { await navigator.clipboard.writeText(text); toast(t("Username copy ho gaya.")); }
+    } catch (_) { /* share band karna error nahi hai */ }
+  };
   // Bio/social seedha kholo — dhundhna na pade.
   $("[data-edit-bio]", el).onclick = () => openEditProfile(true);
   // Cover / profile photo par tap = gallery se badlo (menu khulta hai).
@@ -519,6 +549,12 @@ export function renderProfile(el) {
     input.onchange = async () => {
       const [group, key] = input.dataset.setting.split(".");
       await updateSettings(state.user.uid, { [group]: { [key]: input.checked } });
+      if (settingsSyncFailed) {
+        toast(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."), true);
+      }
+      // Auto-download band ho to Wi-Fi wala switch bekaar hai —
+      // use halka/disabled dikhao taaki dead na lage.
+      if (input.dataset.setting === "chat.autoDownload") state.refresh();
     };
   });
   $("[data-my-devices]", el).onclick = openMyDevices;
@@ -622,24 +658,28 @@ function openImageMenu(kind) {
   };
 }
 
-function openEditProfile(focusBio = false) {
+function openEditProfile(focusBio = false, draft = null) {
   const p = state.profile;
+  // draft = photo badalne se pehle ke unsaved values (modal ek hi
+  // hai, crop khulte hi edit modal hat jata hai — draft wapas
+  // bharne se likha hua bio/naam/link udta nahi).
+  const val = (key) => draft?.[key] ?? p[key] ?? "";
   const { root, close } = openModal(`
     <div class="modal-title">${t("Profile badlo")}</div>
     <div class="field"><label>${t("Poora naam")}</label>
-      <input class="input" data-p-name maxlength="60" value="${esc(p.name)}" /></div>
+      <input class="input" data-p-name maxlength="60" value="${esc(val("name"))}" /><div class="hint" data-count-for="data-p-name"></div></div>
     <div class="field"><label>${t("Username")}</label>
       <input class="input" value="@${esc(p.username)}" disabled />
       <div class="hint">${t("Username badla nahi ja sakta — yahi aapki pehchan hai, aur har username sirf ek hi hota hai.")}</div></div>
     <div class="field"><label>${t("About / status")}</label>
-      <input class="input" data-p-about maxlength="80" placeholder="${esc(t("Jaise: Busy hoon, baad me baat karte hain"))}" value="${esc(p.about || "")}" />
+      <input class="input" data-p-about maxlength="80" placeholder="${esc(t("Jaise: Busy hoon, baad me baat karte hain"))}" value="${esc(val("about"))}" /><div class="hint" data-count-for="data-p-about"></div>
       <div class="hint">${t("Ye doston ko aapki profile aur chat info me dikhega.")}</div></div>
     <div class="bio-card" data-bio-card>
       <div class="bio-card-title">${icon("globe")} ${t("Bio aur social links")}</div>
       <div class="field"><label>${t("Bio")}</label>
-        <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(p.bio || "")}</textarea></div>
+        <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(val("bio"))}</textarea><div class="hint" data-count-for="data-p-bio"></div></div>
       <div class="field"><label>${t("Pronouns")}</label>
-        <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(p.pronouns || "")}" />
+        <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(val("pronouns"))}" />
         <div class="hint">${t("Optional hai — profile par username ke saath dikhega.")}</div></div>
       <div class="bio-social-head">${t("Dusre social media links")}</div>
       <div class="hint" style="margin-bottom:10px">${esc(t("Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.", { count: MAX_SOCIAL_LINKS }))}</div>
@@ -703,10 +743,24 @@ function openEditProfile(focusBio = false) {
     refreshAddBtn();
   };
   const refreshAddBtn = () => {
-    $("[data-social-add]", root).disabled =
-      socialRows.children.length >= MAX_SOCIAL_LINKS;
+    const btn = $("[data-social-add]", root);
+    const full = socialRows.children.length >= MAX_SOCIAL_LINKS;
+    btn.disabled = full;
+    btn.textContent = full
+      ? t("Links pure ho gaye ({count}/{count})", { count: MAX_SOCIAL_LINKS })
+      : t("+ Link jodo");
   };
-  const savedLinks = normalizeSocialLinks(p.socialLinks);
+  // Character counter: maxlength par typing kyun ruki, saaf dikhe.
+  $$("[data-count-for]", root).forEach((hint) => {
+    const input = $(`[${hint.dataset.countFor}]`, root);
+    if (!input) return;
+    const show = () => {
+      hint.textContent = `${input.value.length}/${input.maxLength}`;
+    };
+    input.addEventListener("input", show);
+    show();
+  });
+  const savedLinks = draft?.socialLinks?.length ? draft.socialLinks : normalizeSocialLinks(p.socialLinks);
   if (savedLinks.length) savedLinks.forEach(addSocialRow);
   else addSocialRow(); // khaali row pehle se — feature bina dhundhe dikhe
   $("[data-social-add]", root).onclick = () => addSocialRow();
@@ -720,14 +774,28 @@ function openEditProfile(focusBio = false) {
     });
   }
 
+  const captureDraft = () => ({
+    name: $("[data-p-name]", root).value,
+    about: $("[data-p-about]", root).value,
+    bio: $("[data-p-bio]", root).value,
+    pronouns: $("[data-p-pronouns]", root).value,
+    socialLinks: [...socialRows.children].map((row) => ({
+      platform: $("[data-social-platform]", row).value,
+      url: $("[data-social-url]", row).value,
+    })).filter((l) => l.url.trim()),
+  });
   const galleryPhoto = async (kind) => {
-    try { if (await changeProfileImage(kind)) close(); }
-    catch (err) { toast(friendlyError(err), true); }
+    const draftNow = captureDraft();
+    try {
+      await changeProfileImage(kind);
+      openEditProfile(false, draftNow); // likha hua wapas, save baki hai
+    } catch (err) { toast(friendlyError(err), true); openEditProfile(false, draftNow); }
   };
   $("[data-p-photo-btn]", root).onclick = () => galleryPhoto("photo");
   $("[data-p-cover-btn]", root).onclick = () => galleryPhoto("cover");
   const removePhoto = async (kind) => {
-    try { await removeProfileImage(kind); close(); }
+    const draftNow = captureDraft();
+    try { await removeProfileImage(kind); openEditProfile(false, draftNow); }
     catch (err) { toast(friendlyError(err), true); }
   };
   const photoRemove = $("[data-p-photo-remove]", root);

@@ -4,7 +4,7 @@
 import {
   db, collection, doc, addDoc, updateDoc, deleteDoc, query, orderBy,
   limitToLast, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
-  getDocs, where, limit,
+  getDocs, where, limit, increment,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
@@ -135,13 +135,15 @@ export function storiesRowHTML() {
   const me = state.user.uid;
   const myStories = byAuthor.get(me) || [];
   let html = `
-    <button class="story-item" data-story-add>
-      <span class="story-ring story-add ${myStories.length ? "" : "seen"}">
-        ${avatarHTML(state.profile)}
-        <span class="plus">+</span>
-      </span>
-      <span>${myStories.length ? t("Meri story") : t("Story lagao")}</span>
-    </button>`;
+    <div class="story-item-wrap">
+      <button class="story-item" ${myStories.length ? `data-story-open="${esc(me)}" data-my-story="1"` : "data-story-add"}>
+        <span class="story-ring story-add ${myStories.length ? "" : "seen"}">
+          ${avatarHTML(state.profile)}
+        </span>
+        <span>${myStories.length ? t("Meri story") : t("Story lagao")}</span>
+      </button>
+      <button class="story-plus-btn" data-story-add aria-label="${esc(t("Nayi story lagao"))}">+</button>
+    </div>`;
   const others = [...byAuthor.entries()].filter(([uid]) => uid !== me);
   others.sort((a, b) => toMillis(b[1].at(-1).createdAt) - toMillis(a[1].at(-1).createdAt));
   for (const [uid, list] of others) {
@@ -153,15 +155,11 @@ export function storiesRowHTML() {
       <span class="ellipsis" style="max-width:68px">${esc((p?.name || t("Dost")).split(" ")[0])}</span>
     </button>`;
   }
-  if (myStories.length) {
-    html = html.replace("data-story-add", `data-story-open="${esc(me)}" data-my-story="1"`);
-  }
   return `<div class="stories-row">${html}</div>`;
 }
 
 export function bindStories(root) {
-  const addBtn = $("[data-story-add]", root);
-  if (addBtn) addBtn.onclick = openStoryComposer;
+  $$("[data-story-add]", root).forEach((b) => b.onclick = openStoryComposer);
   $$("[data-story-open]", root).forEach((b) => {
     b.onclick = () => openStoryViewer(b.dataset.storyOpen);
   });
@@ -252,6 +250,15 @@ export function openStoryComposer() {
     const file = fileInput.files[0];
     errBox.innerHTML = "";
     if (!file) return;
+    // Text likha tha aur file chun li — text caption me le jao,
+    // chup-chaap gayab mat karo.
+    const textEl = $("[data-s-text]", root);
+    const capEl = $("[data-s-caption]", root);
+    if (textEl.value.trim() && !capEl.value.trim()) {
+      capEl.value = textEl.value.trim().slice(0, 120);
+      textEl.value = "";
+      toast(t("Aapka text caption me daal diya hai."));
+    }
     try { await checkStoryFile(file); }
     catch (err) {
       errBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
@@ -262,7 +269,7 @@ export function openStoryComposer() {
     const text = $("[data-s-text]", root).value.trim();
     const file = fileInput.files[0];
     const caption = $("[data-s-caption]", root).value.trim();
-    if (!text && !file) {
+    if (!text && !file && !caption) {
       errBox.innerHTML = `<div class="form-error">${t("Text likho ya photo/video choose karo.")}</div>`;
       return;
     }
@@ -280,7 +287,7 @@ export function openStoryComposer() {
       }
       await addDoc(collection(db, "stories"), {
         authorId: state.user.uid,
-        text: file ? caption : text,
+        text: file ? (caption || text) : (text || caption),
         mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
@@ -365,12 +372,12 @@ function openStoryViewer(authorId) {
       <div class="viewer-body story-body" data-story-body>${media}</div>
       ${s.mediaType !== "text" && s.text ? `<div class="story-caption">${esc(s.text)}</div>` : ""}
       <div class="story-foot">
-        <button class="btn btn-ghost" data-story-prev ${index === 0 ? "disabled" : ""}>${t("Pichli")}</button>
+        <button class="btn btn-ghost story-nav-btn" data-story-prev ${index === 0 ? "disabled" : ""} aria-label="${esc(t("Pichli"))}">‹</button>
         ${mine
           ? `<button class="btn btn-primary grow" data-story-new>${t("Nayi story lagao")}</button>`
           : `<input class="input grow" data-story-reply placeholder="${esc(t("{name} ko reply bhejo…", { name: author?.name?.split(" ")[0] || t("Dost") }))}" style="border-radius:999px" />
              <button class="send-btn" data-story-send aria-label="${esc(t("Reply bhejo"))}">${icon("send")}</button>`}
-        <button class="btn btn-ghost" data-story-next>${index === list.length - 1 ? t("Khatm") : t("Agli")}</button>
+        <button class="btn btn-ghost story-nav-btn" data-story-next aria-label="${esc(index === list.length - 1 ? t("Khatm") : t("Agli"))}">›</button>
       </div>
     </div>`;
 
@@ -787,6 +794,8 @@ export function feedComposerHTML() {
       <span class="muted small" data-post-status aria-live="polite"></span>
       <button class="btn btn-primary btn-sm" data-post-submit>${t("Post karo")}</button>
     </div>
+    <details class="composer-options">
+      <summary>${t("Post options")} · <span data-post-options-summary>${composerVisibility === "public" ? t("Public") : t("Sirf dost")}</span></summary>
     <div class="visibility-picker" role="group" aria-label="${esc(t("Post kaun dekh sakta hai?"))}">
       <button type="button" data-post-vis="public" class="${composerVisibility === "public" ? "on" : ""}" aria-pressed="${composerVisibility === "public"}">${icon("globe")} ${t("Public")}</button>
       <button type="button" data-post-vis="friends" class="${composerVisibility === "friends" ? "on" : ""}" aria-pressed="${composerVisibility === "friends"}">${icon("lock")} ${t("Sirf dost")}</button>
@@ -800,6 +809,7 @@ export function feedComposerHTML() {
       <button type="button" data-post-dl="${id}" class="${composerDownload === id ? "on" : ""}" aria-pressed="${composerDownload === id}">${icon(ic)} ${label}</button>`).join("")}
     </div>
     <p class="muted small" style="margin-top:10px" data-post-limit-note>${t("Is hafte ki post limit gin rahe hain…")}</p>
+    </details>
     ${isMediaConfigured ? "" : `<div class="form-error" style="margin-top:8px">${esc(MEDIA_PENDING_MSG)}</div>`}
   </div>`;
 }
@@ -840,6 +850,8 @@ export function bindFeedComposer(root) {
       x.classList.toggle("on", on);
       x.setAttribute("aria-pressed", String(on));
     });
+    const summary = $("[data-post-options-summary]", root);
+    if (summary) summary.textContent = composerVisibility === "public" ? t("Public") : t("Sirf dost");
     const note = $("[data-post-vis-note]", root);
     if (note) note.textContent = (composerVisibility === "public"
       ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
@@ -933,9 +945,9 @@ function postHTML(post) {
          ${t("Original download karo")}${post.fileSize ? ` (${esc(fmtSize(post.fileSize))})` : ""}</a>`
     : "";
   return `
-  <article class="card post" data-post="${esc(post.id)}">
+  <article class="card post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
     <div class="post-head">
-      <button data-author="${esc(post.authorId)}">${avatarHTML(author, "sm")}</button>
+      <button class="post-author-btn" data-author="${esc(post.authorId)}" aria-label="${esc(author?.name || t("Dost"))}">${avatarHTML(author, "sm")}</button>
       <div class="grow">
         <b>${esc(mine ? t("Aap") : author?.name || t("Dost"))}</b>
         <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
@@ -952,13 +964,16 @@ function postHTML(post) {
         ${icon("heart")} ${(post.likes || []).length || ""} ${t("Pasand")}</button>
       <button data-post-comments="${esc(post.id)}">
         ${icon("comment")} ${post.commentCount || ""} ${t("Comment")}</button>
-      <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Dost ko bhejo")}</button>
+      <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Share")}</button>
     </div>
     <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
   </article>`;
 }
 
 export function feedHTML() {
+  if (!state.loaded.posts && !state.posts.length) {
+    return `<div class="empty">${t("Load ho raha hai…")}</div>`;
+  }
   if (!state.posts.length) {
     return `<div class="empty"><b>${t("Feed khaali hai.")}</b><br>${t("Pehli post aap karo, ya doston ko YARI par bulao taaki unki posts yahan dikhein.")}<br><button class="btn btn-ghost btn-sm" data-qa="friends" style="margin-top:12px">${t("Dost dhundho")}</button></div>`;
   }
@@ -967,6 +982,28 @@ export function feedHTML() {
 
 const commentUnsubs = new Map();
 
+// Notification se post par jao: feed me ho to scroll+highlight,
+// comment notification ho to comments kholo. Na mile to saaf batao.
+export function openPostFromNotification(postId, openComments = false) {
+  state.navigate("home");
+  setTimeout(() => {
+    const el = document.getElementById(`post-${postId}`);
+    if (!el) {
+      toast(t("Ye post ab available nahi hai."), true);
+      return;
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("post-flash");
+    setTimeout(() => el.classList.remove("post-flash"), 1600);
+    if (openComments) {
+      const holder = el.querySelector(`[data-comments-holder="${CSS.escape(postId)}"]`);
+      if (holder?.classList.contains("hidden")) {
+        el.querySelector(`[data-post-comments="${CSS.escape(postId)}"]`)?.click();
+      }
+    }
+  }, 120);
+}
+
 // Apni post ka three-dot menu: download permission badlo ya post
 // delete karo. Permission badalne par is post par bhi lagti hai aur
 // nayi posts ka default (Settings) bhi ban jati hai — sheet me saaf
@@ -974,6 +1011,11 @@ const commentUnsubs = new Map();
 function openPostMenu(post) {
   const { root, close } = openModal(`
     <div class="modal-title">${icon("dots")} ${t("Post options")}</div>
+    <button class="setting-row" data-pm-edit>${icon("edit")}
+      <span class="grow"><b>${t("Post edit karo")}</b></span></button>
+    <button class="setting-row" data-pm-vis>${icon("eye")}
+      <span class="grow"><b>${t("Post kaun dekh sakta hai?")}</b><br>
+      <span class="muted small">${esc(t("Abhi: {name}", { name: isPublicPost(post) ? t("Public") : t("Sirf dost") }))}</span></span></button>
     <button class="setting-row" data-pm-download>${icon("download")}
       <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br>
       <span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(postDownloadOf(post)) }))}</span></span></button>
@@ -981,6 +1023,8 @@ function openPostMenu(post) {
       <span class="grow"><b>${t("Post delete karo")}</b></span></button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
   $("[data-pm-download]", root).onclick = () => { close(); openPostDownloadSheet(post); };
+  $("[data-pm-edit]", root).onclick = () => { close(); openPostEditSheet(post); };
+  $("[data-pm-vis]", root).onclick = () => { close(); openPostVisibilitySheet(post); };
   $("[data-pm-delete]", root).onclick = async () => {
     if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;
     try {
@@ -990,6 +1034,66 @@ function openPostMenu(post) {
       state.refresh();
     } catch (err) { toast(friendlyError(err), true); }
   };
+}
+
+function openPostEditSheet(post) {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("edit")} ${t("Post edit karo")}</div>
+    <div class="field"><label>${t("Post ka text")}</label>
+      <textarea class="input" data-post-edit-text maxlength="1000">${esc(post.text || "")}</textarea></div>
+    <div data-post-edit-error></div>
+    <button class="btn btn-primary btn-block" data-post-edit-save>${t("Save karo")}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  $("[data-post-edit-save]", root).onclick = async (e) => {
+    const text = $("[data-post-edit-text]", root).value.trim();
+    if (!text && !post.mediaUrl) {
+      $("[data-post-edit-error]", root).innerHTML =
+        `<div class="form-error">${t("Text khaali nahi ho sakta — post delete karna hai to Post options se karo.")}</div>`;
+      return;
+    }
+    e.target.disabled = true;
+    try {
+      await updateDoc(doc(db, "posts", post.id), { text, edited: true });
+      post.text = text;
+      close();
+      toast(t("Post edit ho gayi."));
+      state.refresh();
+    } catch (err) {
+      $("[data-post-edit-error]", root).innerHTML =
+        `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      e.target.disabled = false;
+    }
+  };
+}
+
+function openPostVisibilitySheet(post) {
+  const current = isPublicPost(post) ? "public" : "friends";
+  const options = [
+    { id: "friends", icon: "lock", label: t("Sirf dost"), desc: t("Post sirf aapke doston ko dikhegi.") },
+    { id: "public", icon: "globe", label: t("Public"), desc: t("Ye post YARI ke sab logged-in users ko dikhegi.") },
+  ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("eye")} ${t("Post kaun dekh sakta hai?")}</div>
+    ${options.map((o) => `
+      <button class="setting-row" data-post-vis-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-post-vis-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.postVisPick;
+    if (value === current) { close(); return; }
+    b.disabled = true;
+    try {
+      await updateDoc(doc(db, "posts", post.id),
+        { visibility: value, audience: audience() });
+      post.visibility = value;
+      close();
+      toast(t("Setting save ho gayi."));
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+  });
 }
 
 function openPostDownloadSheet(post) {
@@ -1034,18 +1138,23 @@ export function bindFeed(root) {
     };
   });
   $$("[data-post-like]", root).forEach((b) => b.onclick = async () => {
+    if (b.disabled) return;
     const post = state.posts.find((p) => p.id === b.dataset.postLike);
     if (!post) return;
     const liked = (post.likes || []).includes(state.user.uid);
+    b.disabled = true;
     try {
       await updateDoc(doc(db, "posts", post.id), {
         likes: liked ? arrayRemove(state.user.uid) : arrayUnion(state.user.uid),
       });
       if (!liked) {
-        await notify(post.authorId, "like", "Post pasand aayi",
-          `${state.profile.name} ko aapki post pasand aayi.`, post.id);
+        try {
+          await notify(post.authorId, "like", "Post pasand aayi",
+            `${state.profile.name} ko aapki post pasand aayi.`, post.id);
+        } catch (_) {}
       }
     } catch (err) { toast(friendlyError(err), true); }
+    finally { b.disabled = false; }
   });
   $$("[data-post-menu]", root).forEach((b) => b.onclick = () => {
     const post = state.posts.find((p) => p.id === b.dataset.postMenu);
@@ -1078,6 +1187,7 @@ function openSharePost(post) {
   if (!friendProfiles.length) { toast(t("Share karne ke liye pehle dost banao."), true); return; }
   const { root, close } = openModal(`
     <div class="modal-title">${t("Kis dost ko bhejun?")}</div>
+    <input class="input" data-share-search type="search" placeholder="${esc(t("Dost search karo…"))}" style="margin-bottom:10px" />
     <div class="list">
       ${friendProfiles.map((p) => `
         <button class="list-row" data-share-to="${esc(p.uid)}">
@@ -1087,6 +1197,12 @@ function openSharePost(post) {
         </button>`).join("")}
     </div>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Cancel")}</button>`);
+  $("[data-share-search]", root).oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $$("[data-share-to]", root).forEach((b) => {
+      b.classList.toggle("hidden", !!q && !b.textContent.toLowerCase().includes(q));
+    });
+  };
   $$("[data-share-to]", root).forEach((b) => b.onclick = async () => {
     b.disabled = true;
     try {
@@ -1143,8 +1259,8 @@ function toggleComments(postId, root) {
           <span class="muted small"> · ${esc(fmtAgo(c.createdAt))}</span>
           <div>${esc(c.text)}</div>
           <div style="margin-top:4px;display:flex;gap:12px">
-            ${!isReply ? `<button class="muted small" data-reply-to="${esc(c.id)}"><b>${t("Reply")}</b></button>` : ""}
-            ${c.authorId === state.user.uid ? `<button class="muted small" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
+            ${!isReply ? `<button class="muted small comment-act" data-reply-to="${esc(c.id)}"><b>${t("Reply")}</b></button>` : ""}
+            ${c.authorId === state.user.uid ? `<button class="muted small comment-act" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
           </div>
         </div>
       </div>`;
@@ -1176,20 +1292,28 @@ function toggleComments(postId, root) {
     const text = input.value.trim();
     if (!text) return;
     const parentId = input.dataset.parentId || null;
-    input.value = "";
-    delete input.dataset.parentId;
-    input.placeholder = t("Comment likho…");
+    const submitBtn = holder.querySelector("[data-comment-form] button[type=submit]");
+    if (submitBtn?.disabled) return;
+    if (submitBtn) submitBtn.disabled = true;
     try {
       await addDoc(collection(db, "posts", postId, "comments"), {
         authorId: state.user.uid, text, parentId, createdAt: serverTimestamp(),
       });
+      input.value = "";
+      delete input.dataset.parentId;
+      input.placeholder = t("Comment likho…");
       const post = state.posts.find((p) => p.id === postId);
       if (post) {
-        await updateDoc(doc(db, "posts", postId), { commentCount: (post.commentCount || 0) + 1 });
-        await notify(post.authorId, "comment", "Post par comment",
-          `${state.profile.name}: ${text.slice(0, 80)}`, postId);
+        try {
+          await updateDoc(doc(db, "posts", postId), { commentCount: increment(1) });
+        } catch (_) {}
+        try {
+          await notify(post.authorId, "comment", "Post par comment",
+            `${state.profile.name}: ${text.slice(0, 80)}`, postId);
+        } catch (_) {}
       }
     } catch (err) { toast(friendlyError(err), true); }
+    finally { if (submitBtn) submitBtn.disabled = false; }
   };
 }
 
@@ -1202,7 +1326,7 @@ export function renderHome(el) {
     .filter((p) => p && isOnline(p));
   const recent = [...state.conversations]
     .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt))
-    .slice(0, 5);
+    .slice(0, 3);
   const unreadTotal = state.conversations.reduce(
     (sum, c) => sum + (c.unread?.[me] || 0), 0);
   const hour = new Date().getHours();
@@ -1214,12 +1338,6 @@ export function renderHome(el) {
       ${esc(unreadTotal ? t("{count} naye message aapka intezaar kar rahe hain.", { count: unreadTotal }) : t("Doston ke saath judne ka sahi time hai."))}
     </p>
     ${storiesRowHTML()}
-    <div class="quick-actions">
-      <button data-qa="chats">${icon("chat")} ${t("Chat")}</button>
-      <button data-qa="friends">${icon("users")} ${t("Dost dhundho")}</button>
-      <button data-qa="groups">${icon("group")} ${t("Group")}</button>
-      <button data-qa="story">${icon("plus")} ${t("Story")}</button>
-    </div>
     ${onlineFriends.length ? `
       <div class="section-title">${t("Online dost ({count})", { count: onlineFriends.length })}</div>
       <div class="stories-row">

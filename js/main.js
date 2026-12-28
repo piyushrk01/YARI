@@ -7,7 +7,7 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis,
-  isModalOpen, clearModalLayer, isOnline,
+  isModalOpen, clearModalLayer, isOnline, chatPref,
 } from "./core.js";
 import {
   initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
@@ -330,6 +330,7 @@ function teardownSubscriptions() {
   state.posts = [];
   state.stories = [];
   state.notifications = [];
+  state.loaded = { conversations: false, posts: false, notifications: false };
   ownPrivate = {};
 }
 
@@ -504,7 +505,7 @@ function subscribeAll(uid) {
       // Kisi ka sirf lastSeen badla ho (heartbeat) to re-render ki
       // zaroorat nahi. Lekin online true<->false signature me hai,
       // isliye app band/khulne par dot turant badal jata hai.
-      if (changed) rerender();
+      if (changed) { rerender(); if (isChatOpen()) refreshRoomHeader(); }
     });
 
     // Dosti
@@ -529,6 +530,7 @@ function subscribeAll(uid) {
     // Chats + groups
     sub(query(collection(db, "conversations"), where("members", "array-contains", uid), limit(200)), (snap) => {
       state.conversations = snap.docs.map((d) => normalizeConversation({ id: d.id, ...d.data() }));
+      state.loaded.conversations = true;
       rerender();
       if (isChatOpen()) refreshRoomHeader();
     });
@@ -552,6 +554,7 @@ function subscribeAll(uid) {
     sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
       audiencePosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
+      state.loaded.posts = true;
       mergePosts();
     });
     sub(query(collection(db, "posts"), where("visibility", "==", "public"),
@@ -584,6 +587,7 @@ function subscribeAll(uid) {
     sub(query(collection(db, "notifications"), where("to", "==", uid),
       limit(100)), (snap) => {
       state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
+      state.loaded.notifications = true;
       rerender();
     });
 
@@ -778,9 +782,19 @@ function navigate(view) {
   if (changed) pushHistory({ kind: "view", view });
 }
 
-function unreadChatCount() {
-  if (!state.user) return 0;
-  return state.conversations.reduce((sum, c) => sum + (c.unread?.[state.user.uid] || 0), 0);
+// DM unread -> Chats badge, group unread -> Groups badge.
+// Archive/delete ki hui chat badge me nahi; "mark unread" wali
+// chat kam se kam 1 gin ti hai.
+function unreadCounts() {
+  const counts = { chats: 0, groups: 0 };
+  if (!state.user) return counts;
+  for (const c of state.conversations) {
+    const pref = chatPref(c.id);
+    if (pref.archived || pref.deletedAt) continue;
+    const n = Math.max(c.unread?.[state.user.uid] || 0, pref.markedUnread ? 1 : 0);
+    counts[c.type === "group" ? "groups" : "chats"] += n;
+  }
+  return counts;
 }
 
 function renderShell() {
@@ -804,11 +818,11 @@ function renderShell() {
   $("[data-header-notifs]").onclick = () => navigate("notifications");
   $("[data-header-profile]").onclick = () => navigate("profile");
 
-  const chatCount = unreadChatCount();
+  const unread = unreadCounts();
   const requestCount = state.requestsIn.length;
   $("#bottom-nav").innerHTML = NAV.map((item) => {
-    const badge = item.id === "chats" || item.id === "groups"
-      ? (item.id === "chats" ? chatCount : 0)
+    const badge = item.id === "chats" ? unread.chats
+      : item.id === "groups" ? unread.groups
       : item.id === "friends" ? requestCount : 0;
     return `
     <button class="nav-item ${state.view === item.id ? "active" : ""}" data-nav="${item.id}" ${state.view === item.id ? 'aria-current="page"' : ""}>

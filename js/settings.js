@@ -26,7 +26,7 @@ import { savePrivateState } from "./private-state.js";
 import { applyLanguage, normalizeLanguage } from "./i18n.js";
 import { applyTheme, normalizeTheme } from "./themes.js";
 import {
-  applyAppearance, normalizeWallpaper, normalizeFont,
+  applyAppearance, normalizeWallpaper, normalizeFont, normalizeFontSize,
 } from "./appearance.js";
 
 export const DEFAULT_SETTINGS = {
@@ -59,7 +59,7 @@ export const DEFAULT_SETTINGS = {
     // autoDownloadWifiOnly: sirf Wi-Fi par (data bache).
     autoDownload: false, autoDownloadWifiOnly: true,
   },
-  appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple" },
+  appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple", fontSize: 1 },
   updatedAt: 0,
 };
 
@@ -93,6 +93,7 @@ function mergeSettings(base, patch) {
   out.appearance = { ...base.appearance, ...(patch?.appearance || {}) };
   out.appearance.wallpaper = normalizeWallpaper(out.appearance.wallpaper);
   out.appearance.font = normalizeFont(out.appearance.font);
+  out.appearance.fontSize = normalizeFontSize(out.appearance.fontSize);
   out.appearance.wallpaperUrl = String(out.appearance.wallpaperUrl || "");
   out.language = normalizeLanguage(out.language);
   out.theme = normalizeTheme(out.theme);
@@ -167,13 +168,26 @@ async function writeProfile(uid, settings) {
 // Ek ya zyada settings badlo: device + account dono me turant save.
 // uid na ho (login screen par language badla) to sirf device par —
 // signup/login ke baad reconcileSettings account me bhi pahuncha dega.
+// Account sync fail hua ya nahi — UI isse dekh kar user ko bata
+// sakta hai (privacy setting chup-chaap fail nahi honi chahiye).
+export let settingsSyncFailed = false;
+// Tez-tez toggle par purani async write nayi ko overwrite na kare:
+// writes ek queue me ek ke baad ek chalte hain.
+let writeQueue = Promise.resolve();
+function queueWrite(uid, settings) {
+  const run = writeQueue.then(() => writeProfile(uid, settings));
+  writeQueue = run.catch(() => {});
+  return run;
+}
+
 export async function updateSettings(uid, patch) {
   const next = mergeSettings(current, patch);
   next.updatedAt = Date.now();
   applySettings(next);
+  settingsSyncFailed = false;
   if (uid) {
-    try { await writeProfile(uid, next); }
-    catch (_) { /* offline — device par save hai, login par sync hoga */ }
+    try { await queueWrite(uid, next); }
+    catch (_) { settingsSyncFailed = true; /* device par save hai, login par sync hoga */ }
   }
   return next;
 }

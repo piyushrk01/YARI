@@ -56,6 +56,23 @@ export const FONTS = [
 const FONT_IDS = new Set(FONTS.map((f) => f.id));
 export const normalizeFont = (v) => (FONT_IDS.has(v) ? v : "simple");
 
+// Font size: 0.9x chhota, 1x normal, 1.15x bada, 1.3x sabse bada.
+// CSS me har font-size calc(... * var(--font-scale)) hai, isliye
+// poori app ka text ek saath badhta/ghatta hai; input 16px se
+// neeche nahi jata (iOS auto-zoom na ho).
+export const FONT_SIZES = [0.9, 1, 1.15, 1.3];
+export const normalizeFontSize = (v) =>
+  FONT_SIZES.includes(Number(v)) ? Number(v) : 1;
+export const fontSizeLabel = (v) => `${normalizeFontSize(v)}x`;
+
+export function applyFontSize(v) {
+  const size = normalizeFontSize(v);
+  document.documentElement.style.setProperty("--font-scale", String(size));
+  document.documentElement.dataset.fontSize = String(size);
+  try { localStorage.setItem("yari-font-size", String(size)); } catch (_) { /* ignore */ }
+  return size;
+}
+
 const loadedFonts = new Set();
 export function loadFont(id) {
   const font = FONTS.find((f) => f.id === normalizeFont(id));
@@ -124,9 +141,10 @@ function forgetLocalImage(key) {
 }
 
 // ---------- Wallpaper apply ----------
-// appearance = settings.appearance { wallpaper, wallpaperUrl, font }
+// appearance = settings.appearance { wallpaper, wallpaperUrl, font, fontSize }
 export async function applyAppearance(appearance = {}) {
   applyFont(appearance.font);
+  applyFontSize(appearance.fontSize);
   const wp = normalizeWallpaper(appearance.wallpaper);
   const root = document.documentElement;
   root.dataset.wallpaper = wp;
@@ -169,7 +187,7 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
           ${t("Photo ko ungli/mouse se ghaseet kar sahi jagah rakho, neeche slider se bada-chhota karo.")}
         </p>
         <div class="crop-frame ${round ? "round" : ""}" data-crop-frame
-             style="aspect-ratio:${aspect} / 1">
+             style="aspect-ratio:${aspect} / 1;width:min(100%, calc(52dvh * ${aspect}))">
           <img data-crop-img alt="" draggable="false" />
         </div>
         <div class="field" style="margin-top:14px">
@@ -233,7 +251,11 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024,
         canvas.toBlob((blob) => finish(blob), format, quality);
       };
     };
-    img.onerror = () => { URL.revokeObjectURL(srcUrl); resolve(null); };
+    img.onerror = () => {
+      URL.revokeObjectURL(srcUrl);
+      toast(t("Ye photo khul nahi payi. Dusri photo try karo."), true);
+      resolve(null);
+    };
     img.src = srcUrl;
   });
 }
@@ -386,12 +408,23 @@ export function openWallpaperPicker(deps) {
 
 export function openFontPicker(deps) {
   const current = normalizeFont(deps.getSettings().appearance?.font);
+  const currentSize = normalizeFontSize(deps.getSettings().appearance?.fontSize);
   FONTS.forEach((f) => loadFont(f.id)); // preview ke liye sab load karo
   const { root, close } = openModal(`
     <div class="modal-title">${icon("edit")} ${t("Font choose karo")}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:10px">
       ${t("Poori app aur chat messages isi font me dikhenge. Pasand account me save rehti hai.")}
     </p>
+    <div class="field"><label>${t("Font ka size")}</label>
+      <div class="font-size-row" role="group" aria-label="${esc(t("Font ka size"))}">
+        ${FONT_SIZES.map((size) => `
+          <button type="button" class="font-size-btn ${size === currentSize ? "on" : ""}"
+            data-font-size="${size}" aria-pressed="${size === currentSize}"
+            style="font-size:calc(15px * ${size})">${size}x</button>`).join("")}
+      </div>
+      <p class="muted small" style="line-height:1.5">
+        ${t("Size badalne par poori app ka text bada/chhota ho jayega. 1x normal hai.")}</p>
+    </div>
     ${FONTS.map((f) => `
       <button class="setting-row" data-font-pick="${f.id}" aria-pressed="${f.id === current}">
         <span class="grow">
@@ -402,6 +435,18 @@ export function openFontPicker(deps) {
         ${f.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
       </button>`).join("")}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  // Size tap par modal band NAHI hota — turant lagta hai, user
+  // dekh kar doosra size bhi try kar sakta hai.
+  $$("[data-font-size]", root).forEach((b) => b.onclick = async () => {
+    const size = normalizeFontSize(b.dataset.fontSize);
+    await deps.updateSettings(deps.uid, { appearance: { fontSize: size } });
+    $$("[data-font-size]", root).forEach((x) => {
+      const on = normalizeFontSize(x.dataset.fontSize) === size;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
+    toast(t("Font size {size} ho gaya!", { size: fontSizeLabel(size) }));
+  });
   $$("[data-font-pick]", root).forEach((b) => b.onclick = async () => {
     await deps.updateSettings(deps.uid, {
       appearance: { font: b.dataset.fontPick },

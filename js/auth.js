@@ -231,6 +231,10 @@ export async function loginWithEmail(email, password) {
     const cred = await signInWithEmailAndPassword(auth, clean, password);
     return cred.user;
   } catch (err) {
+    if (["auth/invalid-credential", "auth/wrong-password",
+         "auth/user-not-found", "auth/invalid-login-credentials"].includes(err?.code)) {
+      throw new Error(t("Email ya password galat hai. Dobara check karo."));
+    }
     throw new Error(await authErrorMessage(err));
   }
 }
@@ -559,7 +563,8 @@ export function renderAuthScreen() {
 
     const errorBox = root.querySelector("[data-error]");
     const showError = (msg) => {
-      errorBox.innerHTML = `<div class="form-error">${esc(msg)}</div>`;
+      errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(msg)}</div>`;
+      errorBox.scrollIntoView({ behavior: "smooth", block: "center" });
     };
 
     const forgotBtn = root.querySelector("[data-forgot]");
@@ -754,7 +759,7 @@ export function renderProfileSetup(user) {
         toast(t("Profile ban gaya. YARI me swagat hai!"));
         // Profile doc ka snapshot aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
         submit.disabled = false;
         submit.textContent = t("Profile banao aur shuru karo");
       }
@@ -844,7 +849,7 @@ export function renderAddEmailScreen(user) {
         toast(result.warning || t("Email save ho gaya. YARI me swagat hai!"), !!result.warning);
         // Profile snapshot me email aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
         submit.disabled = false;
         submit.textContent = t("Email save karo aur app kholo");
       }

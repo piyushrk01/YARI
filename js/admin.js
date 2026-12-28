@@ -28,7 +28,7 @@ import { originalDownloadUrl } from "./media.js";
 // post/story/message media par original download link hamesha hai,
 // user ki download permission kuch bhi ho.
 const adminDownloadLink = (item) => item.mediaUrl
-  ? `<div><a href="${esc(originalDownloadUrl(item.mediaUrl, item.fileName))}" target="_blank" rel="noopener" download class="small">${icon("download")} ${t("Original download karo")}</a></div>`
+  ? `<div style="margin-top:6px"><a href="${esc(originalDownloadUrl(item.mediaUrl, item.fileName))}" target="_blank" rel="noopener" download class="btn btn-ghost btn-sm">${icon("download")} ${t("Original download karo")}</a></div>`
   : "";
 
 // Purane announcements me createdBy (admin ka uid) save hota tha —
@@ -52,6 +52,11 @@ export async function scrubAnnouncementAuthors() {
 }
 
 let tab = "users";
+// Tabs wali slide-strip ki scroll position yaad rakho: tab click
+// par poora panel re-render hota hai, bina iske strip wapas shuru
+// par aa jati thi aur selected tab (jaise Storage) dikhta hi nahi
+// tha. Selected tab hamesha view me rahega.
+let tabsScrollLeft = 0;
 let userSearch = "";
 let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null, storage: null };
 
@@ -75,12 +80,43 @@ export function renderAdmin(el) {
       ${tabs.map(([id, label]) =>
         `<button class="chip-btn ${tab === id ? "on" : ""}" data-admin-tab="${id}">${label}</button>`).join("")}
     </div>
+    <div class="row" style="justify-content:flex-end;margin-bottom:10px">
+      <button class="btn btn-ghost btn-sm" data-admin-refresh>${icon("refresh")} ${t("Taaza karo")}</button>
+    </div>
     <div data-admin-body><div class="empty">${t("Load ho raha hai…")}</div></div>`;
-
-  $$("[data-admin-tab]", el).forEach((b) => b.onclick = () => {
-    tab = b.dataset.adminTab;
+  $("[data-admin-refresh]", el).onclick = () => {
+    // Panel ka cache poora saaf — nayi report/post/user turant dikhe.
+    cache = { reports: null, announcements: null, convs: null, posts: null,
+      stories: null, stats: null, storage: null };
     renderAdmin(el);
-  });
+    toast(t("Admin data taaza ho gaya."));
+  };
+
+  const tabsEl = $(".admin-tabs", el);
+  if (tabsEl) {
+    tabsEl.scrollLeft = tabsScrollLeft;
+    // Selected tab strip ke bahar ho to use view me lao (page
+    // scroll nahi hilega, sirf strip ghumegi).
+    const onBtn = tabsEl.querySelector(".chip-btn.on");
+    if (onBtn) {
+      const left = onBtn.getBoundingClientRect().left
+        - tabsEl.getBoundingClientRect().left + tabsEl.scrollLeft;
+      if (left < tabsEl.scrollLeft
+          || left + onBtn.offsetWidth > tabsEl.scrollLeft + tabsEl.clientWidth) {
+        tabsEl.scrollLeft = Math.max(0, left - 12);
+      }
+      tabsScrollLeft = tabsEl.scrollLeft;
+    }
+    tabsEl.onscroll = () => { tabsScrollLeft = tabsEl.scrollLeft; };
+  }
+  const switchTab = (id) => {
+    if (tabsEl) tabsScrollLeft = tabsEl.scrollLeft;
+    tab = id;
+    renderAdmin(el);
+  };
+  $$("[data-admin-tab]", el).forEach((b) => b.onclick = () =>
+    switchTab(b.dataset.adminTab));
+  el._adminSwitchTab = switchTab;
   loadStats(el);
   const body = $("[data-admin-body]", el);
   ({ users: renderUsers, reports: renderReports, announce: renderAnnounce,
@@ -105,13 +141,19 @@ async function loadStats(el) {
     }
     const st = cache.stats;
     if (!holder?.isConnected) return;
+    const statBtn = (id, count, label, extra = "") => `
+      <button type="button" class="stat-card ${extra} ${tab === id ? "on" : ""}"
+        data-admin-stat="${id}" aria-label="${esc(label)}">
+        <b>${count}</b><span>${label}</span></button>`;
     holder.innerHTML = `<div class="stat-grid">
-      <div class="stat-card"><b>${st.users}</b><span>${t("Users")}</span></div>
-      <div class="stat-card"><b>${st.convs}</b><span>${t("Chats/Groups")}</span></div>
-      <div class="stat-card"><b>${st.posts}</b><span>${t("Posts")}</span></div>
-      <div class="stat-card"><b>${st.stories}</b><span>${t("Stories")}</span></div>
-      <div class="stat-card ${st.reports ? "alert" : ""}"><b>${st.reports}</b><span>${t("Khuli reports")}</span></div>
+      ${statBtn("users", st.users, t("Users"))}
+      ${statBtn("chats", st.convs, t("Chats/Groups"))}
+      ${statBtn("posts", st.posts, t("Posts"))}
+      ${statBtn("stories", st.stories, t("Stories"))}
+      ${statBtn("reports", st.reports, t("Khuli reports"), st.reports ? "alert" : "")}
     </div>`;
+    $$("[data-admin-stat]", holder).forEach((b) => b.onclick = () =>
+      (el._adminSwitchTab || ((id) => { tab = id; renderAdmin(el); }))(b.dataset.adminStat));
   } catch (err) {
     if (holder?.isConnected) {
       holder.innerHTML = `<div class="card muted">${esc(t("Ginti load nahi hui: {error}", { error: friendlyError(err) }))}</div>`;
@@ -242,7 +284,7 @@ function openAdminUser(uid) {
       if (emailLower) {
         await deleteDoc(doc(db, "emails", emailLower)).catch(() => {});
       }
-      bust("posts");
+      bust("posts", "convs");
       toast(t("User profile delete ho gayi."));
       close();
     } catch (err) { toast(friendlyError(err), true); }
@@ -270,6 +312,7 @@ async function openUserPosts(uid) {
         <button class="btn btn-danger btn-sm" data-del-post="${esc(post.id)}">${t("Delete")}</button>
       </div>`).join("") : `<div class="empty">${t("Is user ki koi post nahi hai.")}</div>`;
     $$("[data-del-post]", holder).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Post delete karo?"), t("Ye post sabke liye hat jayegi."), t("Delete karo")))) return;
       try {
         await deleteDoc(doc(db, "posts", b.dataset.delPost));
         bust("posts");
@@ -277,7 +320,14 @@ async function openUserPosts(uid) {
         close(); openUserPosts(uid);
       } catch (err) { toast(friendlyError(err), true); }
     });
-  } catch (err) { toast(friendlyError(err), true); }
+  } catch (err) {
+    const holder = $("[data-up-list]", root);
+    if (holder) {
+      holder.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>
+        <button class="btn btn-ghost btn-block" data-up-retry style="margin-top:10px">${t("Dobara try karo")}</button>`;
+      $("[data-up-retry]", holder).onclick = () => { close(); openUserPosts(uid); };
+    }
+  }
 }
 
 // ---------- Reports ----------
@@ -300,7 +350,8 @@ async function renderReports(body) {
         </div>
         <div class="muted small" style="margin:6px 0">
           ${esc(t("{type} · {author} ke khilaf · {reporter} ne report ki · {time}", {
-            type: r.targetType === "post" ? t("Post") : r.targetType === "story" ? t("Story") : t("Message"),
+            type: r.targetType === "post" ? t("Post") : r.targetType === "story" ? t("Story")
+              : r.targetType === "user" ? t("User profile") : t("Message"),
             author: userName(r.targetAuthorId),
             reporter: userName(r.reporterId),
             time: fmtAgo(r.createdAt),
@@ -310,9 +361,13 @@ async function renderReports(body) {
         ${r.note ? `<div style="margin-top:6px">${t("Note:")} ${esc(r.note)}</div>` : ""}
         <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
           ${r.status === "open" ? `<button class="btn btn-primary btn-sm" data-resolve="${esc(r.id)}">${t("Solve mark karo")}</button>` : ""}
-          <button class="btn btn-danger btn-sm" data-del-target="${esc(r.id)}">${t("Content delete karo")}</button>
+          ${r.targetType === "user" ? "" : `<button class="btn btn-danger btn-sm" data-del-target="${esc(r.id)}">${t("Content delete karo")}</button>`}
+          ${r.targetAuthorId
+            ? `<button class="btn btn-ghost btn-sm" data-report-author="${esc(r.targetAuthorId)}">${t("User dekho")}</button>` : ""}
           ${r.targetAuthorId && r.targetAuthorId !== state.user.uid
-            ? `<button class="btn btn-ghost btn-sm" data-ban-author="${esc(r.targetAuthorId)}">${t("User restrict karo")}</button>` : ""}
+            ? (state.users.get(r.targetAuthorId)?.banned
+              ? `<span class="banned-tag">${t("Pehle se restricted hai")}</span>`
+              : `<button class="btn btn-ghost btn-sm" data-ban-author="${esc(r.targetAuthorId)}">${t("User restrict karo")}</button>`) : ""}
           <button class="btn btn-ghost btn-sm" data-del-report="${esc(r.id)}">${t("Report hatao")}</button>
         </div>
       </div>`).join("")
@@ -328,6 +383,7 @@ async function renderReports(body) {
       } catch (err) { toast(friendlyError(err), true); }
     });
     $$("[data-del-report]", body).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Report hatao?"), t("Report hat jayegi, content waise hi rahega."), t("Hatao")))) return;
       try {
         await deleteDoc(doc(db, "reports", b.dataset.delReport));
         toast(t("Report hat gayi."));
@@ -356,6 +412,8 @@ async function renderReports(body) {
         refresh();
       } catch (err) { toast(friendlyError(err), true); }
     });
+    $$("[data-report-author]", body).forEach((b) => b.onclick = () =>
+      openAdminUser(b.dataset.reportAuthor));
     $$("[data-ban-author]", body).forEach((b) => b.onclick = async () => {
       const uid = b.dataset.banAuthor;
       if (!(await confirmModal(t("User ko restrict karo?"),
@@ -413,6 +471,7 @@ async function renderAnnounce(body) {
       } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
     };
     $$("[data-ann-del]", body).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Announcement delete karo?"), t("Announcement sabke liye hat jayega."), t("Delete karo")))) return;
       try {
         await deleteDoc(doc(db, "announcements", b.dataset.annDel));
         bust("announcements");
@@ -427,6 +486,22 @@ async function renderAnnounce(body) {
 
 // ---------- Saari chats / posts / stories ----------
 
+function bindAdminSearch(body, inputSel, itemSel) {
+  const input = $(inputSel, body);
+  if (!input) return;
+  input.oninput = () => {
+    const q = input.value.trim().toLowerCase();
+    $$(itemSel, body).forEach((item) => {
+      item.classList.toggle("hidden",
+        !!q && !item.textContent.toLowerCase().includes(q));
+    });
+  };
+}
+const adminSearchHTML = (attr, label) => `
+  <div class="search-box">${icon("search")}
+    <input class="input" ${attr} type="search" inputmode="search"
+      placeholder="${esc(label)}" aria-label="${esc(label)}" /></div>`;
+
 async function renderAllChats(body) {
   try {
     if (!cache.convs) {
@@ -437,6 +512,7 @@ async function renderAllChats(body) {
     body.innerHTML = `
       <p class="muted small" style="margin-bottom:10px">
         ${t("App ki saari chats aur groups (200 tak). Kisi par tap karke messages dekho, galat message ya poori chat delete karo.")}</p>
+      ${adminSearchHTML("data-admin-chat-search", t("Chat ya group search karo…"))}
       <div class="list">
       ${cache.convs.map((c) => {
         const title = c.type === "group" ? (c.name || t("Group"))
@@ -453,6 +529,7 @@ async function renderAllChats(body) {
         </div>`;
       }).join("") || `<div class="empty">${t("Koi chat nahi hai.")}</div>`}
       </div>`;
+    bindAdminSearch(body, "[data-admin-chat-search]", ".list-row-wrap");
     $$("[data-admin-conv]", body).forEach((b) =>
       b.onclick = () => openAdminConv(b.dataset.adminConv));
   } catch (err) {
@@ -491,6 +568,7 @@ async function openAdminConv(convId) {
         ${m.deletedEveryone ? "" : `<button class="btn btn-danger btn-sm" data-ac-del-msg="${esc(m.id)}">${t("Delete")}</button>`}
       </div>`).join("") : `<div class="empty">${t("Is chat me koi message nahi hai.")}</div>`;
     $$("[data-ac-del-msg]", holder).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Message delete karo?"), t("Ye message sabke liye delete ho jayega."), t("Delete karo")))) return;
       try {
         await updateDoc(doc(db, "conversations", convId, "messages", b.dataset.acDelMsg),
           { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
@@ -498,7 +576,14 @@ async function openAdminConv(convId) {
         close(); openAdminConv(convId);
       } catch (err) { toast(friendlyError(err), true); }
     });
-  } catch (err) { toast(friendlyError(err), true); }
+  } catch (err) {
+    const holder = $("[data-ac-msgs]", root);
+    if (holder) {
+      holder.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>
+        <button class="btn btn-ghost btn-block" data-ac-retry style="margin-top:10px">${t("Dobara try karo")}</button>`;
+      $("[data-ac-retry]", holder).onclick = () => { close(); openAdminConv(convId); };
+    }
+  }
 
   $("[data-ac-delete]", root).onclick = async () => {
     if (!(await confirmModal(t("Poori chat delete karo?"),
@@ -520,7 +605,8 @@ async function renderAllPosts(body) {
       cache.posts = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     }
-    body.innerHTML = cache.posts.length ? cache.posts.map((post) => `
+    body.innerHTML = adminSearchHTML("data-admin-post-search", t("Post ya user search karo…"))
+      + (cache.posts.length ? cache.posts.map((post) => `
       <div class="admin-item card">
         ${avatarHTML(state.users.get(post.authorId), "sm")}
         <div class="grow">
@@ -530,7 +616,8 @@ async function renderAllPosts(body) {
           ${adminDownloadLink(post)}
         </div>
         <button class="btn btn-danger btn-sm" data-admin-del-post="${esc(post.id)}">${t("Delete")}</button>
-      </div>`).join("") : `<div class="empty">${t("Koi post nahi hai.")}</div>`;
+      </div>`).join("") : `<div class="empty">${t("Koi post nahi hai.")}</div>`);
+    bindAdminSearch(body, "[data-admin-post-search]", ".admin-item");
     $$("[data-admin-del-post]", body).forEach((b) => b.onclick = async () => {
       if (!(await confirmModal(t("Post delete karo?"), t("Ye post sabke liye hat jayegi."), t("Delete karo")))) return;
       try {
@@ -555,7 +642,8 @@ async function renderAllStories(body) {
         snap.docs.map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
     }
-    body.innerHTML = cache.stories.length ? cache.stories.map((st) => `
+    body.innerHTML = adminSearchHTML("data-admin-story-search", t("Story ya user search karo…"))
+      + (cache.stories.length ? cache.stories.map((st) => `
       <div class="admin-item card">
         ${avatarHTML(state.users.get(st.authorId), "sm")}
         <div class="grow">
@@ -566,8 +654,10 @@ async function renderAllStories(body) {
           ${adminDownloadLink(st)}
         </div>
         <button class="btn btn-danger btn-sm" data-admin-del-story="${esc(st.id)}">${t("Delete")}</button>
-      </div>`).join("") : `<div class="empty">${t("Koi story nahi hai.")}</div>`;
+      </div>`).join("") : `<div class="empty">${t("Koi story nahi hai.")}</div>`);
+    bindAdminSearch(body, "[data-admin-story-search]", ".admin-item");
     $$("[data-admin-del-story]", body).forEach((b) => b.onclick = async () => {
+      if (!(await confirmModal(t("Story delete karo?"), t("Ye story sabke liye hat jayegi."), t("Delete karo")))) return;
       try {
         await deleteDoc(doc(db, "stories", b.dataset.adminDelStory));
         bust("stories");
@@ -626,7 +716,12 @@ async function loadStorage() {
     sumSizes(collectionGroup(db, "messages"), 1000).catch(
       () => ({ bytes: 0, sampled: 0 })),
   ]);
-  const mediaBytes = postMedia.bytes + storyMedia.bytes + msgMedia.bytes;
+  // Sample poora na ho to average se kul andaza lagao — sirf
+  // sample jodna asal usage se kam dikhata tha.
+  const scaled = (part, total) => part.sampled > 0 && total > part.sampled
+    ? Math.round(part.bytes * total / part.sampled) : part.bytes;
+  const mediaBytes = scaled(postMedia, posts) + scaled(storyMedia, stories)
+    + scaled(msgMedia, Math.max(0, messages));
   const totalDocs = users + convs + posts + stories + Math.max(0, messages);
   // Firestore estimate: har doc ~1.5 KB andaza (text + index).
   const firestoreBytes = totalDocs * 1536;
@@ -649,7 +744,7 @@ async function renderStorage(body) {
         <div class="row"><b class="grow">${icon("info")} ${t("Backend storage (estimate)")}</b>
           <button class="btn btn-ghost btn-sm" data-storage-refresh>${t("Taaza karo")}</button></div>
         <p class="muted small" style="line-height:1.6;margin:8px 0">
-          ${t("Ye andaza hai — asal usage Firebase aur Cloudinary console me dikhta hai. Media ka size posts/stories/messages ke fileSize jod kar naapa gaya hai ({count} docs dekhe).",
+          ${t("Ye andaza hai (kam se kam itna) — asal usage Firebase aur Cloudinary console me dikhta hai. Media ka size posts/stories/messages ke fileSize se naapa gaya hai ({count} docs dekhe, baaki ka average andaza).",
             { count: s.sampled })}
         </p>
         ${usageBarHTML(t("Media (Cloudinary free ~25 GB)"), s.mediaBytes,
@@ -657,7 +752,7 @@ async function renderStorage(body) {
         ${usageBarHTML(t("Database (Firestore free 1 GB)"), s.firestoreBytes,
           FIRESTORE_FREE_BYTES, t("Sirf text/data hai, isliye bahut halka rehta hai."))}
       </div>
-      <div class="stat-grid" style="margin-top:12px">
+      <div class="stat-grid six" style="margin-top:12px">
         <div class="stat-card"><b>${s.users}</b><span>${t("Users")}</span></div>
         <div class="stat-card"><b>${s.convs}</b><span>${t("Chats/Groups")}</span></div>
         <div class="stat-card"><b>${s.messages < 0 ? "—" : s.messages}</b><span>${t("Messages")}</span></div>

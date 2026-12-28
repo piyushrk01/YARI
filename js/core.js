@@ -2,6 +2,7 @@
 
 import {
   db, collection, doc, addDoc, serverTimestamp,
+  query, where, limit, getDocs,
 } from "./firebase-init.js";
 import { avatarUrl, originalDownloadUrl } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
@@ -21,6 +22,9 @@ export const state = {
   notifications: [],
   announcements: [],
   isAdmin: false,        // admins/{uid} doc hai to true
+  // Pehla snapshot aaya ya nahi — loading aur khaali (empty)
+  // state alag dikhane ke liye.
+  loaded: { conversations: false, posts: false, notifications: false },
   view: "home",
   activeChatId: null,
   unsubscribers: [],
@@ -157,6 +161,16 @@ export function canViewFullProfile(profile) {
   return profile.uid === me
     || state.friends.has(profile.uid) || isPublicProfile(profile);
 }
+// Kisi ek author ki posts server se (profile ke liye). Feed
+// state.posts sirf taaza 60 rakhta hai — profile usi par nirbhar
+// rahe to purani posts gayab aur count galat dikhta tha.
+export async function fetchPostsByAuthor(uid, max = 50) {
+  const snap = await getDocs(query(collection(db, "posts"),
+    where("authorId", "==", uid), limit(max)));
+  return snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }))
+    .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+}
+
 // Post public hai? Purani posts me visibility field nahi — wo
 // friends-only hi maani jayengi.
 export const isPublicPost = (post) => post?.visibility === "public";
@@ -449,6 +463,8 @@ const ICON_PATHS = {
   play: '<path d="M7 4.5v15l13-7.5z"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
   eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 2 12s3.5 6 10 6c1.5 0 2.9-.3 4.1-.9"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/>',
 };
 
@@ -504,6 +520,27 @@ export async function toggleStar(convId, message) {
   await savePrivateState(state.user.uid,
     { starredMessages: trimmed }, { starredMessages: trimmed });
   return idx < 0;
+}
+
+// ---------- Invite / share ----------
+// Doston ko YARI ka link bhejo: phone ka share sheet, warna
+// link copy. Koi server nahi chahiye.
+export async function shareYari() {
+  const url = location.origin + location.pathname;
+  const text = t("YARI par aao — doston ke liye private chat app hai. Mera username: @{username}",
+    { username: state.profile?.username || "" });
+  try {
+    if (navigator.share) { await navigator.share({ title: "YARI", text, url }); return; }
+    throw new Error("no-share");
+  } catch (err) {
+    if (err?.name === "AbortError") return; // user ne band kiya
+    try {
+      await navigator.clipboard.writeText(`${text}\n${url}`);
+      toast(t("Invite link copy ho gaya! Doston ko bhej do."));
+    } catch (_) {
+      toast(url, true);
+    }
+  }
 }
 
 // ---------- Report (admin ko shikayat) ----------

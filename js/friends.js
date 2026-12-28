@@ -8,8 +8,9 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
   openModal, confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
+  openReportModal, shareYari,
 } from "./core.js";
-import { previewUrl, videoPosterUrl, videoPreviewUrl } from "./media.js";
+import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { saveRoute, getCurrentRoute } from "./history.js";
 import { savePrivateState } from "./private-state.js";
@@ -32,12 +33,21 @@ export async function sendFriendRequest(toUid) {
   await setDoc(doc(db, "friendRequests", `${state.user.uid}_${toUid}`), {
     from: state.user.uid, to: toUid, status: "pending", createdAt: serverTimestamp(),
   });
-  await notify(toUid, "friend_request", "Nayi friend request",
-    `${state.profile.name} (@${state.profile.username}) ne aapko friend request bheji hai.`);
+  try {
+    await notify(toUid, "friend_request", "Nayi friend request",
+      `${state.profile.name} (@${state.profile.username}) ne aapko friend request bheji hai.`);
+  } catch (_) {}
 }
 
 export async function acceptRequest(req) {
   if (!req) return;
+  if (isBlocked(req.from)) {
+    // Block kiye user ki purani request accept nahi hogi —
+    // request saaf karke ruk jao.
+    await deleteDoc(doc(db, "friendRequests", req.id)).catch(() => {});
+    toast(t("Aapne is user ko block kiya hua hai. Pehle unblock karo."), true);
+    return;
+  }
   if (!state.friends.has(req.from)) {
     const batch = writeBatch(db);
     batch.set(doc(db, "friendships", pairId(state.user.uid, req.from)), {
@@ -51,8 +61,10 @@ export async function acceptRequest(req) {
   // Ye fail ho jaye to bhi dosti ban chuki hai — chat kholne par
   // ensureDM dobara koshish karega.
   try { await ensureDM(req.from); } catch (e) { console.warn("DM create fail", e); }
-  await notify(req.from, "friend_accept", "Request accept ho gayi",
-    `${state.profile.name} ne aapki friend request accept kar li. Ab chat kar sakte ho!`);
+  try {
+    await notify(req.from, "friend_accept", "Request accept ho gayi",
+      `${state.profile.name} ne aapki friend request accept kar li. Ab chat kar sakte ho!`);
+  } catch (_) {}
   toast(t("Dost ban gaya! Ab chat kar sakte ho."));
 }
 
@@ -81,6 +93,12 @@ export async function blockUser(uid) {
   if (state.friends.has(uid)) {
     try { await deleteDoc(doc(db, "friendships", pairId(state.user.uid, uid))); } catch (_) {}
   }
+  // Pending requests bhi saaf — warna block ke baad bhi Accept
+  // dabakar dosti ban sakti thi.
+  await Promise.all([
+    deleteDoc(doc(db, "friendRequests", `${state.user.uid}_${uid}`)).catch(() => {}),
+    deleteDoc(doc(db, "friendRequests", `${uid}_${state.user.uid}`)).catch(() => {}),
+  ]);
   toast(t("Block kar diya. Ab ye aapko message nahi bhej payega."));
 }
 
@@ -96,7 +114,7 @@ export async function unblockUser(uid) {
 function userRow(profile, actionsHTML) {
   const online = isOnline(profile);
   return `
-  <div class="list-row" data-user-row="${esc(profile.uid)}">
+  <div class="list-row user-row" data-user-row="${esc(profile.uid)}">
     <div class="avatar-wrap">${avatarHTML(profile)}${online ? '<span class="online-dot"></span>' : ""}</div>
     <div class="grow">
       <div class="list-name ellipsis">${esc(profile.name)}</div>
@@ -145,7 +163,10 @@ export function openUserProfile(uid) {
   // private ho ya public). Cover/about/posts sirf tab, jab profile
   // public ho ya dekhne wala dost/khud ho. Admin ko bhi yahan koi
   // khaas chhoot nahi — uski power sirf Admin Panel me hai.
-  const full = canViewFullProfile(p);
+  if (uid !== state.user.uid) {
+    actions += `<button class="btn btn-ghost btn-block" data-act="report" style="margin-top:10px;color:var(--danger)">${icon("flag")} ${t("Is user ki report karo")}</button>`;
+  }
+  const full = !blocked && canViewFullProfile(p);
   const theirPosts = full
     ? state.posts.filter((post) => post.authorId === uid
         && (isFriend || uid === state.user.uid || isPublicPost(post)))
@@ -159,13 +180,17 @@ export function openUserProfile(uid) {
           : post.mediaType === "video" && post.mediaUrl
             ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
             : ""}
+        ${post.mediaUrl && canDownloadMedia(post)
+          ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}" target="_blank" rel="noopener" download>${icon("download")} ${t("Original download karo")}</a>` : ""}
       </div>`).join("");
   const { root, close } = openModal(`
     <div class="user-profile">
       ${full ? `<div class="cover profile-cover"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>` : ""}
       <div class="user-profile-body${full ? " has-cover" : ""}">
       <div class="profile-top">
-        ${avatarHTML(p, "lg")}
+        ${p.photoURL
+          ? `<button type="button" class="avatar-change" data-avatar-view aria-label="${esc(t("Profile photo badi dekho"))}">${avatarHTML(p, "lg")}</button>`
+          : avatarHTML(p, "lg")}
         ${full && uid !== state.user.uid ? `
         <div class="profile-stats">
           <button type="button" class="profile-stat" data-stat-posts
@@ -212,6 +237,9 @@ export function openUserProfile(uid) {
   });
   // Refresh restore: khuli hui profile route me yaad rakho.
   saveRoute({ profileUid: uid });
+  const avatarView = root.querySelector("[data-avatar-view]");
+  if (avatarView) avatarView.onclick = () =>
+    openMediaViewer(p.photoURL, "photo", p.name, "", { allowDownload: false });
   const statPosts = root.querySelector("[data-stat-posts]");
   if (statPosts) statPosts.onclick = () => {
     root.querySelector("[data-user-posts-title]")
@@ -225,8 +253,19 @@ export function openUserProfile(uid) {
   });
 
   const run = async (fn) => {
-    try { await fn(); close(); state.refresh(); }
-    catch (err) { toast(friendlyError(err), true); }
+    const btns = $$("[data-act]", root);
+    btns.forEach((b) => { b.disabled = true; });
+    try {
+      const result = await fn();
+      if (result === false) { // confirm cancel — profile khuli rahe
+        btns.forEach((b) => { b.disabled = false; });
+        return;
+      }
+      close(); state.refresh();
+    } catch (err) {
+      toast(friendlyError(err), true);
+      btns.forEach((b) => { b.disabled = false; });
+    }
   };
   const on = (act, fn) => { const b = root.querySelector(`[data-act="${act}"]`); if (b) b.onclick = () => run(fn); };
   on("add", async () => { await sendFriendRequest(uid); toast(t("Friend request bhej di.")); });
@@ -234,16 +273,19 @@ export function openUserProfile(uid) {
   on("reject", () => rejectRequest(received));
   on("cancel", () => cancelRequest(sent));
   on("remove", async () => {
-    if (await confirmModal(t("Friend hatao?"), t("{name} aapki friend list se hat jayega. Chat history rahegi.", { name: p.name }), t("Hatao"))) {
-      await removeFriend(uid);
-    }
+    if (!(await confirmModal(t("Friend hatao?"), t("{name} aapki friend list se hat jayega. Chat history rahegi.", { name: p.name }), t("Hatao")))) return false;
+    await removeFriend(uid);
   });
   on("block", async () => {
-    if (await confirmModal(t("Block karo?"), t("{name} aapko message ya friend request nahi bhej payega.", { name: p.name }), t("Block karo"))) {
-      await blockUser(uid);
-    }
+    if (!(await confirmModal(t("Block karo?"), t("{name} aapko message ya friend request nahi bhej payega.", { name: p.name }), t("Block karo")))) return false;
+    await blockUser(uid);
   });
   on("unblock", () => unblockUser(uid));
+  const reportBtn = root.querySelector('[data-act="report"]');
+  if (reportBtn) reportBtn.onclick = () => openReportModal({
+    targetType: "user", targetId: uid, targetAuthorId: uid,
+    preview: `@${p.username}`,
+  });
   on("message", async () => {
     const convId = await ensureDM(uid);
     state.openChat(convId);
@@ -253,23 +295,35 @@ export function openUserProfile(uid) {
 }
 
 let searchText = "";
+let suggestionLimit = 50;
 
 export function renderFriends(el) {
   const me = state.user.uid;
   const q = searchText.trim().toLowerCase();
   const all = [...state.users.values()].filter((p) => p.uid !== me);
+  const uname = (p) => p.usernameLower || (p.username || "").toLowerCase();
   const matches = (p) =>
-    !q || p.name.toLowerCase().includes(q) || p.usernameLowerCase.includes(q);
+    !q || (p.name || "").toLowerCase().includes(q) || uname(p).includes(q);
   const discoverable = (p) =>
-    p.privacy?.discoverable !== false || p.usernameLowerCase === q;
+    p.privacy?.discoverable !== false || uname(p) === q;
 
-  const incoming = state.requestsIn;
-  const outgoing = state.requestsOut;
-  const friends = all.filter((p) => state.friends.has(p.uid) && matches(p));
-  const requestedIds = new Set([...incoming.map((r) => r.from), ...outgoing.map((r) => r.to)]);
+  const reqMatches = (uid) => {
+    const p = state.users.get(uid);
+    return !q || !p || matches(p);
+  };
+  const incoming = state.requestsIn.filter((r) => !isBlocked(r.from) && reqMatches(r.from));
+  const outgoing = state.requestsOut.filter((r) => reqMatches(r.to));
+  const friends = all.filter((p) => state.friends.has(p.uid) && matches(p))
+    .sort((a, b) => (isOnline(b) - isOnline(a))
+      || (a.name || "").localeCompare(b.name || ""));
+  const requestedIds = new Set([
+    ...state.requestsIn.map((r) => r.from),
+    ...state.requestsOut.map((r) => r.to),
+  ]);
   const suggestions = all.filter((p) =>
     !state.friends.has(p.uid) && !requestedIds.has(p.uid) && !isBlocked(p.uid) &&
-    discoverable(p) && matches(p));
+    discoverable(p) && matches(p))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 
   const section = (title, rows, emptyText) => `
     <div class="section-title">${title}</div>
@@ -277,7 +331,8 @@ export function renderFriends(el) {
 
   el.innerHTML = `
     <div class="greeting">${t("Dost")}</div>
-    <p class="muted" style="margin-bottom:14px">${t("Username ya naam se dost dhundho, request bhejo, chat shuru karo.")}</p>
+    <p class="muted" style="margin-bottom:12px">${t("Username ya naam se dost dhundho, request bhejo, chat shuru karo.")}</p>
+    <button class="btn btn-ghost btn-block" data-invite style="margin-bottom:14px">${icon("share")} ${t("Doston ko YARI par invite karo")}</button>
     <div class="search-box">
       ${icon("search")}
       <input class="input" data-search type="search" inputmode="search" aria-label="${esc(t("Dost search karo"))}" placeholder="${esc(t("Naam ya username search karo…"))}" value="${esc(searchText)}" autocapitalize="none" autocomplete="off" />
@@ -287,7 +342,9 @@ export function renderFriends(el) {
         const p = state.users.get(r.from);
         return p ? userRow(p, `
           <button class="btn btn-primary btn-sm" data-accept="${esc(r.id)}">${t("Accept")}</button>
-          <button class="btn btn-ghost btn-sm" data-reject="${esc(r.id)}">${t("Reject")}</button>`) : "";
+          <button class="btn btn-ghost btn-sm" data-reject="${esc(r.id)}">${t("Reject")}</button>`)
+          : `<div class="list-row"><div class="grow muted">${t("Ye user delete ho chuka hai.")}</div>
+             <button class="btn btn-ghost btn-sm" data-reject="${esc(r.id)}">${t("Hatao")}</button></div>`;
       }), "") : ""}
     ${section(t("Mere dost ({count})", { count: state.friends.size }),
       friends.map((p) => userRow(p, `<button class="btn btn-primary btn-sm" data-message="${esc(p.uid)}">${t("Chat")}</button>`)),
@@ -295,13 +352,20 @@ export function renderFriends(el) {
     ${outgoing.length ? section(t("Bheji hui requests"),
       outgoing.map((r) => {
         const p = state.users.get(r.to);
-        return p ? userRow(p, `<button class="btn btn-ghost btn-sm" data-cancel="${esc(r.id)}">${t("Wapas lo")}</button>`) : "";
+        return p ? userRow(p, `<button class="btn btn-ghost btn-sm" data-cancel="${esc(r.id)}">${t("Wapas lo")}</button>`)
+          : `<div class="list-row"><div class="grow muted">${t("Ye user delete ho chuka hai.")}</div>
+             <button class="btn btn-ghost btn-sm" data-cancel="${esc(r.id)}">${t("Hatao")}</button></div>`;
       }), "") : ""}
-    ${section(t("Dost dhundho"),
-      suggestions.slice(0, 50).map((p) => userRow(p, `<button class="btn btn-ghost btn-sm" data-add="${esc(p.uid)}">+ ${t("Request")}</button>`)),
+    ${section(t("Dost dhundho ({count})", { count: suggestions.length }),
+      suggestions.slice(0, suggestionLimit).map((p) => userRow(p, `<button class="btn btn-ghost btn-sm" data-add="${esc(p.uid)}">+ ${t("Request")}</button>`)),
       esc(q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
+    ${suggestions.length > suggestionLimit
+      ? `<button class="btn btn-ghost btn-block" data-more-suggestions style="margin-top:12px">${t("Aur dikhao ({count} bache hain)", { count: suggestions.length - suggestionLimit })}</button>` : ""}
   `;
 
+  $("[data-invite]", el).onclick = () => shareYari();
+  const moreBtn = $("[data-more-suggestions]", el);
+  if (moreBtn) moreBtn.onclick = () => { suggestionLimit += 50; renderFriends(el); };
   const search = $("[data-search]", el);
   search.oninput = () => {
     searchText = search.value;
