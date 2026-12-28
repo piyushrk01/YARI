@@ -1,7 +1,7 @@
 /* ============================================================
    YARI — naya UI (phone-first)
-   8 themes: Midnight / Ocean / Sunset / Forest / Glass / Flow (dark),
-             Pearl / Rose (light)
+   9 themes: Midnight / AMOLED Black / Ocean / Sunset / Forest /
+             Glass / Flow (dark), Pearl / Rose (light)
    Har theme sirf CSS variables badalta hai; baaki design ek hai.
    ============================================================ */
 
@@ -13,6 +13,10 @@
   --nav-h: 72px;
   --header-h: 62px;
   --font-scale: 1;
+  /* Glass pardarshita ka opacity factor (themes.js applyGlassAlpha
+     slider se badalta hai; .45 = default 55% pardarshi). Sirf
+     Glass theme ke rules use karte hain. */
+  --glass-alpha: .45;
   --font: "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", "Noto Sans Devanagari", "Helvetica Neue", Arial, sans-serif;
 }
 
@@ -26,6 +30,20 @@ html[data-theme="midnight"] {
   --bubble-them: #242436; --on-accent: #ffffff;
   --shadow: 0 12px 32px rgba(0,0,0,.5);
   --glow: rgba(124,58,237,.45); --glow-2: rgba(6,182,212,.28);
+  color-scheme: dark;
+}
+/* AMOLED Black: pure #000 background — OLED par kaale pixel band,
+   battery bachegi. Glow bhi lagbhag band (warna kaala ujla ho
+   jata); surface sirf halki grey taaki card alag dikhe. */
+html[data-theme="amoled"] {
+  --bg: #000000; --bg-2: #000000; --surface: #0d0d0d; --surface-2: #171717;
+  --text: #ffffff; --muted: #a8a8b3; --border: #262626;
+  --accent: #8b5cf6; --accent-2: #06b6d4;
+  --grad: linear-gradient(135deg, #7c3aed 0%, #2563eb 55%, #06b6d4 100%);
+  --bubble-me: linear-gradient(135deg, #7c3aed, #2563eb);
+  --bubble-them: #1c1c1c; --on-accent: #ffffff;
+  --shadow: 0 12px 32px rgba(0,0,0,.9);
+  --glow: rgba(124,58,237,.14); --glow-2: rgba(6,182,212,.08);
   color-scheme: dark;
 }
 html[data-theme="ocean"] {
@@ -90,12 +108,14 @@ html[data-theme="rose"] {
    cheez par blur phone ko dheema kar dega. */
 html[data-theme="glass"] {
   --bg: #0c1220; --bg-2: #101827;
-  --surface: rgba(255,255,255,.08); --surface-2: rgba(255,255,255,.13);
-  --text: #f2f7ff; --muted: #a9bdd6; --border: rgba(255,255,255,.18);
+  --surface: rgba(255,255,255,calc(var(--glass-alpha) * .18));
+  --surface-2: rgba(255,255,255,calc(var(--glass-alpha) * .29));
+  --text: #f2f7ff; --muted: #a9bdd6;
+  --border: rgba(255,255,255,calc(var(--glass-alpha) * .4));
   --accent: #38bdf8; --accent-2: #a78bfa;
   --grad: linear-gradient(135deg, #0ea5e9 0%, #6366f1 55%, #a855f7 100%);
   --bubble-me: linear-gradient(135deg, rgba(14,165,233,.85), rgba(99,102,241,.85));
-  --bubble-them: rgba(255,255,255,.12); --on-accent: #ffffff;
+  --bubble-them: rgba(255,255,255,calc(var(--glass-alpha) * .27)); --on-accent: #ffffff;
   --shadow: 0 12px 32px rgba(2,8,23,.5);
   --glow: rgba(56,189,248,.4); --glow-2: rgba(167,139,250,.32);
   color-scheme: dark;
@@ -351,6 +371,8 @@ textarea.input { min-height: 76px; resize: vertical; line-height: 1.5; }
 .nav-item:active { transform: scale(.95); }
 .nav-item.active { background: var(--grad); color: var(--on-accent); box-shadow: 0 6px 18px var(--glow); }
 .nav-badge { top: 4px; right: calc(50% - 24px); }
+/* Badge span DOM me hamesha rehta hai (blink fix) — hidden par sach me chhupe. */
+.badge[hidden], .nav-badge[hidden] { display: none; }
 
 /* Announcement banner */
 .announce-banner {
@@ -1229,10 +1251,15 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 @keyframes rippleOut { from { transform: scale(0); opacity: .35; } to { transform: scale(2.6); opacity: 0; } }
 @keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 
-/* Animated gradient: primary button, active nav, brand naam */
-.btn-primary, .nav-item.active, .auth-tabs button.active, .chip-btn.on {
+/* Animated gradient: primary button, brand naam.
+   Active nav yahan NAHI hai (blink fix): nav hamesha screen par
+   rehta hai aur backdrop-blur ke upar hai — infinite
+   background-position repaint poore page ko blink/jank karta tha.
+   Nav ka gradient ab static hai. */
+.btn-primary, .auth-tabs button.active, .chip-btn.on {
   background-size: 200% 200%; animation: gradShift 6s ease infinite;
 }
+.nav-item.active { background-size: 200% 200%; }
 .brand span {
   background: var(--grad); background-size: 200% 200%;
   -webkit-background-clip: text; background-clip: text; color: transparent;
@@ -1251,9 +1278,14 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 }
 .btn:active::after, .chip-btn:active::after { animation: rippleOut .45s ease-out; }
 
-/* Nav + badge jeevant */
-.nav-item.active svg { animation: navBounce .35s ease; }
-.badge, .nav-badge { animation: badgePop .3s ease; background: var(--grad); background-size: 200% 200%; }
+/* Nav + badge jeevant — lekin sirf ek baar, jab main.js class
+   lagaye (blink fix): bounce sirf tab badalne par, badge pop sirf
+   count badhne par. Pehle ye animation har DOM rebuild par replay
+   hoti thi, isliye page blink karta tha. will-change sirf icon
+   par, sirf animation ke dauran (class hat-te hi khatam). */
+.nav-item.nav-bounce svg { animation: navBounce .35s ease; will-change: transform; }
+.badge, .nav-badge { background: var(--grad); background-size: 200% 200%; }
+.badge.badge-pop, .nav-badge.badge-pop { animation: badgePop .3s ease; will-change: transform; }
 .list-row { transition: background .2s ease, transform .15s ease; }
 .list-row:active { background: color-mix(in srgb, var(--accent) 10%, var(--surface-2)); }
 @media (hover: hover) {
@@ -1576,35 +1608,35 @@ html[data-theme="glass"] .profile-hero,
 html[data-theme="glass"] .empty,
 html[data-theme="glass"] .modal-sheet,
 html[data-theme="glass"] .update-banner {
-  background: rgba(255,255,255,.08);
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .18));
   backdrop-filter: blur(14px) saturate(150%);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
-  border-color: rgba(255,255,255,.18);
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .4));
 }
 html[data-theme="glass"] .app-header,
 html[data-theme="glass"] .bottom-nav,
 html[data-theme="glass"] .chat-head,
 html[data-theme="glass"] .composer-bar {
-  background: rgba(16,24,39,.45);
+  background: rgba(16,24,39,calc(var(--glass-alpha) * 1));
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
 }
 html[data-theme="glass"] .msg-row.them .bubble,
 html[data-theme="glass"] .bubble-c {
-  background: rgba(255,255,255,.12);
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .27));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255,255,255,.14);
+  border: 1px solid rgba(255,255,255,calc(var(--glass-alpha) * .31));
 }
 html[data-theme="glass"] .input,
 html[data-theme="glass"] .chip-btn,
 html[data-theme="glass"] .btn-ghost {
-  background: rgba(255,255,255,.1);
-  border-color: rgba(255,255,255,.2);
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .44));
 }
 html[data-theme="glass"] .composer-bar textarea {
-  background: rgba(255,255,255,.1);
-  border-color: rgba(255,255,255,.22);
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .49));
 }
 
 /* ---------- Flow theme (behte rang) ---------- */
@@ -1619,11 +1651,12 @@ html[data-theme="flow"] body {
   animation: flowBg 24s ease infinite;
 }
 html[data-theme="flow"] .btn-primary,
-html[data-theme="flow"] .nav-item.active,
 html[data-theme="flow"] .announce-banner {
   background-size: 250% 250%;
   animation: flowBg 9s ease infinite;
 }
+/* Nav gradient Flow me bhi static (blink fix — upar dekho). */
+html[data-theme="flow"] .nav-item.active { background-size: 250% 250%; }
 html[data-theme="flow"] .brand {
   background: linear-gradient(90deg, #ec4899, #8b5cf6, #22d3ee, #22c55e, #ec4899);
   background-size: 250% 100%;
@@ -1720,11 +1753,14 @@ html[data-theme="glass"] .empty,
 html[data-theme="glass"] .modal-sheet,
 html[data-theme="glass"] .update-banner,
 html[data-theme="glass"] .announce-banner {
-  background: linear-gradient(150deg, rgba(255,255,255,.14), rgba(255,255,255,.05) 55%, rgba(255,255,255,.08));
+  background: linear-gradient(150deg,
+    rgba(255,255,255,calc(var(--glass-alpha) * .31)),
+    rgba(255,255,255,calc(var(--glass-alpha) * .11)) 55%,
+    rgba(255,255,255,calc(var(--glass-alpha) * .18)));
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid rgba(255,255,255,.22);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.35),
+  border: 1px solid rgba(255,255,255,calc(var(--glass-alpha) * .49));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .78)),
     inset 0 -1px 0 rgba(255,255,255,.06),
     0 18px 44px rgba(2,6,20,.38);
 }
@@ -1732,27 +1768,31 @@ html[data-theme="glass"] .app-header,
 html[data-theme="glass"] .bottom-nav,
 html[data-theme="glass"] .chat-head,
 html[data-theme="glass"] .composer-bar {
-  background: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.05));
+  background: linear-gradient(180deg,
+    rgba(255,255,255,calc(var(--glass-alpha) * .29)),
+    rgba(255,255,255,calc(var(--glass-alpha) * .11)));
   backdrop-filter: blur(26px) saturate(190%);
   -webkit-backdrop-filter: blur(26px) saturate(190%);
-  border-color: rgba(255,255,255,.2);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.32), 0 10px 32px rgba(2,6,20,.3);
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .44));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .71)), 0 10px 32px rgba(2,6,20,.3);
 }
 html[data-theme="glass"] .bottom-nav { border-radius: 26px; }
 html[data-theme="glass"] .msg-row.them .bubble,
 html[data-theme="glass"] .bubble-c {
-  background: linear-gradient(150deg, rgba(255,255,255,.16), rgba(255,255,255,.08));
+  background: linear-gradient(150deg,
+    rgba(255,255,255,calc(var(--glass-alpha) * .36)),
+    rgba(255,255,255,calc(var(--glass-alpha) * .18)));
   backdrop-filter: none; -webkit-backdrop-filter: none;
-  border: 1px solid rgba(255,255,255,.2);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 6px 18px rgba(2,6,20,.22);
+  border: 1px solid rgba(255,255,255,calc(var(--glass-alpha) * .44));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .62)), 0 6px 18px rgba(2,6,20,.22);
 }
 html[data-theme="glass"] .input,
 html[data-theme="glass"] .chip-btn,
 html[data-theme="glass"] .btn-ghost,
 html[data-theme="glass"] .composer-bar textarea {
-  background: rgba(255,255,255,.1);
-  border-color: rgba(255,255,255,.24);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.22);
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .53));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .49));
 }
 html[data-theme="glass"] .btn-primary {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.45),
@@ -1775,3 +1815,27 @@ img.avatar, .post-media img, .msg-media img { background: var(--surface-2); }
     background: rgba(16,24,39,.94);
   }
 }
+
+/* ---------- Glass pardarshita slider ---------- */
+.glass-slider {
+  margin-top: 16px; padding: 14px 16px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.glass-slider[hidden] { display: none; }
+.glass-slider-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; font-weight: 800; font-size: calc(15px * var(--font-scale, 1));
+}
+.glass-slider-value { color: var(--accent-2); font-weight: 800; }
+.glass-slider input[type="range"] {
+  width: 100%; min-height: 44px; margin: 2px 0;
+  accent-color: var(--accent); cursor: pointer;
+}
+.glass-slider-labels {
+  display: flex; justify-content: space-between;
+  color: var(--muted); font-size: calc(12.5px * var(--font-scale, 1)); font-weight: 700;
+}
+.glass-slider-presets { display: flex; gap: 8px; margin-top: 10px; }
+.glass-slider-presets .chip-btn { flex: 1; justify-content: center; min-height: 44px; }
+.settings-list .glass-slider { margin: 6px 2px 14px; }
