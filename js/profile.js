@@ -48,6 +48,9 @@ import {
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 import { openVerificationModal } from "./verification.js";
 import {
+  systemNotifPermission, requestSystemNotifPermission,
+} from "./notifications.js";
+import {
   SOCIAL_PLATFORMS, MAX_SOCIAL_LINKS, normalizeSocialLinks,
   cleanSocialUrl, detectPlatformFromUrl, platformIdFromName,
   socialLinksHTML, socialIconHTML,
@@ -564,6 +567,22 @@ export function renderProfile(el) {
 
 // Settings page: profile se saari settings yahan aa gayi hain —
 // header ke gear icon se khulta hai. Profile tab sirf profile hai.
+
+// Phone (system) notification ki haalat Settings me saaf shabdon me.
+function phoneNotifStatusText() {
+  const perm = systemNotifPermission();
+  if (perm === "granted") {
+    return t("On hai — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai.");
+  }
+  if (perm === "denied") {
+    return t("Browser ne rok rakha hai — browser ki site settings me YARI ke liye notification allow karo.");
+  }
+  if (perm === "unsupported") {
+    return t("Is browser me phone notification support nahi hai. App install karke try karo.");
+  }
+  return t("Tap karke on karo — naya message ya friend request phone par dikhega (app khula/background me ho tab).");
+}
+
 export function renderSettings(el) {
   const p = state.profile;
   const settings = getSettings();
@@ -623,6 +642,8 @@ export function renderSettings(el) {
       ${switchRowHTML("bell", t("Social notifications"),
         t("Post par like/comment aur friend request par notification dikhao"),
         "notifications.social", settings.notifications.social)}
+      <button class="setting-row" data-phone-notifs>${icon("bell")}
+        <span class="grow"><b>${t("Phone par notification")}</b><br><span class="muted small">${esc(phoneNotifStatusText())}</span></span></button>
     </div>
 
     <div class="section-title">${t("Chat")}</div>
@@ -719,6 +740,23 @@ export function renderSettings(el) {
     };
   });
   $("[data-blue-tick]", el).onclick = openVerificationModal;
+  const phoneNotifBtn = $("[data-phone-notifs]", el);
+  if (phoneNotifBtn) phoneNotifBtn.onclick = async () => {
+    const perm = systemNotifPermission();
+    if (perm === "granted") { toast(t("Phone notification pehle se on hai.")); return; }
+    if (perm === "denied") {
+      toast(t("Browser ne rok rakha hai — browser ki site settings me YARI ke liye notification allow karo."), true);
+      return;
+    }
+    if (perm === "unsupported") {
+      toast(t("Is browser me phone notification support nahi hai. App install karke try karo."), true);
+      return;
+    }
+    const result = await requestSystemNotifPermission();
+    if (result === "granted") toast(t("Phone notification on ho gayi."));
+    else toast(t("Notification on nahi hui — permission nahi mili."), true);
+    state.refresh();
+  };
   $("[data-my-devices]", el).onclick = openMyDevices;
   $("[data-change-password]", el).onclick = openChangePassword;
   $("[data-blocked-list]", el).onclick = () => openBlockedList(blockedProfiles);

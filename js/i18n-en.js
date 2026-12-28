@@ -1071,5 +1071,15 @@ export default {
   "Ye post ab available nahi hai.": "This post is no longer available.",
   "{count} mile": "{count} found",
   "{sent} file bhej di, baaki nahi gayi. Dobara sirf baaki bhejo — bheji hui dobara mat bhejo.": "{sent} file(s) sent, the rest did not go. Resend only the rest — do not resend the ones already sent.",
+  "Ab naya message ya friend request aane par phone par notification dikhega (app khula/background me ho tab).": "New messages and friend requests will now show as phone notifications (while the app is open or in the background).",
+  "Browser ne rok rakha hai — browser ki site settings me YARI ke liye notification allow karo.": "The browser has blocked this — allow notifications for YARI in the browser site settings.",
+  "Is browser me phone notification support nahi hai. App install karke try karo.": "Phone notifications are not supported in this browser. Install the app and try again.",
+  "Notification on nahi hui — permission nahi mili.": "Notifications were not turned on — permission was not granted.",
+  "On hai — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai.": "On — new messages/requests will show on your phone while the app is open or in the background. Push while the app is fully closed is not available yet.",
+  "Phone notification Settings se on karo — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai; uske liye Firebase Cloud Messaging + server chahiye hoga.": "Turn on phone notifications in Settings — new messages/requests will show on your phone while the app is open or in the background. Push while the app is fully closed is not available yet; that needs Firebase Cloud Messaging plus a server.",
+  "Phone notification on ho gayi.": "Phone notifications are on.",
+  "Phone notification pehle se on hai.": "Phone notifications are already on.",
+  "Phone par notification": "Phone notifications",
+  "Tap karke on karo — naya message ya friend request phone par dikhega (app khula/background me ho tab).": "Tap to turn on — new messages and friend requests will show on your phone (while the app is open or in the background).",
+  "YARI notifications on ho gayi": "YARI notifications are on",
 };
-

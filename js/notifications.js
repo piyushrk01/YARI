@@ -1,6 +1,12 @@
-// YARI — in-app notification center.
-// Note: background push (FCM) is web version me nahi hai; notifications
-// app khulne par / app ke andar turant dikhte hain.
+// YARI — notification center + system notifications.
+// Sachai (v1.9.0): app khula ho (chahe background tab me) to naya
+// message/request system notification ban kar phone par dikhta hai
+// (Notification API + service worker showNotification), aur app
+// icon par unread badge bhi lagta hai (Badging API, jahan support
+// ho). App poori band ho tab wala asal background push isse NAHI
+// hota — uske liye Firebase Cloud Messaging (FCM) + server se
+// bhejna padta hai, jo free static setup me nahi hai. FCM jodne
+// ke exact steps README/SECURITY me likhe hain. Fake push nahi hai.
 
 import {
   db, doc, updateDoc, writeBatch,
@@ -73,6 +79,97 @@ export async function markAllNotificationsRead() {
   await batch.commit();
 }
 
+
+// ---------- System notification + app icon badge ----------
+// Permission sirf user ke tap par mangi jati hai (Settings wala
+// button) — app khulte hi popup nahi aata.
+export function systemNotifPermission() {
+  if (!("Notification" in window)) return "unsupported";
+  return Notification.permission; // "default" | "granted" | "denied"
+}
+
+export async function requestSystemNotifPermission() {
+  if (!("Notification" in window)) return "unsupported";
+  try {
+    const result = await Notification.requestPermission();
+    if (result === "granted") {
+      await showSystemNotification(t("YARI notifications on ho gayi"),
+        t("Ab naya message ya friend request aane par phone par notification dikhega (app khula/background me ho tab)."),
+        { type: "info" });
+    }
+    return result;
+  } catch (_) {
+    return Notification.permission;
+  }
+}
+
+// App icon badge (home-screen icon par unread ginti). Sirf kuch
+// browser/PWA me support hai — na ho to chup-chaap kuch nahi.
+let lastBadge = -1;
+export function updateAppBadge(count) {
+  const n = Math.max(0, Math.floor(count || 0));
+  if (n === lastBadge) return;
+  lastBadge = n;
+  try {
+    if (n > 0 && navigator.setAppBadge) navigator.setAppBadge(n).catch(() => {});
+    else if (n === 0 && navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+  } catch (_) { /* support nahi — theek hai */ }
+}
+
+async function showSystemNotification(title, body, data = {}) {
+  if (systemNotifPermission() !== "granted") return;
+  const options = {
+    body: body || "",
+    icon: "icons/icon-192.png",
+    badge: "icons/icon-192.png",
+    tag: data.tag || "yari-notification",
+    renotify: true,
+    data: { notifType: data.type || "", refId: data.refId || "" },
+  };
+  try {
+    // Service worker se dikhao taaki background tab me bhi aaye
+    // aur tap par app khule (sw.js notificationclick).
+    const reg = await navigator.serviceWorker?.ready;
+    if (reg?.showNotification) {
+      await reg.showNotification(title, options);
+      return;
+    }
+  } catch (_) { /* neeche wala raasta try karo */ }
+  try { new Notification(title, options); } catch (_) { /* ignore */ }
+}
+
+// Kaunsi notifications pehle dekh li hain — pehla snapshot sirf
+// seed hota hai, taaki login par purani unread ka shor na mache.
+// Uske baad jo nayi aaye aur app screen par na ho (background
+// tab / dusri app), usi par system notification bajta hai.
+// Settings me band type aur blocked user ki notification yahan
+// bhi nahi aati (visibleNotifications wahi filter hai).
+let seenNotifIds = null;
+export function resetSystemNotifications() {
+  seenNotifIds = null;
+  updateAppBadge(0);
+}
+export function onNotificationsSnapshot() {
+  const visible = visibleNotifications();
+  // App icon badge main.js renderShell lagata hai (notification +
+  // chat unread mila kar) — yahan dobara nahi, warna ginti ladegi.
+  if (seenNotifIds === null) {
+    seenNotifIds = new Set(state.notifications.map((n) => n.id));
+    return;
+  }
+  const fresh = visible.filter((n) => !seenNotifIds.has(n.id) && !n.read);
+  state.notifications.forEach((n) => seenNotifIds.add(n.id));
+  if (!fresh.length) return;
+  const appInFront = document.visibilityState === "visible" && document.hasFocus();
+  if (appInFront) return; // app saamne hai — in-app badge kaafi hai
+  // Ek saath bahut saari aayi hon to sirf taaza 3 dikhao, shor nahi.
+  fresh.slice(0, 3).forEach((n) => {
+    const { title, body } = localizedNotif(n);
+    showSystemNotification(title, body,
+      { type: n.type, refId: n.refId || "", tag: `yari-${n.type}-${n.refId || n.id}` });
+  });
+}
+
 export function renderNotifications(el) {
   const list = visibleNotifications();
   const prefs = getSettings().notifications || {};
@@ -102,7 +199,7 @@ export function renderNotifications(el) {
         : t("Message ya friend request aane par yahan dikhega.")}${someOff
         ? `<br><button class="btn btn-ghost btn-sm" data-notif-settings style="margin-top:12px">${t("Settings kholo")}</button>` : ""}</div>` : ""}
     <p class="muted small" style="margin-top:16px;line-height:1.55">
-      ${icon("info")} ${t("Ye in-app notifications hain. Phone par background push notification (app band hone par bhi) is web version me nahi hai — uske liye aage Firebase Cloud Messaging jodna padega.")}
+      ${icon("info")} ${t("Phone notification Settings se on karo — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai; uske liye Firebase Cloud Messaging + server chahiye hoga.")}
     </p>`;
 
   const settingsBtn = $("[data-notif-settings]", el);

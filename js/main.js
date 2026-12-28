@@ -20,7 +20,10 @@ import {
   refreshRoomHeader, isBlockedDM,
 } from "./chat.js";
 import { renderHome, sweepExpiredStories } from "./social.js";
-import { renderNotifications, unreadNotifCount } from "./notifications.js";
+import {
+  renderNotifications, unreadNotifCount, onNotificationsSnapshot,
+  updateAppBadge, resetSystemNotifications,
+} from "./notifications.js";
 import { renderProfile, renderSettings } from "./profile.js";
 // admin.js yahan static import NAHI hai — wo sirf admin login par
 // dynamic import hota hai (neeche loadAdminModule), taaki normal
@@ -100,7 +103,25 @@ let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings
 let prevUid = null;        // logout pehchanne ke liye (route clear)
 let routeRestoredFor = null; // kis uid ke liye refresh-restore ho gaya
 
+let swClickListenerOn = false;
+function listenNotificationClicks() {
+  if (swClickListenerOn || !("serviceWorker" in navigator)) return;
+  swClickListenerOn = true;
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const data = event.data || {};
+    if (data.type !== "yari-notification-click") return;
+    if ((data.notifType === "message" || data.notifType === "group") && data.refId) {
+      state.openChat?.(data.refId);
+    } else if (data.notifType === "friend_request" || data.notifType === "friend_accept") {
+      navigate("friends");
+    } else {
+      navigate("notifications");
+    }
+  });
+}
+
 export function startApp() {
+  listenNotificationClicks();
   // Device par save language/theme turant lagao (login screen bhi sahi
   // language me dikhegi). Logout par ye saaf nahi hote.
   initSettings();
@@ -342,6 +363,7 @@ function teardownSubscriptions() {
   state.posts = [];
   state.stories = [];
   state.notifications = [];
+  resetSystemNotifications();
   state.loaded = { conversations: false, posts: false, notifications: false };
   ownPrivate = {};
 }
@@ -666,6 +688,10 @@ function subscribeAll(uid) {
       limit(100)), (snap) => {
       state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
       state.loaded.notifications = true;
+      // System notification (app background tab me ho to) + app
+      // icon badge. Pehla snapshot sirf seed hota hai — purani
+      // unread par notification nahi bajti.
+      onNotificationsSnapshot();
       if (dataChanged("notifs", state.notifications)) rerender();
     });
 
@@ -931,7 +957,7 @@ const prevBadgeCounts = {};  // pop sirf count badhne par
 function buildShell() {
   shellBuilt = true;
   $("#app-header").innerHTML = `
-    <button type="button" class="brand brand-btn" data-header-logo><img src="icons/logo-mark.svg" alt="" /><span>YARI</span></button>
+    <button type="button" class="brand brand-btn" data-header-logo aria-label="YARI"><span class="brand-word">YARI</span></button>
     <div class="header-spacer"></div>
     <button class="icon-btn" data-header-search>${icon("search")}</button>
     <button class="icon-btn hidden" data-header-admin>${icon("shield")}</button>
@@ -1009,7 +1035,9 @@ function renderShell() {
   $("[data-header-admin]").classList.toggle("hidden", !state.isAdmin);
   $("[data-header-admin]").classList.toggle("active", state.view === "admin");
   $("[data-header-settings]").classList.toggle("active", state.view === "settings");
-  updateBadge($("[data-notif-badge]"), "notifs", unreadNotifCount(), firstBuild);
+  const notifUnread = unreadNotifCount();
+  updateBadge($("[data-notif-badge]"), "notifs", notifUnread, firstBuild);
+  updateAppBadge(notifUnread + unreadCounts().chats + unreadCounts().groups);
   const avatarSig = `${state.profile.photoURL || ""}|${state.profile.name || ""}`;
   if (avatarSig !== shellAvatarSig) {
     shellAvatarSig = avatarSig;

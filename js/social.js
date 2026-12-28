@@ -161,11 +161,59 @@ export function storiesRowHTML() {
   return `<div class="stories-row">${html}</div>`;
 }
 
+// Story fast load (v1.9.0): photo 720px preview (1080 nahi — phone
+// par utna hi saaf, file aadhi), usse pehle 160px blurred preview
+// turant, agli story pehle se preload, aur ring dikhte hi khaali
+// samay (idle) me pehli unseen stories peeche se taiyaar. SW media
+// cache wahi URL rakhta hai, isliye dobara kholne par turant aati hai.
+const storyPhotoUrl = (s) => previewUrl(s.mediaUrl, 720);
+const storyBlurUrl = (s) => previewUrl(s.mediaUrl, 160);
+const preloadedStoryUrls = new Set();
+function preloadStory(s) {
+  if (!s?.mediaUrl) return;
+  const url = s.mediaType === "photo" ? storyPhotoUrl(s)
+    : s.mediaType === "video" ? videoPosterUrl(s.mediaUrl) : "";
+  if (!url || preloadedStoryUrls.has(url)) return;
+  preloadedStoryUrls.add(url);
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+  if (s.mediaType === "photo") {
+    const blur = new Image();
+    blur.src = storyBlurUrl(s);
+  }
+}
+function preloadFirstStories() {
+  const me = state.user?.uid;
+  let budget = 6; // free plan/data ka dhyan: ek baar me 6 hi
+  for (const [uid, list] of storiesByAuthor()) {
+    if (budget <= 0) break;
+    const first = list.find((x) => uid === me || !(x.viewers || []).includes(me)) || list[0];
+    if (first) { preloadStory(first); budget--; }
+  }
+}
+
 export function bindStories(root) {
   $$("[data-story-add]", root).forEach((b) => b.onclick = openStoryComposer);
   $$("[data-story-open]", root).forEach((b) => {
     b.onclick = () => openStoryViewer(b.dataset.storyOpen);
+    // Ungli lagte hi (click se pehle) us dost ki pehli story
+    // preload shuru — khulte-khulte photo taiyaar.
+    const warm = () => {
+      const list = storiesByAuthor().get(b.dataset.storyOpen) || [];
+      preloadStory(list[0]);
+      preloadStory(list[1]);
+    };
+    b.addEventListener("pointerdown", warm, { passive: true });
+    b.addEventListener("touchstart", warm, { passive: true });
   });
+  // Ring screen par aate hi idle samay me preload — app slow nahi
+  // hoga, story tap par turant khulegi.
+  if ("requestIdleCallback" in window) {
+    requestIdleCallback(preloadFirstStories, { timeout: 2500 });
+  } else {
+    setTimeout(preloadFirstStories, 600);
+  }
 }
 
 // Video file ki lambai (second) browser se naapo. Naap na ho paye
@@ -348,8 +396,13 @@ function openStoryViewer(authorId) {
       updateDoc(doc(db, "stories", s.id), { viewers: arrayUnion(state.user.uid) }).catch(() => {});
       s.viewers = [...(s.viewers || []), state.user.uid];
     }
+    // Agli story peeche se taiyaar rakho — next tap par intezaar nahi.
+    preloadStory(list[index + 1]);
     const media = s.mediaType === "photo"
-      ? `<img src="${esc(previewUrl(s.mediaUrl, 1080))}" alt="${esc(t("Story"))}" draggable="false" />`
+      ? `<div class="story-media-wrap">
+           <img class="story-blur" src="${esc(storyBlurUrl(s))}" alt="" aria-hidden="true" draggable="false" />
+           <img class="story-main" src="${esc(storyPhotoUrl(s))}" alt="${esc(t("Story"))}" draggable="false" fetchpriority="high" decoding="async" />
+         </div>`
       : s.mediaType === "video"
         ? `<video src="${esc(videoPreviewUrl(s.mediaUrl, 720))}" poster="${esc(videoPosterUrl(s.mediaUrl))}" autoplay playsinline preload="auto" disablepictureinpicture></video>`
         : `<div class="story-text-big">${esc(s.text)}</div>`;
@@ -390,6 +443,13 @@ function openStoryViewer(authorId) {
     // ho raha ho ya app background me ho to bhi rukta hai.
     const viewerEl = root.querySelector(".story-viewer");
     const body = $("[data-story-body]", root);
+    // Asal photo aate hi blurred preview ke upar saaf dikhao.
+    // Cache se aayi ho (complete) to turant.
+    const mainImg = body.querySelector(".story-main");
+    if (mainImg) {
+      if (mainImg.complete && mainImg.naturalWidth) mainImg.classList.add("loaded");
+      else mainImg.addEventListener("load", () => mainImg.classList.add("loaded"), { once: true });
+    }
     const bar = root.querySelector(`[data-bar="${index}"]`);
     const video = body.querySelector("video");
     let durationMs = s.mediaType === "video"

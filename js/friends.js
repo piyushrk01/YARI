@@ -184,9 +184,19 @@ export function renderUserProfile(el, uid) {
     ? state.posts.filter((post) => post.authorId === uid
         && (isFriend || uid === state.user.uid || isPublicPost(post)))
     : [];
-  const postRows = theirPosts.map((post) => `
-      <div class="profile-post">
-        <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}${post.hideCounts && uid !== state.user.uid ? "" : ` · ${icon("heart")} ${(post.likes || []).length} · ${icon("comment")} ${post.commentCount || 0}`}</div>
+  // Like/comment yahan bhi asal button hain (pehle sirf icon+count
+  // dikhta tha, click nahi hota tha — owner screenshot). Count
+  // hide ho to dusro ko ginti nahi dikhti, button phir bhi chalta
+  // hai; author ko apni ginti dikhti hai. Handlers social.js ke
+  // bindFeed se aate hain (neeche dynamic import — static import
+  // se friends<->social cycle ban jata).
+  const postRows = theirPosts.map((post) => {
+    const mine = post.authorId === state.user.uid;
+    const liked = (post.likes || []).includes(state.user.uid);
+    const showCounts = !(post.hideCounts && !mine);
+    return `
+      <div class="profile-post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
+        <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}</div>
         ${post.text ? `<div style="line-height:1.55;margin-top:4px">${esc(post.text)}</div>` : ""}
         ${post.mediaType === "photo" && post.mediaUrl
           ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
@@ -195,7 +205,19 @@ export function renderUserProfile(el, uid) {
             : ""}
         ${post.mediaUrl && canDownloadMedia(post)
           ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}" target="_blank" rel="noopener" download>${icon("download")} ${t("Original download karo")}</a>` : ""}
-      </div>`).join("");
+        <div class="profile-post-actions">
+          <button type="button" data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}"
+            aria-label="${esc(t("Pasand"))}" aria-pressed="${liked}">
+            ${icon("heart")} ${showCounts ? ((post.likes || []).length || "") : ""} ${t("Pasand")}</button>
+          <button type="button" data-post-comments="${esc(post.id)}"
+            aria-label="${esc(t("Comment"))}">
+            ${icon("comment")} ${showCounts ? (post.commentCount || "") : ""} ${t("Comment")}</button>
+          <button type="button" data-post-share="${esc(post.id)}"
+            aria-label="${esc(t("Share"))}">${icon("share")} ${t("Share")}</button>
+        </div>
+        <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
+      </div>`;
+  }).join("");
   const root = el;
   el.innerHTML = `
     <div class="user-profile user-profile-page">
@@ -254,6 +276,14 @@ export function renderUserProfile(el, uid) {
       if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName, { allowDownload: canDownloadMedia(post) });
     };
   });
+  // Like/comment/share handlers feed wale hi hain. Post state.posts
+  // me hai hi (theirPosts wahi se aaye), isliye bindFeed seedha
+  // kaam karega. Dynamic import cycle se bachata hai.
+  if (theirPosts.length) {
+    import("./social.js")
+      .then((m) => { if (root.isConnected) m.bindFeed(root); })
+      .catch(() => {});
+  }
 
   const run = async (fn) => {
     const btns = $$("[data-act]", root);
