@@ -46,21 +46,41 @@ password) kabhi is repo me nahi jata.
 Teeno tareeke poori tarah kaam karte hain, aur settings (language/theme/
 privacy) teeno par ek jaise save/restore hoti hain:
 
-1. **Username + password** — naam + **unique username** + apna password
-   (letters, numbers, symbols — kuch bhi chalega, bas kam se kam
-   **6 characters**; ye Firebase ki shart hai)
+1. **Username + password** — naam + **unique username** + **email
+   (zaroori)** + apna password (letters, numbers, symbols — kuch bhi
+   chalega, bas kam se kam **6 characters**; ye Firebase ki shart hai).
+   Wahi email+password account se link bhi ho jata hai, isliye baad me
+   email+password se bhi login ho sakta hai
 2. **Email + password** — asal email se account; password bhool jao to
    login screen se **reset email** bhej sakte ho
 3. **Google se login** — ek tap me Google account se sign in
    (popup, aur jahan popup na khule wahan redirect fallback)
 
-- Email/Google se pehli baar aane par **unique username + naam** choose
-  karna hota hai; uske baad seedha app khulta hai
+- **Email har user ke liye zaroori hai** — naya account ho ya purana.
+  Har signup me asli email liya jata hai aur `users/{uid}.email` me
+  save hota hai; ek email sirf ek hi account par reh sakta hai
+  (`emails/{emailLower}` reservation document se). Email/Google se
+  pehli baar aane par email prefill hota hai aur **unique username +
+  naam** choose karna hota hai; uske baad seedha app khulta hai
+- **Purane users** jinki profile me email nahi hai, unhe login ke baad
+  mandatory "Apna email jodo" screen aati hai — bina email save kiye
+  app nahi khulta (sirf logout ho sakta hai). Username wale purane
+  account par email+password link bhi try hota hai taaki email login
+  bhi chale; link na ho paye (jaise email pehle se kisi login account
+  par ho) to email profile me save ho jata hai aur app saaf bata deta
+  hai ki email login nahi chalega
+- **Device limit:** ek account zyada se zyada **3 devices** par chal
+  sakta hai (**admin par koi limit nahi**). Chauthi device par saaf
+  message aata hai — dusri device se logout karke ya Settings →
+  **Meri devices** se koi device hata kar slot free karo; hatayi gayi
+  device par message ke saath logout ho jata hai. Logout par slot
+  free ho jata hai; 30 din se purani inactive device count nahi hoti.
+  Admin Panel se kisi user ki devices dekh/reset bhi sakte hain
 - Ek username sirf ek hi user le sakta hai; `Aarav` aur `aarav` ek hi
   username maana jata hai — chahe login kisi bhi tareeke se ho
-- Login device par yaad rehta hai; password Settings se badla ja sakta hai
-  (Google login par password hota hi nahi; sirf username wale account ka
-  password bhoolne par admin ko Firebase Console se reset karna padta hai)
+- Login device par yaad rehta hai; password Settings se badla ja sakta hai.
+  Password bhool jao to login screen ke Email tab se reset email bhej
+  sakte ho (Google login par password hota hi nahi)
 - Profile photo, cover photo, **bio** aur **about/status** text
 
 ### Themes (naya UI)
@@ -196,11 +216,15 @@ Admin ye sab kar sakta hai:
 
 - **Login:** Username ko andar hi andar ek internal email
   (`username@yari.local`) me badal kar Firebase Authentication use hota
-  hai. Isiliye email recovery nahi hai — password bhoolne par admin ko
-  Firebase Console se reset karna padta hai.
-- **Unique username:** Do jagah se guarantee — Firebase Auth ka unique
-  email aur Firestore ka `usernames/{username}` reservation document
-  (transaction me banta hai).
+  hai, aur user ka asli email+password usi account se **link** ho jata
+  hai — isliye username aur email dono se login chalta hai aur password
+  reset email bhi ja sakta hai.
+- **Unique username + email:** Firestore ke `usernames/{username}` aur
+  `emails/{emailLower}` reservation documents (transaction me bante
+  hain); rules profile create par email + reservation dono maangte hain.
+- **Device sessions:** `users/{uid}/devices/{deviceId}` documents
+  (label, firstSeen, lastSeen heartbeat har ~10 minute). Login par app
+  active devices gin kar 3 se zyada par entry rokta hai; admin exempt.
 - **Sync:** Firestore ke real-time listeners. Posts/stories ki audience
   (author + us samay ke dost) document me save hoti hai; rules sirf
   audience ko padhne dete hain.
@@ -344,7 +368,8 @@ js/main.js                  Auth state, subscriptions, navigation, banner,
                             banned screen, invite-link handling
 js/core.js                  Shared state, helpers, icons, toast/modal,
                             chat prefs, starred, report modal
-js/auth.js                  Signup/login/logout (unique username)
+js/auth.js                  Signup/login/logout (unique username + mandatory email)
+js/devices.js               3-device limit (admin exempt), device sessions
 js/chat.js                  Chat list, chat room, voice, poll, view-once,
                             forward, disappearing, group invite
 js/friends.js               Search, friend requests, block/unblock
@@ -371,8 +396,10 @@ icons/                      App icons
 
 | Collection | Kya hai |
 |---|---|
-| `users/{uid}` | Profile: naam, username, bio, about, photo/cover URL, blocked, **banned**, theme, privacy, `chatPrefs` (pin/archive/clear), `starredMessages`, **`settings`** (language/theme/privacy/notifications/chat pasand + updatedAt), lastSeen |
+| `users/{uid}` | Profile: naam, username, **email (zaroori)** + emailLower, bio, about, photo/cover URL, blocked, **banned**, theme, privacy, `chatPrefs` (pin/archive/clear), `starredMessages`, **`settings`** (language/theme/privacy/notifications/chat pasand + updatedAt), lastSeen |
 | `usernames/{usernameLower}` | Unique username reservation |
+| `emails/{emailLower}` | Unique email reservation (uid, email) — ek email = ek account |
+| `users/{uid}/devices/{deviceId}` | Device session: label, firstSeen, lastSeen (3-device limit, admin exempt) |
 | `admins/{uid}` | Admin hone ka saboot (Console se banta hai) |
 | `friendRequests/{from_to}` | Pending friend requests |
 | `friendships/{uidA_uidB}` | Dosti (dono uid sorted) |
@@ -414,13 +441,20 @@ chalega, media par setup-pending message aayega.
   "Data aur privacy" dekhein).
 - **Media link public hai** — jiske paas Cloudinary link ho wo file khol
   sakta hai. View-once screenshot nahi rok sakta.
-- **Password recovery:** email wale account par reset email jaata hai;
-  sirf username wale account ka password bhoolne par admin ko Firebase
-  Console se reset karna padta hai. Google login par password hota hi nahi.
+- **Password recovery:** har account par email hota hai, isliye reset
+  email ja sakta hai — bas jis purane account ka email link nahi ho
+  paya (email pehle se kisi aur login account par tha), wahan username
+  login hi chalega aur password admin ko Console se reset karna padega.
+  Google login par password hota hi nahi.
 - **Ek email, do tareeke:** agar wahi email pehle email+password se aur
   phir Google se use ho (ya ulta), to Firebase kabhi-kabhi dusra tareeka
   rok kar pehle wale tareeke se login karne ko kehta hai — app ye saaf
-  bata deta hai. Account linking (dono ko ek karna) abhi nahi hai.
+  bata deta hai. Google + email-password ko ek karna (linking) abhi
+  nahi hai; username account par email+password link hota hai.
+- **Device limit app-level hai:** session documents aur login check se
+  lagta hai; koi takneeki user Firestore ko seedha istemal kare to
+  rules use apni hi devices likhne dete hain — ye dost-circle ke liye
+  kaafi hai, bank-jaisi suraksha nahi.
 - **User delete** app se sirf profile hatata hai; login account Console
   se delete karna hota hai. Uske purane messages/posts admin ko alag se
   hatane hote hain.

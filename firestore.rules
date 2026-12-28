@@ -14,6 +14,11 @@ rules_version = '2';
 //    banata hai, sab padhte hain.
 //  - Group invite: bina sahi code (inviteCodes doc) jaane koi
 //    group me nahi ghus sakta.
+//  - Device limit: users/{uid}/devices sessions; app 3 se zyada
+//    active devices par entry rokta hai (admin exempt).
+//  - EMAIL har user ke liye zaroori: profile me email hona hi
+//    chahiye aur emails/{emailLower} reservation usi uid ka hona
+//    chahiye (ek email = ek hi account).
 // ============================================================
 
 service cloud.firestore {
@@ -43,6 +48,16 @@ service cloud.firestore {
     function canCreate() {
       return signedIn() && !isBanned();
     }
+    // Profile ka email sahi ho aur usi transaction me emails/
+    // {emailLower} reservation isi uid ke naam par ho (existsAfter
+    // transaction ke baad ki haalat dekhta hai).
+    function emailReserved(uid, data) {
+      return data.get('email', '') is string
+        && data.email.size() > 3
+        && data.get('emailLower', '') == data.email.lower()
+        && existsAfter(/databases/$(database)/documents/emails/$(data.emailLower))
+        && getAfter(/databases/$(database)/documents/emails/$(data.emailLower)).data.uid == uid;
+    }
     function convData(convId) {
       return get(/databases/$(database)/documents/conversations/$(convId)).data;
     }
@@ -69,6 +84,20 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ---- Unique email reservation ----
+    // Ek email sirf ek hi profile par. Padna logged-in users ko
+    // (signup/add-email par availability check), banana sirf apne
+    // liye, badalna/hatana sirf admin.
+    match /emails/{emailLower} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && emailLower == emailLower.lower()
+        && request.resource.data.get('email', '').lower() == emailLower;
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
     // ---- Profiles ----
     // Logged-in users ek dusre ko search/dekh sakte hain.
     // Badal sirf khud sakta hai, lekin khud ka "banned" flag ya
@@ -77,15 +106,32 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create: if isSelf(uid)
         && request.resource.data.uid == uid
-        && request.resource.data.get('banned', false) == false;
+        && request.resource.data.get('banned', false) == false
+        && emailReserved(uid, request.resource.data);
+      // Khud update: email khaali nahi kar sakta; email badle to
+      // naye email ka reservation bhi usi transaction me hona chahiye.
+      // (Purani profile me email na ho to add-email flow email +
+      // reservation ek saath likhta hai — wahi yahan pass hota hai.
+      // Email pehle se ho aur na badle, to purana reservation
+      // existsAfter me mil jata hai.)
       allow update: if isAdmin()
         || (isSelf(uid)
           && request.resource.data.uid == uid
           && request.resource.data.username == resource.data.username
           && request.resource.data.usernameLower == resource.data.usernameLower
           && request.resource.data.get('banned', false)
-               == resource.data.get('banned', false));
+               == resource.data.get('banned', false)
+          && (resource.data.get('email', '') == request.resource.data.get('email', '')
+              ? request.resource.data.get('email', '') != ''
+                || resource.data.get('email', '') == ''
+              : emailReserved(uid, request.resource.data)));
       allow delete: if isAdmin();
+
+      // Device sessions (3-device limit; admin exempt app level par).
+      // Khud ki devices khud padh/bana/hata sakta hai, admin sab.
+      match /devices/{deviceId} {
+        allow read, create, update, delete: if isSelf(uid) || isAdmin();
+      }
     }
 
     // ---- Friend requests ----
