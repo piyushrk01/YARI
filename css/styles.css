@@ -330,6 +330,20 @@ textarea.input { min-height: 76px; resize: vertical; line-height: 1.5; }
 }
 .announce-banner .icon-btn { color: var(--on-accent); font-size: 22px; }
 
+/* One-click install banner (login screen + Home) */
+.install-banner {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--surface-2); border: 1.5px solid var(--border);
+  border-radius: 18px; padding: 13px 14px; margin: 16px 0 4px;
+  line-height: 1.45; font-size: 15px; box-shadow: var(--shadow);
+  animation: fadeUp .35s ease; text-align: left;
+}
+.view .install-banner { margin: 0 0 16px; }
+.install-banner-icon { width: 46px; height: 46px; border-radius: 14px; flex: none; }
+.install-banner-sub { color: var(--muted); font-size: 13px; }
+.install-banner-btn { flex: none; }
+.install-banner-close { color: var(--muted); font-size: 22px; margin-right: -6px; }
+
 /* Banned screen */
 .banned-screen { text-align: center; padding: 48px 10px; animation: fadeUp .35s ease; }
 .banned-icon {
