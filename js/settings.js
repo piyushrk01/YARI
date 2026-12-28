@@ -29,7 +29,10 @@ import {
 export const DEFAULT_SETTINGS = {
   language: "en",                 // default English
   theme: "midnight",
-  privacy: { showLastSeen: true, discoverable: true },
+  // profileVisibility: "private" (default, sirf dost) ya "public"
+  // (koi bhi logged-in user profile + public posts dekh sakta hai).
+  // Profile PHOTO hamesha sabko dikhti hai, is setting se nahi rukti.
+  privacy: { showLastSeen: true, discoverable: true, profileVisibility: "private" },
   notifications: { messages: true, social: true },
   chat: { enterToSend: false, readReceipts: true, disappearingDefault: 0 },
   appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple" },
@@ -41,6 +44,8 @@ const DEVICE_KEY = "yari-settings";
 function mergeSettings(base, patch) {
   const out = { ...base, ...(patch || {}) };
   out.privacy = { ...base.privacy, ...(patch?.privacy || {}) };
+  out.privacy.profileVisibility =
+    out.privacy.profileVisibility === "public" ? "public" : "private";
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
   out.chat = { ...base.chat, ...(patch?.chat || {}) };
   out.appearance = { ...base.appearance, ...(patch?.appearance || {}) };

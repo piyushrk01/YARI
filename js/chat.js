@@ -11,13 +11,14 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtTime, fmtAgo, fmtSize, dmId,
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
-  toggleStar, openReportModal,
+  toggleStar, openReportModal, registerModalLayer,
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
   videoPosterUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
+import { pushHistory, syncPopHistory, goBack } from "./history.js";
 import { getSettings, updateSettings } from "./settings.js";
 import { openWallpaperPicker } from "./appearance.js";
 
@@ -455,7 +456,9 @@ let room = null; // { convId, messages, unsubs, replyTo, editingId, actionId, se
 export function isChatOpen() { return !!room; }
 
 export async function openChatRoom(convId) {
-  closeChatRoom();
+  // Dusri chat se switch ho raha ho to history entry wahi rahegi
+  // (pushHistory chat entry replace kar dega), isliye sync-pop nahi.
+  closeChatRoom({ keepHistory: true });
   state.activeChatId = convId;
   let conv = state.conversations.find((c) => c.id === convId);
   if (!conv) {
@@ -495,13 +498,20 @@ export async function openChatRoom(convId) {
     editingId: null, actionId: null, search: "", typingUsers: [],
     typingTimer: null, lastTypingSent: 0,
   };
+  // Chat room ek history layer hai: phone back dabane par chat
+  // band hokar chat list aayegi, app band nahi hogi.
+  pushHistory({
+    kind: "chat", convId,
+    onPop: () => { closeChatRoom({ keepHistory: true }); state.refresh(); },
+  });
   drawRoomShell();
   subscribeRoom();
   markRead(conv);
 }
 
-export function closeChatRoom() {
+export function closeChatRoom(opts = {}) {
   if (!room) return;
+  if (!opts.keepHistory) syncPopHistory("chat");
   room.unsubs.forEach((u) => u());
   clearTimeout(room.typingTimer);
   clearTyping();
@@ -550,7 +560,9 @@ function drawRoomShell() {
       <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
     </div>`;
 
-  $("[data-back]", el).onclick = () => { closeChatRoom(); state.refresh(); };
+  // Screen wala back button bhi asal history back chalata hai,
+  // taaki phone back aur ye button ek jaise behave karein.
+  $("[data-back]", el).onclick = () => goBack();
   $("[data-info]", el).onclick = openChatInfo;
   $("[data-info-btn]", el).onclick = openChatInfo;
   $("[data-search-toggle]", el).onclick = () => {
@@ -1373,7 +1385,11 @@ async function openViewOnce(messageId) {
       </div>
       ${m.text ? `<div class="story-caption">${esc(m.text)}</div>` : ""}
     </div>`;
-  $("[data-close]", root).onclick = () => { root.innerHTML = ""; renderMessages(); };
+  const closeViewOnce = registerModalLayer(() => {
+    root.innerHTML = "";
+    renderMessages();
+  });
+  $("[data-close]", root).onclick = closeViewOnce;
 }
 
 // ---------- Forward ----------

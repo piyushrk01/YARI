@@ -8,8 +8,9 @@ import {
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
-  icon, toMillis, openReportModal, fmtSize,
+  icon, toMillis, openReportModal, fmtSize, isPublicPost, registerModalLayer,
 } from "./core.js";
+import { getSettings } from "./settings.js";
 import {
   uploadMedia, validateFile, mediaKind, previewUrl, videoPosterUrl,
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
@@ -138,6 +139,13 @@ function openStoryViewer(authorId) {
   let index = 0;
   let timer = null;
   const root = $("#modal-root");
+  // Story viewer bhi ek back-layer hai: back dabane par story band,
+  // app nahi. (closeViewer neeche isi se bandhta hai.)
+  let closeViewer = () => {};
+  const layerClose = registerModalLayer(() => {
+    clearTimeout(timer);
+    root.innerHTML = "";
+  });
 
   const draw = () => {
     const s = list[index];
@@ -231,15 +239,22 @@ function openStoryViewer(authorId) {
       } catch (err) { toast(friendlyError(err), true); sendBtn.disabled = false; }
     };
   };
-  const closeViewer = () => { clearTimeout(timer); root.innerHTML = ""; };
+  closeViewer = () => { clearTimeout(timer); layerClose(); };
   draw();
 }
 
 // ---------- Feed ----------
 
 let composerFile = null;
+// Is post ki visibility: default user ki profile privacy choice se
+// aata hai (profile public -> post public, private -> sirf dost).
+// Composer me har post ke liye alag se badal sakte ho.
+let composerVisibility = "friends";
+const defaultPostVisibility = () =>
+  getSettings().privacy?.profileVisibility === "public" ? "public" : "friends";
 
 export function feedComposerHTML() {
+  composerVisibility = defaultPostVisibility();
   return `
   <div class="card composer">
     <div class="row" style="align-items:flex-start">
@@ -257,13 +272,33 @@ export function feedComposerHTML() {
       <span class="muted small" data-post-status aria-live="polite"></span>
       <button class="btn btn-primary btn-sm" data-post-submit>${t("Post karo")}</button>
     </div>
-    <p class="muted small" style="margin-top:8px">${t("Post sirf aapke doston ko dikhegi.")}${isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : ""}</p>
+    <div class="visibility-picker" role="group" aria-label="${esc(t("Post kaun dekh sakta hai?"))}">
+      <button type="button" data-post-vis="public" class="${composerVisibility === "public" ? "on" : ""}" aria-pressed="${composerVisibility === "public"}">${icon("globe")} ${t("Public")}</button>
+      <button type="button" data-post-vis="friends" class="${composerVisibility === "friends" ? "on" : ""}" aria-pressed="${composerVisibility === "friends"}">${icon("lock")} ${t("Sirf dost")}</button>
+    </div>
+    <p class="muted small" style="margin-top:8px" data-post-vis-note>${composerVisibility === "public"
+      ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
+      : t("Post sirf aapke doston ko dikhegi.")}${isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : ""}</p>
     ${isMediaConfigured ? "" : `<div class="form-error" style="margin-top:8px">${esc(MEDIA_PENDING_MSG)}</div>`}
   </div>`;
 }
 
 export function bindFeedComposer(root) {
   composerFile = null;
+  composerVisibility = defaultPostVisibility();
+  $$("[data-post-vis]", root).forEach((b) => b.onclick = () => {
+    composerVisibility = b.dataset.postVis;
+    $$("[data-post-vis]", root).forEach((x) => {
+      const on = x.dataset.postVis === composerVisibility;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
+    const note = $("[data-post-vis-note]", root);
+    if (note) note.textContent = (composerVisibility === "public"
+      ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
+      : t("Post sirf aapke doston ko dikhegi."))
+      + (isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : "");
+  });
   $$("[data-post-file]", root).forEach((input) => {
     input.onchange = () => {
       const file = input.files[0];
@@ -308,10 +343,13 @@ export function bindFeedComposer(root) {
         authorId: state.user.uid, text, mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
-        audience: audience(), likes: [], commentCount: 0,
+        audience: audience(), visibility: composerVisibility,
+        likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
       });
-      toast(t("Post ho gayi! Doston ko dikhegi."));
+      toast(composerVisibility === "public"
+        ? t("Post ho gayi! Sabko dikhegi.")
+        : t("Post ho gayi! Doston ko dikhegi."));
       composerFile = null;
       state.refresh();
     } catch (err) {
@@ -342,7 +380,8 @@ function postHTML(post) {
       <button data-author="${esc(post.authorId)}">${avatarHTML(author, "sm")}</button>
       <div class="grow">
         <b>${esc(mine ? t("Aap") : author?.name || t("Dost"))}</b>
-        <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}</div>
+        <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
+          · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
       ${mine || state.isAdmin ? `<button class="icon-btn" data-post-delete="${esc(post.id)}" aria-label="${esc(t("Post delete karo"))}">${icon("trash")}</button>` : ""}
       ${!mine ? `<button class="icon-btn" data-post-report="${esc(post.id)}" aria-label="${esc(t("Post report karo"))}">${icon("flag")}</button>` : ""}
@@ -585,7 +624,7 @@ export function renderHome(el) {
             ${(c.unread?.[me] || 0) ? `<span class="unread-pill">${c.unread[me]}</span>` : `<span class="time-label">${esc(fmtTime(c.lastMessageAt))}</span>`}
           </button>`).join("")}
       </div>` : ""}
-    <div class="section-title">${t("Doston ki feed")}</div>
+    <div class="section-title">${t("Feed")}</div>
     ${feedComposerHTML()}
     ${feedHTML()}
   `;

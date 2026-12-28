@@ -5,7 +5,11 @@ import {
   auth, db, onAuthStateChanged, collection, doc, query, where,
   limit, onSnapshot, updateDoc, serverTimestamp, enableNetwork,
 } from "./firebase-init.js";
-import { state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis } from "./core.js";
+import {
+  state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis,
+  isModalOpen, clearModalLayer,
+} from "./core.js";
+import { initHistory, pushHistory, resetHistory } from "./history.js";
 import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasEmail, handleRedirectResult } from "./auth.js";
 import { renderFriends } from "./friends.js";
 import {
@@ -80,11 +84,23 @@ export function startApp() {
   handleRedirectResult();
   state.navigate = navigate;
   state.openChat = (convId) => openChatRoom(convId);
+  // Android back / swipe-back: modal -> chat room -> pichla tab ->
+  // Home. Sirf Home par back dabane se app band hogi.
+  initHistory({
+    applyView: (view) => applyView(view),
+    closeChat: () => { closeChatRoom({ keepHistory: true }); },
+    isChatOpen,
+    isModalOpen,
+    currentView: () => state.view,
+    refresh: () => { renderShell(); renderView(); },
+  });
   state.refresh = () => { renderShell(); renderView(); };
 
   onAuthStateChanged(auth, async (user) => {
     teardownSubscriptions();
-    closeChatRoom();
+    closeChatRoom({ keepHistory: true });
+    clearModalLayer();
+    resetHistory(); // login/logout: back-stack root (Home) se shuru
     state.user = user;
     if (!user) {
       state.profile = null;
@@ -207,7 +223,7 @@ function subscribeAll(uid) {
     // kabhi nahi dikhta tha. Isliye error par thodi der baad wahi
     // listener dobara lagao (auth token refresh / rules propagate /
     // network wapas aane par khud theek ho jayega).
-    const sub = (q, handler) => {
+    const sub = (q, handler, opts = {}) => {
       let stopped = false;
       let unsub = null;
       let retryTimer = null;
@@ -215,7 +231,9 @@ function subscribeAll(uid) {
       const start = () => {
         if (stopped) return;
         unsub = onSnapshot(q, (snap) => { retries = 0; handler(snap); }, (err) => {
-          onError(err);
+          // silent listener (public posts): nayi rules publish hone se
+          // pehle permission-denied aayega — toast spam nahi, bas retry.
+          if (!opts.silent) onError(err); else console.warn(err);
           if (stopped) return;
           retries += 1;
           const delay = Math.min(30000, 2000 * retries);
@@ -291,7 +309,7 @@ function subscribeAll(uid) {
         // Invite link (?join=CODE) se aaye ho to group join karwao.
         const joinCode = new URLSearchParams(location.search).get("join");
         if (joinCode) {
-          history.replaceState(null, "", location.pathname);
+          history.replaceState(history.state, "", location.pathname);
           setTimeout(() => openJoinGroup(joinCode), 400);
         }
       } else {
@@ -362,11 +380,28 @@ function subscribeAll(uid) {
     // Firestore composite index banane ki zaroorat na pade — sorting
     // yahin client par ho jati hai.
     const byNewest = (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt);
+    // Feed = doston ki posts (audience query) + sabki PUBLIC posts
+    // (visibility query). Do alag rules-compatible queries, phir
+    // merge + dedupe + sort. Private posts of non-friends kabhi
+    // aati hi nahi (rules bhi yahi enforce karte hain).
+    let audiencePosts = [];
+    let publicPosts = [];
+    const mergePosts = () => {
+      const byId = new Map();
+      for (const post of [...audiencePosts, ...publicPosts]) byId.set(post.id, post);
+      state.posts = [...byId.values()].sort(byNewest).slice(0, 60);
+      rerender();
+    };
     sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
-      state.posts = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 60);
-      rerender();
+      audiencePosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      mergePosts();
     });
+    sub(query(collection(db, "posts"), where("visibility", "==", "public"),
+      limit(100)), (snap) => {
+      publicPosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      mergePosts();
+    }, { silent: true });
     sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
       state.stories = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest);
@@ -419,13 +454,25 @@ function subscribeAll(uid) {
   });
 }
 
-function navigate(view) {
+// View lagao bina history chhede (back handler yahi bulata hai).
+function applyView(view) {
   state.view = view;
-  closeChatRoom();
+  closeChatRoom({ keepHistory: true });
   renderShell();
   renderView();
   $("#view").scrollTop = 0;
   window.scrollTo(0, 0);
+}
+
+// User ke tap se navigation: nayi history entry push hoti hai taaki
+// phone back dabane par pichle tab par wapas aaya ja sake. Wahi tab
+// dobara tap ho to entry nahi banti.
+function navigate(view) {
+  const changed = view !== state.view;
+  const chatWasOpen = isChatOpen();
+  if (chatWasOpen) closeChatRoom(); // chat entry sync-pop
+  applyView(view);
+  if (changed) pushHistory({ kind: "view", view });
 }
 
 function unreadChatCount() {

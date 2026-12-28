@@ -5,6 +5,7 @@ import {
 } from "./firebase-init.js";
 import { avatarUrl, originalDownloadUrl } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
+import { pushHistory, syncPopHistory } from "./history.js";
 
 export const state = {
   user: null,            // Firebase Auth user
@@ -66,6 +67,30 @@ export function avatarHTML(profile, size = "") {
   }
   return `<div class="avatar ${size}" aria-hidden="true">${esc(initials(profile.name || profile.username))}</div>`;
 }
+
+// Profile public hai ya private? Purane profiles me ye field nahi
+// hai — unke liye default PRIVATE (purana behaviour: sirf dost).
+// Profile photo isse kabhi nahi rukti: avatarHTML hamesha photo
+// dikhata hai, chahe profile private ho ya dekhne wala dost na ho.
+export function profileVisibility(profile) {
+  return profile?.privacy?.profileVisibility === "public"
+    || profile?.settings?.privacy?.profileVisibility === "public"
+    ? "public" : "private";
+}
+export function isPublicProfile(profile) {
+  return profileVisibility(profile) === "public";
+}
+// Cover/about/posts dekh sakta hai ya nahi: khud, dost, admin, ya
+// profile public ho to koi bhi logged-in user.
+export function canViewFullProfile(profile) {
+  if (!profile) return false;
+  const me = state.user?.uid;
+  return profile.uid === me || state.isAdmin
+    || state.friends.has(profile.uid) || isPublicProfile(profile);
+}
+// Post public hai? Purani posts me visibility field nahi — wo
+// friends-only hi maani jayengi.
+export const isPublicPost = (post) => post?.visibility === "public";
 
 export function isOnline(profile) {
   if (!profile) return false;
@@ -132,12 +157,49 @@ export function toast(message, isError = false) {
   setTimeout(() => el.remove(), 3800);
 }
 
+// ---- Modal/viewer layer + Android back ----
+// Jo bhi #modal-root me khulta hai (modal, picker, photo viewer,
+// story viewer, view-once) wo ek history layer hai: phone ka back
+// dabane par pehle wahi band hoga, app nahi.
+let modalLayerClose = null; // abhi khule layer ko band karne wala fn
+export function isModalOpen() { return !!modalLayerClose; }
+
+// Layer register karo: closeFn asal band karne ka kaam karega.
+// Return hua close() button se band karne ke liye hai (history
+// entry bhi sync ho jati hai). Back se band ho to onClose chalega.
+export function registerModalLayer(closeFn, onClose) {
+  let done = false;
+  const finish = (fromBack) => {
+    if (done) return;
+    done = true;
+    if (modalLayerClose === finish) modalLayerClose = null;
+    closeFn();
+    if (!fromBack) syncPopHistory("modal");
+    onClose?.();
+  };
+  modalLayerClose = finish;
+  pushHistory({ kind: "modal", onPop: () => finish(true) });
+  return () => finish(false);
+}
+// Back handler ke liye: khula modal band karo (history pehle hi pop ho chuki).
+export function closeModalLayer() {
+  if (!modalLayerClose) return false;
+  modalLayerClose(true);
+  return true;
+}
+// Logout/teardown: bina history chhede modal saaf karo.
+export function clearModalLayer() {
+  modalLayerClose = null;
+  const root = $("#modal-root");
+  if (root) root.innerHTML = "";
+}
+
 // Modal sheet kholta hai; band karne ka function return karta hai.
-export function openModal(html) {
+export function openModal(html, opts = {}) {
   const root = $("#modal-root");
   root.innerHTML = `<div class="modal-backdrop"><div class="modal-sheet" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = $(".modal-backdrop", root);
-  const close = () => { root.innerHTML = ""; };
+  const close = registerModalLayer(() => { root.innerHTML = ""; }, opts.onClose);
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
   $$("[data-close-modal]", root).forEach((b) => b.addEventListener("click", close));
   return { root, close };
@@ -145,15 +207,18 @@ export function openModal(html) {
 
 export function confirmModal(title, body, confirmLabel) {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    // Back dabakar band karo to "Cancel" hi maana jayega.
     const { root, close } = openModal(`
       <div class="modal-title">${esc(title)}</div>
       <p class="muted" style="line-height:1.55;margin-bottom:18px">${esc(body)}</p>
       <div class="row" style="gap:10px">
         <button class="btn btn-ghost grow" data-no>${t("Cancel")}</button>
         <button class="btn btn-danger grow" data-yes>${esc(confirmLabel || t("Haan, karo"))}</button>
-      </div>`);
-    $("[data-no]", root).onclick = () => { close(); resolve(false); };
-    $("[data-yes]", root).onclick = () => { close(); resolve(true); };
+      </div>`, { onClose: () => done(false) });
+    $("[data-no]", root).onclick = () => { done(false); close(); };
+    $("[data-yes]", root).onclick = () => { done(true); close(); };
   });
 }
 
@@ -172,7 +237,8 @@ export function openMediaViewer(url, type, title = "", fileName = "") {
       </div>
       <div class="viewer-body">${media}</div>
     </div>`;
-  $("[data-close]", root).onclick = () => { root.innerHTML = ""; };
+  const close = registerModalLayer(() => { root.innerHTML = ""; });
+  $("[data-close]", root).onclick = close;
 }
 
 // In-app notification banata hai (dusre user ke liye).

@@ -1,0 +1,136 @@
+// YARI — Android back button / swipe-back handling.
+//
+// Problem: phone par back dabane ya swipe-back karne se poori app
+// band ho jati thi, kyunki app ek hi page hai aur browser history
+// me kuch tha hi nahi.
+//
+// Fix: har "layer" khulne par ek history entry push hoti hai —
+//   root (Home) -> tab/view -> chat room -> modal/picker/viewer
+// Back dabane par sabse upar wali layer band hoti hai:
+//   modal band -> chat room band (chat list) -> pichla tab -> Home.
+// Sirf Home (root) par back dabane se app band hogi / browser
+// pichle page par jayega. Installed PWA aur Chrome tab dono me
+// yahi chalta hai, kyunki dono history API use karte hain.
+//
+// Programmatic close (button se modal/chat band karna) par entry
+// sync-pop hoti hai taaki stack aur asal history hamesha milein.
+
+let stack = [];        // [{ kind, view?, convId?, onPop? }]
+let handlers = {};     // main.js se: applyView, closeChat, isChatOpen, currentView
+let generation = 0;    // login/logout par badhta hai; purani entries skip
+let suppressPops = 0;  // sync-pop ke popstate ko ignore karne ke liye
+let pendingPushes = []; // sync-pop chal raha ho to push queue me
+
+export function initHistory(h) {
+  handlers = h || {};
+  window.addEventListener("popstate", onPopState);
+  resetHistory();
+}
+
+// Login/logout par: stack saaf, current entry root (Home) ban jati
+// hai. Neeche padi purani entries generation mismatch se skip hongi.
+export function resetHistory() {
+  generation += 1;
+  stack = [{ kind: "view", view: "home" }];
+  suppressPops = 0;
+  pendingPushes = [];
+  try {
+    history.replaceState(
+      { yari: true, gen: generation, depth: 0, kind: "view", view: "home" },
+      "", location.pathname + location.search);
+  } catch (_) { /* history API na mile to app bina back-stack chalega */ }
+}
+
+function doPush(entry) {
+  stack.push(entry);
+  try {
+    history.pushState(
+      { yari: true, gen: generation, depth: stack.length - 1,
+        kind: entry.kind, view: entry.view || null,
+        convId: entry.convId || null },
+      "", location.pathname + location.search);
+  } catch (_) { /* ignore */ }
+}
+
+// Nayi layer khuli: history entry push karo. Modal ke upar modal
+// (content replace hota hai) ya chat ke upar dusri chat ho to
+// entry replace hoti hai, nayi nahi banti — back ek hi baar me
+// sahi jagah le jayega.
+export function pushHistory(entry) {
+  const top = stack[stack.length - 1];
+  if (top && entry.kind !== "view" && top.kind === entry.kind) {
+    stack[stack.length - 1] = entry;
+    return;
+  }
+  if (suppressPops > 0) { pendingPushes.push(entry); return; }
+  doPush(entry);
+}
+
+// Layer button se band hui (back se nahi): uski history entry bhi
+// hatao, bina onPop chalaye (band to ho hi chuki hai).
+export function syncPopHistory(kind) {
+  const top = stack[stack.length - 1];
+  if (!top || top.kind !== kind || stack.length <= 1) return;
+  stack.pop();
+  suppressPops += 1;
+  try { history.back(); } catch (_) { suppressPops -= 1; }
+}
+
+export function historyTopKind() {
+  return stack[stack.length - 1]?.kind || null;
+}
+
+// UI back button: asal history back hi chalao, taaki sab ek raaste se ho.
+export function goBack() {
+  if (stack.length > 1) { try { history.back(); return; } catch (_) {} }
+  // Stack khaali ho (purana state) to kam se kam chat band kar do.
+  handlers.closeChat?.();
+}
+
+function onPopState(event) {
+  if (suppressPops > 0) {
+    suppressPops -= 1;
+    if (suppressPops === 0 && pendingPushes.length) {
+      const queued = pendingPushes;
+      pendingPushes = [];
+      queued.forEach((e) => pushHistory(e));
+    }
+    return;
+  }
+  const st = event.state;
+  if (!st?.yari || st.gen !== generation) {
+    // Login se pehle ki / bahar ki entry: skip karke aur peeche jao.
+    // (Root par aisi entry ho to browser khud app band karega —
+    // yahan sirf tab aate hain jab koi entry asal me mili ho.)
+    if (stack.length <= 1 && !st?.yari) return;
+    try { history.back(); } catch (_) {}
+    return;
+  }
+  const targetDepth = Math.min(st.depth ?? 0, stack.length - 1);
+  // Target se upar ki saari layers band karo (modal -> chat -> ...).
+  while (stack.length - 1 > targetDepth) {
+    const entry = stack.pop();
+    try { entry.onPop?.(); } catch (_) { /* band karna best-effort */ }
+  }
+  const target = stack[stack.length - 1];
+  if (!target) return;
+  if (target.kind === "view") {
+    if (handlers.isChatOpen?.()) handlers.closeChat?.();
+    if (handlers.currentView?.() !== target.view) {
+      handlers.applyView?.(target.view);
+    } else {
+      handlers.refresh?.();
+    }
+  } else if (target.kind === "chat") {
+    // Chat entry par wapas aaye lekin chat band hai (stale entry):
+    // ek aur back karke sahi jagah pahuncho.
+    if (!handlers.isChatOpen?.()) {
+      if (stack.length > 1) { try { history.back(); } catch (_) {} }
+    }
+  } else if (target.kind === "modal") {
+    // Modal entry stale hai (modal pehle hi band ho chuka): skip.
+    if (!handlers.isModalOpen?.() && stack.length > 1) {
+      try { history.back(); } catch (_) {}
+    }
+  }
+}

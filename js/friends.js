@@ -6,8 +6,10 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
-  openModal, confirmModal, friendlyError, icon,
+  openModal, confirmModal, friendlyError, icon, canViewFullProfile,
+  isPublicProfile, isPublicPost, openMediaViewer,
 } from "./core.js";
+import { previewUrl, videoPosterUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { t } from "./i18n.js";
 
@@ -86,7 +88,7 @@ function userRow(profile, actionsHTML) {
     <div class="avatar-wrap">${avatarHTML(profile)}${online ? '<span class="online-dot"></span>' : ""}</div>
     <div class="grow">
       <div class="list-name ellipsis">${esc(profile.name)}</div>
-      <div class="list-sub ellipsis">@${esc(profile.username)}${online ? ` · ${t("online")}` : profile.privacy?.showLastSeen === false ? "" : profile.lastSeen ? ` · ${esc(fmtAgo(profile.lastSeen))}` : ""}</div>
+      <div class="list-sub ellipsis">@${esc(profile.username)} · ${isPublicProfile(profile) ? t("Public profile") : t("Private profile")}${online ? ` · ${t("online")}` : profile.privacy?.showLastSeen === false ? "" : profile.lastSeen ? ` · ${esc(fmtAgo(profile.lastSeen))}` : ""}</div>
     </div>
     ${actionsHTML}
   </div>`;
@@ -127,17 +129,54 @@ export function openUserProfile(uid) {
       <button class="btn btn-danger btn-block" data-act="block" style="margin-top:10px">${t("Block karo")}</button>`;
   }
 
+  // Profile photo SABKO dikhti hai (dost ho ya na ho, profile
+  // private ho ya public). Cover/about/posts sirf tab, jab profile
+  // public ho ya dekhne wala dost/khud/admin ho.
+  const full = canViewFullProfile(p);
+  const theirPosts = full
+    ? state.posts.filter((post) => post.authorId === uid
+        && (isFriend || uid === state.user.uid || state.isAdmin || isPublicPost(post)))
+    : [];
+  const postRows = theirPosts.map((post) => `
+      <div class="profile-post">
+        <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}</div>
+        ${post.text ? `<div style="line-height:1.55;margin-top:4px">${esc(post.text)}</div>` : ""}
+        ${post.mediaType === "photo" && post.mediaUrl
+          ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 900))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
+          : post.mediaType === "video" && post.mediaUrl
+            ? `<video class="post-media" src="${esc(post.mediaUrl)}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata"></video>`
+            : ""}
+      </div>`).join("");
   const { root, close } = openModal(`
     <div style="text-align:center">
+      ${full && p.coverURL ? `<div class="cover profile-cover" style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"></div>` : ""}
       <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
       <div class="profile-name">${esc(p.name)}</div>
       <div class="muted">@${esc(p.username)}${online ? ` · ${t("online")}` : ""}</div>
+      <div class="muted small" style="margin-top:4px">${isPublicProfile(p)
+        ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
+      ${full ? `
       ${p.about ? `<p style="margin:12px 0 2px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
       ${p.bio ? `<p style="margin:6px 0;line-height:1.55">${esc(p.bio)}</p>` : ""}
       ${p.createdAt ? `<div class="muted small" style="margin:10px 0 18px">${esc(t("YARI par {time} se hai", { time: fmtAgo(p.createdAt) }))}</div>` : `<div style="margin-bottom:18px"></div>`}
+      ` : `
+      <div class="locked-profile">${icon("lock")}
+        <b>${t("Ye profile private hai.")}</b>
+        <span class="muted small">${t("Cover, about aur posts sirf doston ko dikhte hain. Friend request bhejo — accept hote hi sab dikhega.")}</span>
+      </div>`}
       ${actions}
+      ${full && uid !== state.user.uid ? `
+      <div class="section-title" style="text-align:left">${t("Posts ({count})", { count: theirPosts.length })}</div>
+      ${theirPosts.length ? `<div style="text-align:left">${postRows}</div>`
+        : `<div class="empty">${t("Abhi koi post nahi hai.")}</div>`}` : ""}
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>
     </div>`);
+  $$("[data-profile-post-media]", root).forEach((img) => {
+    img.onclick = () => {
+      const post = theirPosts.find((x) => x.id === img.dataset.profilePostMedia);
+      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName);
+    };
+  });
 
   const run = async (fn) => {
     try { await fn(); close(); state.refresh(); }

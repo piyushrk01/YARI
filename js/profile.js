@@ -156,6 +156,41 @@ function switchRowHTML(iconName, title, desc, settingPath, checked) {
       </div>`;
 }
 
+// Profile Public ya Private — user ke haath me. Photo hamesha
+// sabko dikhti hai; baaki (cover/about/posts) isi choice se chalta
+// hai. Nayi posts ka default bhi yahi choice hota hai; purani
+// posts apni purani visibility par rehti hain.
+export function openProfileVisibilityPicker() {
+  const current = getSettings().privacy?.profileVisibility === "public"
+    ? "public" : "private";
+  const options = [
+    { id: "public", icon: "globe", title: t("Public profile"),
+      desc: t("Koi bhi logged-in user aapka cover, about aur public posts dekh sakta hai. Nayi post ka default bhi Public hoga.") },
+    { id: "private", icon: "lock", title: t("Private profile"),
+      desc: t("Sirf dost cover, about aur posts dekh sakte hain. Baaki users ko sirf photo, naam aur username dikhega. Nayi post ka default Sirf dost hoga.") },
+  ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("eye")} ${t("Profile kaun dekh sakta hai?")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:8px">
+      ${t("Profile photo hamesha sabko dikhegi — dost ho ya na ho. Baaki cheezein aapki is choice se chalengi. Ye badalne se purani posts nahi badlengi, sirf nayi posts ka default badlega.")}
+    </p>
+    ${options.map((o) => `
+      <button class="setting-row" data-vis-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.title)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-vis-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.visPick;
+    if (value === current) { close(); return; }
+    await updateSettings(state.user?.uid, { privacy: { profileVisibility: value } });
+    close();
+    state.refresh();
+    toast(value === "public" ? t("Profile public ho gayi!") : t("Profile private ho gayi!"));
+  });
+}
+
 export function renderProfile(el) {
   const p = state.profile;
   const settings = getSettings();
@@ -178,6 +213,8 @@ export function renderProfile(el) {
         ${avatarHTML(p, "lg")}
         <div class="profile-name">${esc(p.name)}</div>
         <div class="muted">@${esc(p.username)}</div>
+        <div class="muted small" style="margin-top:4px">${settings.privacy?.profileVisibility === "public"
+          ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</div>
         ${p.about ? `<p style="margin-top:10px;line-height:1.55"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
         ${p.bio ? `<p style="margin-top:6px;line-height:1.55">${esc(p.bio)}</p>` : ""}
         <div class="profile-stats">
@@ -203,6 +240,10 @@ export function renderProfile(el) {
 
     <div class="section-title">${t("Privacy")}</div>
     <div class="card">
+      <button class="setting-row" data-profile-visibility>${icon(settings.privacy?.profileVisibility === "public" ? "globe" : "lock")}
+        <span class="grow"><b>${t("Profile kaun dekh sakta hai?")}</b><br><span class="muted small">${settings.privacy?.profileVisibility === "public"
+          ? t("Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.")
+          : t("Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
       ${switchRowHTML("eye", t("Last seen dikhao"),
         t("Band karne par doston ko online/last seen nahi dikhega"),
         "privacy.showLastSeen", settings.privacy.showLastSeen)}
@@ -295,6 +336,7 @@ export function renderProfile(el) {
   $("[data-wallpaper-picker]", el).onclick = () => openWallpaperPicker(appearanceDeps);
   $("[data-font-picker]", el).onclick = () => openFontPicker(appearanceDeps);
   $("[data-disappearing-picker]", el).onclick = openDisappearingPicker;
+  $("[data-profile-visibility]", el).onclick = openProfileVisibilityPicker;
   const adminBtn = $("[data-admin-panel]", el);
   if (adminBtn) adminBtn.onclick = () => state.navigate("admin");
   // Saare switches ek hi raaste se: updateSettings device + account
@@ -500,7 +542,7 @@ function openAbout() {
   openModal(`
     <div class="modal-title">${t("YARI ke baare me")}</div>
     <p style="line-height:1.65;margin-bottom:12px">
-      ${t("YARI doston ke liye private social app hai — private chat, group chat, photo/video/file, doston ki feed aur 24 ghante ki stories. Ye Chrome me chalta hai, home screen par shortcut bana kar app ki tarah use kar sakte ho.")}
+      ${t("YARI doston ke liye social app hai — private chat, group chat, photo/video/file, feed aur 24 ghante ki stories. Profile photo sabko dikhti hai; profile Public ya Private rakhna aapke haath me hai, aur har post bhi Public ya sirf doston ke liye ho sakti hai. Ye Chrome me chalta hai, home screen par shortcut bana kar app ki tarah use kar sakte ho.")}
     </p>
     <div class="section-title" style="margin-top:6px">${t("Saaf-saaf seemayein")}</div>
     <ul class="setup-steps">
