@@ -1,1 +1,32 @@
-{"background_color":"#101014","description":"YARI: doston ke liye private chat, photo, video, groups, feed aur stories.","display":"standalone","icons":[{"purpose":"any","sizes":"192x192","src":"icons/icon-192.png","type":"image/png"},{"purpose":"any","sizes":"512x512","src":"icons/icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"icons/icon-maskable-512.png","type":"image/png"}],"lang":"hi","name":"YARI — Doston ke liye private app","orientation":"portrait","scope":"./","short_name":"YARI","start_url":"./index.html","theme_color":"#6d28d9"}
+{
+  "background_color": "#101014",
+  "description": "YARI: private chat, photos, videos, groups, feed and stories for friends.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icons/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "lang": "en",
+  "name": "YARI — Private app for friends",
+  "orientation": "portrait",
+  "scope": "./",
+  "short_name": "YARI",
+  "start_url": "./index.html",
+  "theme_color": "#6d28d9"
+}

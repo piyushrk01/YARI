@@ -1,12 +1,11 @@
 <!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <title>YARI — Doston ke liye private app</title>
-  <meta name="description" content="YARI: doston ke liye private chat, photo, video, groups, feed aur stories. Chrome me kholo, home screen par shortcut banao." />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101014" />
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f7fa" />
+  <title>YARI — Private app for friends</title>
+  <meta name="description" content="YARI: private chat, photos, videos, groups, feed and stories for friends. Open in Chrome and add it to your home screen." />
+  <meta name="theme-color" content="#101014" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
@@ -16,13 +15,26 @@
   <meta name="apple-mobile-web-app-title" content="YARI" />
   <link rel="stylesheet" href="css/styles.css" />
   <script>
-    // Theme flash rokne ke liye: saved theme pehle hi laga do.
+    // Theme/language flash rokne ke liye: saved pasand pehle hi laga do.
+    // Default language English hai; saved choice logout ke baad bhi rehti hai.
     (function () {
+      var THEMES = ["midnight", "ocean", "sunset", "forest", "pearl", "rose"];
       try {
         var t = localStorage.getItem("yari-theme");
-        if (!t) t = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        if (t === "dark") t = "midnight";
+        if (t === "light") t = "pearl";
+        if (THEMES.indexOf(t) < 0) {
+          t = window.matchMedia("(prefers-color-scheme: light)").matches ? "pearl" : "midnight";
+        }
         document.documentElement.dataset.theme = t;
-      } catch (e) { document.documentElement.dataset.theme = "dark"; }
+        var lang = localStorage.getItem("yari-language");
+        if (["en", "hi", "hinglish"].indexOf(lang) < 0) {
+          try { lang = (JSON.parse(localStorage.getItem("yari-settings") || "{}") || {}).language; } catch (e2) {}
+        }
+        if (["en", "hi", "hinglish"].indexOf(lang) < 0) lang = "en";
+        document.documentElement.lang = lang === "hi" ? "hi" : lang === "hinglish" ? "hi-Latn" : "en";
+        document.documentElement.dataset.lang = lang;
+      } catch (e) { document.documentElement.dataset.theme = "midnight"; }
     })();
   </script>
 </head>
@@ -31,9 +43,18 @@
   <div id="splash" class="splash" aria-hidden="true">
     <img src="icons/icon-192.png" alt="" class="splash-logo" />
     <div class="splash-name">YARI</div>
-    <div class="splash-tag">Doston ke liye, doston ke saath</div>
+    <div class="splash-tag" id="splash-tag">For friends, with friends</div>
     <div class="spinner" role="status" aria-label="Loading"></div>
   </div>
+
+  <script>
+    // Splash tagline saved language me (default English).
+    (function () {
+      var tags = { en: "For friends, with friends", hi: "दोस्तों के लिए, दोस्तों के साथ", hinglish: "Doston ke liye, doston ke saath" };
+      var el = document.getElementById("splash-tag");
+      if (el) el.textContent = tags[document.documentElement.dataset.lang] || tags.en;
+    })();
+  </script>
 
   <!-- Firebase setup pending screen (jab config placeholder ho) -->
   <main id="setup-screen" class="auth-wrap hidden"></main>
@@ -58,7 +79,7 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
   <noscript>
-    <div style="padding:24px;font-family:sans-serif">YARI chalane ke liye browser me JavaScript on karna padega.</div>
+    <div style="padding:24px;font-family:sans-serif">YARI needs JavaScript enabled in your browser. / YARI चलाने के लिए ब्राउज़र में JavaScript ऑन करना होगा।</div>
   </noscript>
 
   <script type="module" src="js/app.js"></script>

@@ -8,7 +8,7 @@
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
 
-const SHELL_CACHE = "yari-shell-v2";
+const SHELL_CACHE = "yari-shell-v4";
 const SDK_CACHE = "yari-sdk-v1";
 const MEDIA_CACHE = "yari-media-v1";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
@@ -31,6 +31,12 @@ const SHELL = [
   "./js/profile.js",
   "./js/local-data.js",
   "./js/main.js",
+  "./js/media-config.js",
+  "./js/media.js",
+  "./js/themes.js",
+  "./js/admin.js",
+  "./js/i18n.js",
+  "./js/settings.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-maskable-512.png",
@@ -74,12 +80,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Dekhi hui photos (Firebase Storage se aayi images): device par
-  // cache karo taaki offline bhi dikhein. Cache ki chaabi me download
-  // token (query string) NAHI rakha jata — sirf file ka path rakha hai.
+  // Dekhi hui photos (Cloudinary se aayi images): device par cache
+  // karo taaki offline bhi dikhein. Cache ki chaabi me query string
+  // NAHI rakha jata — sirf file ka path rakha hai.
   const isStorageImage =
     request.destination === "image" &&
-    (url.hostname === "firebasestorage.googleapis.com" ||
+    (url.hostname === "res.cloudinary.com" ||
+     url.hostname === "firebasestorage.googleapis.com" ||
      url.hostname === "storage.googleapis.com");
   if (isStorageImage) {
     const cacheKey = new Request(url.origin + url.pathname);
@@ -114,7 +121,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Baaki saari Firebase/Google API calls (auth, Firestore, Storage
+  // Baaki saari Firebase/Google/Cloudinary API calls (auth, Firestore, upload
   // upload/download API): cache bilkul nahi, seedha network.
   if (
     url.hostname.endsWith("googleapis.com") ||
