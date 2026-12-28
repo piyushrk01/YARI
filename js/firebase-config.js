@@ -9,12 +9,12 @@
 // ============================================================
 
 export const firebaseConfig = {
-  apiKey: "PASTE_YOUR_API_KEY",
-  authDomain: "PASTE_YOUR_PROJECT.firebaseapp.com",
-  projectId: "PASTE_YOUR_PROJECT_ID",
-  storageBucket: "PASTE_YOUR_PROJECT.appspot.com",
-  messagingSenderId: "PASTE_YOUR_SENDER_ID",
-  appId: "PASTE_YOUR_APP_ID",
+  apiKey: "AIzaSyAo7riHMVlee5R43ek16pjcYzNHOdp6xF4",
+  authDomain: "yari-7c81d.firebaseapp.com",
+  projectId: "yari-7c81d",
+  storageBucket: "yari-7c81d.firebasestorage.app",
+  messagingSenderId: "31902480545",
+  appId: "1:31902480545:web:b808fb7415159cdb6958e0",
 };
 
 // Jab tak upar placeholder values hain, app setup screen dikhayega.

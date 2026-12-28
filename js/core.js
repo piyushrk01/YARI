@@ -51,7 +51,9 @@ export function isOnline(profile) {
   if (!profile) return false;
   if (profile.privacy?.showLastSeen === false && profile.uid !== state.user?.uid) return false;
   const t = toMillis(profile.lastSeen);
-  return t > 0 && Date.now() - t < 2 * 60 * 1000;
+  // Presence heartbeat har 5 minute me jata hai (free plan par writes
+  // bachane ke liye), isliye "online" ki seema 6 minute rakhi hai.
+  return t > 0 && Date.now() - t < 6 * 60 * 1000;
 }
 
 export function toMillis(ts) {
@@ -163,7 +165,10 @@ export async function notify(toUid, type, title, body, refId = "") {
   } catch (e) { console.warn("notification fail", e); }
 }
 
-export const LIMITS = { photo: 10 * 1024 * 1024, video: 50 * 1024 * 1024, file: 25 * 1024 * 1024 };
+// Free (Spark) plan ke hisaab se limits. Photo upload se pehle device
+// par compress ho jati hai, isliye raw photo ki limit thodi zyada hai;
+// asal upload aam taur par kuch sau KB ka hota hai.
+export const LIMITS = { photo: 15 * 1024 * 1024, video: 20 * 1024 * 1024, file: 10 * 1024 * 1024 };
 
 export function mediaKind(file) {
   if (file.type.startsWith("image/")) return "photo";
@@ -175,15 +180,90 @@ export function validateFile(file) {
   const kind = mediaKind(file);
   if (file.size > LIMITS[kind]) {
     const label = kind === "photo" ? "Photo" : kind === "video" ? "Video" : "File";
-    throw new Error(`${label} bahut badi hai. Limit ${fmtSize(LIMITS[kind])} hai, ye file ${fmtSize(file.size)} ki hai.`);
+    const tip = kind === "video"
+      ? " Chhota video bhejo — free storage jaldi bhar jata hai."
+      : kind === "file"
+        ? " Chhoti file bhejo — free storage ke liye ye limit hai."
+        : "";
+    throw new Error(`${label} bahut badi hai. Limit ${fmtSize(LIMITS[kind])} hai, ye file ${fmtSize(file.size)} ki hai.${tip}`);
   }
   return kind;
 }
 
+// Photo ko device par hi chhota karo (free storage + doston ka data
+// bachane ke liye): sabse badi side maxDim tak, WebP/JPEG quality ~0.8.
+// GIF/SVG waise hi rehte hain (animation/vector kharab na ho). Agar
+// compressed file original se badi nikle ya kuch fail ho, to original
+// file hi wapas milti hai — user ko kuch extra nahi dikhta.
+export async function compressImage(file, maxDim = 1600) {
+  if (!file?.type?.startsWith("image/")) return file;
+  if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
+  try {
+    let bitmap = null;
+    let width = 0, height = 0;
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      } catch (_) {
+        bitmap = await createImageBitmap(file);
+      }
+      width = bitmap.width; height = bitmap.height;
+    } else {
+      const url = URL.createObjectURL(file);
+      try {
+        bitmap = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = url;
+        });
+        width = bitmap.naturalWidth; height = bitmap.naturalHeight;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (!width || !height) return file;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+
+    const toBlob = (type) => new Promise((resolve) =>
+      canvas.toBlob(resolve, type, 0.8));
+    // WebP transparency bhi rakhta hai aur chhota bhi hota hai. Browser
+    // WebP na bana paye to PNG (transparency wali) ya JPEG.
+    let blob = await toBlob("image/webp");
+    if (!blob || blob.type !== "image/webp") {
+      blob = await toBlob(file.type === "image/png" ? "image/png" : "image/jpeg");
+    }
+    if (!blob || blob.size >= file.size) return file;
+    const ext = blob.type === "image/webp" ? ".webp"
+      : blob.type === "image/png" ? ".png" : ".jpg";
+    const name = String(file.name || "photo").replace(/\.[^.]*$/, "") + ext;
+    const out = new File([blob], name, { type: blob.type, lastModified: Date.now() });
+    out._yariCompressed = true;
+    return out;
+  } catch (_) {
+    return file;
+  }
+}
+
+// Upload se pehle ki taiyaari: photo hai to compress, baaki waise hi.
+export async function prepareUpload(file, { maxDim = 1600 } = {}) {
+  if (file?._yariCompressed) return file;
+  return compressImage(file, maxDim);
+}
+
 // Storage me upload + progress callback (0-100). Download URL return karta hai.
-export function uploadFile(path, file, onProgress) {
+// Photo yahan bhi compress hoti hai, taaki koi upload point choot na jaye.
+export async function uploadFile(path, file, onProgress, opts) {
+  const prepared = await prepareUpload(file, opts);
   return new Promise((resolve, reject) => {
-    const task = uploadBytesResumable(ref(storage, path), file, { contentType: file.type });
+    const task = uploadBytesResumable(ref(storage, path), prepared, { contentType: prepared.type });
     task.on("state_changed",
       (snap) => onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100)),
       (err) => reject(new Error(friendlyError(err))),

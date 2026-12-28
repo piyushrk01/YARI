@@ -10,7 +10,8 @@ import {
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtTime, fmtAgo, fmtSize, dmId,
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
-  friendlyError, icon, validateFile, mediaKind, uploadFile, safeFileName,
+  friendlyError, icon, validateFile, mediaKind, uploadFile, prepareUpload,
+  safeFileName,
   toMillis,
 } from "./core.js";
 
@@ -78,6 +79,9 @@ export async function sendMessage(conv, { text = "", type = "text", mediaUrl = "
   const muted = new Set(conv.mutedBy || []);
   for (const member of conv.members) {
     if (member === me || muted.has(member)) continue;
+    // Jo dost abhi online hai use message app me turant dikhega —
+    // uske liye alag notification document banana free writes ki barbadi hai.
+    if (isOnline(state.users.get(member))) continue;
     const title = conv.type === "group"
       ? `${conv.name} me naya message`
       : `${state.profile.name} ka message`;
@@ -196,8 +200,9 @@ export function openCreateGroup() {
       const photo = $("[data-g-photo]", root).files[0];
       if (photo) {
         validateFile(photo);
+        const prepared = await prepareUpload(photo, { maxDim: 512 });
         const url = await uploadFile(
-          `conversations/${convRef.id}/${state.user.uid}_${Date.now()}_${safeFileName(photo.name)}`, photo);
+          `conversations/${convRef.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
         await updateDoc(convRef, { photoURL: url });
       }
       for (const uid of selected) {
@@ -281,7 +286,7 @@ function drawRoomShell() {
     </div>
     <div data-pinned></div>
     <div class="chat-search hidden" data-search-bar>
-      <input class="input" data-search-input placeholder="Is chat me message dhundho…" />
+      <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="Is chat me message dhundho…" />
     </div>
     <div class="messages" data-messages></div>
     <div class="typing-line" data-typing></div>
@@ -290,7 +295,7 @@ function drawRoomShell() {
     <div class="composer-bar" data-composer>
       <button class="icon-btn attach-btn" data-attach aria-label="Photo, video ya file bhejo">${icon("plus")}</button>
       <button class="icon-btn attach-btn" data-emoji aria-label="Emoji">${icon("heart")}</button>
-      <textarea data-input rows="1" placeholder="Message likho…">${esc(draft)}</textarea>
+      <textarea data-input rows="1" autocomplete="off" autocapitalize="sentences" enterkeyhint="enter" placeholder="Message likho…">${esc(draft)}</textarea>
       <button class="send-btn" data-send aria-label="Bhejo">${icon("send")}</button>
     </div>`;
 
@@ -358,7 +363,7 @@ function subscribeRoom() {
   const convId = room.convId;
   const msgQuery = query(
     collection(db, "conversations", convId, "messages"),
-    orderBy("createdAt", "asc"), limitToLast(300));
+    orderBy("createdAt", "asc"), limitToLast(150));
   room.unsubs.push(onSnapshot(msgQuery, (snap) => {
     if (!room || room.convId !== convId) return;
     room.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -447,14 +452,17 @@ async function markMessagesRead() {
 function sendTyping() {
   if (!room) return;
   const now = Date.now();
-  if (now - room.lastTypingSent > 2500) {
+  if (now - room.lastTypingSent > 4000) {
     room.lastTypingSent = now;
     setDoc(doc(db, "conversations", room.convId, "typing", state.user.uid), {
       uid: state.user.uid, at: serverTimestamp(),
     }).catch(() => {});
   }
   clearTimeout(room.typingTimer);
-  room.typingTimer = setTimeout(clearTyping, 3500);
+  // Typing band hone par document delete nahi karte (free writes/deletes
+  // bachane ke liye) — dusri taraf 6 second purana typing khud chhup
+  // jata hai. Delete sirf message bhejne / chat band karne par hota hai.
+  room.typingTimer = setTimeout(() => { if (room) room.lastTypingSent = 0; }, 6000);
 }
 function clearTyping() {
   if (!room) return;
@@ -688,7 +696,7 @@ function openAttachMenu() {
       <button class="btn btn-ghost" data-pick="*" data-multiple="1" style="flex-direction:column;padding:18px 6px">${icon("file")} File</button>
     </div>
     <p class="muted small" style="margin-top:14px;line-height:1.55">
-      Limit: photo 10 MB, video 50 MB, file 25 MB. Photo ek saath kai bhej sakte ho.
+      Photo bhejne se pehle khud chhoti ho jati hai (15 MB tak ki photo chalegi). Video 20 MB aur file 10 MB tak — chhote video bhejo, free storage hai. Photo ek saath kai bhej sakte ho.
       Camera se photo lene ke liye Photo dabao — phone camera ka option bhi dega.
     </p>
     <input type="file" data-file-input class="hidden" />`);
@@ -743,14 +751,15 @@ async function uploadAndSend(valid, caption) {
         holder.innerHTML = `<div class="upload-bar">Upload ho raha hai: ${esc(file.name)} (${i + 1}/${valid.length})
           <div class="progress"><div data-progress style="width:0%"></div></div></div>`;
       }
-      const path = `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(file.name)}`;
-      const url = await uploadFile(path, file, (pct) => {
+      const prepared = await prepareUpload(file);
+      const path = `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`;
+      const url = await uploadFile(path, prepared, (pct) => {
         const bar = holder?.querySelector("[data-progress]");
         if (bar) bar.style.width = pct + "%";
       });
       await sendMessage(conv, {
         text: i === 0 ? caption : "", type: kind, mediaUrl: url,
-        fileName: file.name, fileSize: file.size,
+        fileName: prepared.name, fileSize: prepared.size,
         replyTo: i === 0 ? room.replyTo : null,
       });
     }
@@ -960,8 +969,9 @@ function openEditGroup(conv) {
       const photo = $("[data-e-photo]", root).files[0];
       if (photo) {
         validateFile(photo);
+        const prepared = await prepareUpload(photo, { maxDim: 512 });
         updates.photoURL = await uploadFile(
-          `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(photo.name)}`, photo);
+          `conversations/${conv.id}/${state.user.uid}_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
       }
       await updateDoc(doc(db, "conversations", conv.id), updates);
       toast("Group update ho gaya.");

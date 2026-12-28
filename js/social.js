@@ -3,12 +3,13 @@
 
 import {
   db, collection, doc, addDoc, updateDoc, deleteDoc, query, orderBy,
-  onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
+  limitToLast, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
-  icon, validateFile, mediaKind, uploadFile, safeFileName, toMillis,
+  icon, validateFile, mediaKind, uploadFile, prepareUpload, safeFileName,
+  toMillis,
 } from "./core.js";
 import { ensureDM, sendMessage, convTitle } from "./chat.js";
 import { openUserProfile } from "./friends.js";
@@ -99,8 +100,9 @@ export function openStoryComposer() {
       if (file) {
         mediaType = validateFile(file);
         if (mediaType === "file") throw new Error("Story me sirf photo ya video chalega.");
+        const prepared = await prepareUpload(file, { maxDim: 1280 });
         mediaUrl = await uploadFile(
-          `stories/${state.user.uid}/${Date.now()}_${safeFileName(file.name)}`, file);
+          `stories/${state.user.uid}/${Date.now()}_${safeFileName(prepared.name)}`, prepared);
       }
       await addDoc(collection(db, "stories"), {
         authorId: state.user.uid,
@@ -287,9 +289,10 @@ export function bindFeedComposer(root) {
       if (composerFile) {
         mediaType = mediaKind(composerFile);
         status.textContent = "Upload ho raha hai… 0%";
+        const prepared = await prepareUpload(composerFile);
         mediaUrl = await uploadFile(
-          `posts/${state.user.uid}/${Date.now()}_${safeFileName(composerFile.name)}`,
-          composerFile,
+          `posts/${state.user.uid}/${Date.now()}_${safeFileName(prepared.name)}`,
+          prepared,
           (pct) => { status.textContent = `Upload ho raha hai… ${pct}%`; });
       }
       await addDoc(collection(db, "posts"), {
@@ -435,7 +438,7 @@ function toggleComments(postId, root) {
       <button class="btn btn-primary btn-sm" type="submit">Bhejo</button>
     </form>`;
   const listEl = holder.querySelector("[data-comments-list]");
-  const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"));
+  const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"), limitToLast(200));
   const unsub = onSnapshot(q, (snap) => {
     const comments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     // Top-level comments aur unke replies alag karo.

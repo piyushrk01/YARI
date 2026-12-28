@@ -11,6 +11,17 @@ window.addEventListener("beforeinstallprompt", (e) => {
   window.__yariInstallPrompt = e;
 });
 
+// Phone keyboard khulne par chat composer keyboard ke peeche na chhupe:
+// visual viewport ki asal height CSS variable me rakho (iOS Safari ke liye
+// khaas taur par, jahan fixed elements keyboard ke upar nahi uthte).
+function syncVisualViewport() {
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  document.documentElement.style.setProperty("--vvh", h + "px");
+}
+syncVisualViewport();
+if (window.visualViewport) window.visualViewport.addEventListener("resize", syncVisualViewport);
+window.addEventListener("orientationchange", () => setTimeout(syncVisualViewport, 150));
+
 // Service worker (offline app shell + installable).
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

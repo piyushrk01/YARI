@@ -34,6 +34,7 @@ const NAV = [
 ];
 
 let heartbeat = null;
+let presenceHandler = null;
 
 export function startApp() {
   state.navigate = navigate;
@@ -86,6 +87,10 @@ function teardownSubscriptions() {
   state.unsubscribers.forEach((u) => { try { u(); } catch (_) {} });
   state.unsubscribers = [];
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+  if (presenceHandler) {
+    document.removeEventListener("visibilitychange", presenceHandler);
+    presenceHandler = null;
+  }
   state.users = new Map();
   state.friends = new Set();
   state.requestsIn = [];
@@ -94,6 +99,15 @@ function teardownSubscriptions() {
   state.posts = [];
   state.stories = [];
   state.notifications = [];
+}
+
+
+// Profile ka woh hissa jo screen par dikhta hai (lastSeen chhod kar) —
+// heartbeat par faltu re-render rokne ke liye.
+function profileSignature(p) {
+  if (!p) return "";
+  const { lastSeen, ...rest } = p;
+  return JSON.stringify(rest);
 }
 
 function subscribeAll(uid) {
@@ -113,44 +127,54 @@ function subscribeAll(uid) {
         if (!profileLoaded) reject(new Error("Profile nahi mili. Dobara login karke dekho, ya admin se kaho."));
         return;
       }
+      const prev = state.profile;
       state.profile = { id: snap.id, ...snap.data() };
       state.users.set(uid, state.profile);
       if (!profileLoaded) {
         profileLoaded = true;
         showApp();
         resolve();
-      } else {
+      } else if (profileSignature(prev) !== profileSignature(state.profile)) {
+        // Sirf lastSeen badla ho (heartbeat) to poora view dobara mat banao.
         rerender();
       }
     });
 
-    // Saare users (search / naam / photo ke liye).
-    sub(query(collection(db, "users"), limit(1000)), (snap) => {
-      snap.docs.forEach((d) => state.users.set(d.id, { id: d.id, ...d.data() }));
-      rerender();
+    // Saare users (search / naam / photo ke liye). Free plan ke liye
+    // limit rakhi hai — dost-circle ke liye 500 kaafi hai.
+    sub(query(collection(db, "users"), limit(500)), (snap) => {
+      let changed = false;
+      snap.docs.forEach((d) => {
+        const next = { id: d.id, ...d.data() };
+        if (profileSignature(state.users.get(d.id)) !== profileSignature(next)) changed = true;
+        state.users.set(d.id, next);
+      });
+      // Kisi ka sirf lastSeen badla ho to re-render ki zaroorat nahi —
+      // online dot agle kisi render par taaza ho jayega.
+      if (changed) rerender();
     });
 
     // Dosti
-    sub(query(collection(db, "friendships"), where("users", "array-contains", uid)), (snap) => {
+    sub(query(collection(db, "friendships"), where("users", "array-contains", uid), limit(500)), (snap) => {
       state.friends = new Set(
         snap.docs.flatMap((d) => d.data().users).filter((u) => u !== uid));
       rerender();
     });
 
     // Friend requests (aayi hui + bheji hui)
-    sub(query(collection(db, "friendRequests"), where("to", "==", uid)), (snap) => {
+    sub(query(collection(db, "friendRequests"), where("to", "==", uid), limit(100)), (snap) => {
       state.requestsIn = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
       rerender();
     });
-    sub(query(collection(db, "friendRequests"), where("from", "==", uid)), (snap) => {
+    sub(query(collection(db, "friendRequests"), where("from", "==", uid), limit(100)), (snap) => {
       state.requestsOut = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
       rerender();
     });
 
     // Chats + groups
-    sub(query(collection(db, "conversations"), where("members", "array-contains", uid)), (snap) => {
+    sub(query(collection(db, "conversations"), where("members", "array-contains", uid), limit(200)), (snap) => {
       state.conversations = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       rerender();
       if (isChatOpen()) refreshRoomHeader();
@@ -161,29 +185,36 @@ function subscribeAll(uid) {
     // yahin client par ho jati hai.
     const byNewest = (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt);
     sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
-      limit(200)), (snap) => {
+      limit(100)), (snap) => {
       state.posts = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 60);
       rerender();
     });
     sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
-      limit(200)), (snap) => {
+      limit(100)), (snap) => {
       state.stories = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest);
       rerender();
     });
     sub(query(collection(db, "notifications"), where("to", "==", uid),
-      limit(200)), (snap) => {
+      limit(100)), (snap) => {
       state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
       rerender();
     });
 
-    // Presence heartbeat (online / last seen)
-    const ping = () => updateDoc(doc(db, "users", uid),
-      { lastSeen: serverTimestamp() }).catch(() => {});
+    // Presence heartbeat (online / last seen). Free plan par har write
+    // ginna padta hai, isliye 5 minute me ek baar, aur sirf jab app
+    // screen par dikh raha ho. "Online" ki seema core.js me 6 minute hai.
+    let lastPing = 0;
+    const ping = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastPing < 60 * 1000) return;
+      lastPing = Date.now();
+      updateDoc(doc(db, "users", uid),
+        { lastSeen: serverTimestamp() }).catch(() => {});
+    };
     ping();
-    heartbeat = setInterval(ping, 60 * 1000);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") ping();
-    });
+    heartbeat = setInterval(ping, 5 * 60 * 1000);
+    presenceHandler = ping;
+    document.addEventListener("visibilitychange", presenceHandler);
   });
 }
 

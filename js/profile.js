@@ -7,7 +7,7 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, toast, openModal, friendlyError,
-  icon, validateFile, uploadFile, safeFileName,
+  icon, validateFile, uploadFile, prepareUpload, safeFileName,
 } from "./core.js";
 import { logout, usernameToEmail } from "./auth.js";
 import {
@@ -166,13 +166,15 @@ function openEditProfile() {
       const cover = $("[data-p-cover]", root).files[0];
       if (photo) {
         validateFile(photo);
+        const prepared = await prepareUpload(photo, { maxDim: 512 });
         updates.photoURL = await uploadFile(
-          `users/${state.user.uid}/profile_${Date.now()}_${safeFileName(photo.name)}`, photo);
+          `users/${state.user.uid}/profile_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
       }
       if (cover) {
         validateFile(cover);
+        const prepared = await prepareUpload(cover, { maxDim: 1280 });
         updates.coverURL = await uploadFile(
-          `users/${state.user.uid}/cover_${Date.now()}_${safeFileName(cover.name)}`, cover);
+          `users/${state.user.uid}/cover_${Date.now()}_${safeFileName(prepared.name)}`, prepared);
       }
       await updateDoc(doc(db, "users", state.user.uid), updates);
       toast("Profile update ho gayi.");
@@ -310,7 +312,7 @@ function openAbout() {
       <li>Voice/video calling is version me nahi hai.</li>
       <li>Password bhool jao to email recovery nahi hai (login username se hota hai);
           admin ko Firebase Console se reset karna padega.</li>
-      <li>Photo 10 MB, video 50 MB, file 25 MB tak bhej sakte ho.</li>
+      <li>Photo bhejne se pehle khud chhoti ho jati hai (15 MB tak ki photo chalegi). Video 20 MB aur file 10 MB tak bhej sakte ho — free storage hai, chhote video bhejo.</li>
     </ul>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:8px">Band karo</button>`);
 }

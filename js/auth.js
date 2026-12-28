@@ -110,7 +110,7 @@ export function renderAuthScreen() {
         </div>` : ""}
         <div class="field">
           <label for="f-username">Username</label>
-          <input class="input" id="f-username" autocomplete="username" autocapitalize="none"
+          <input class="input" id="f-username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
                  placeholder="Jaise: aarav_07" required />
           ${mode === "signup" ? `<div class="hint">Har username sirf ek hi banda le sakta hai. 3-20 characters, letters/numbers/./_</div>` : ""}
         </div>
@@ -119,7 +119,7 @@ export function renderAuthScreen() {
           <div class="input-wrap">
             <input class="input" id="f-password" type="password"
                    autocomplete="${mode === "signup" ? "new-password" : "current-password"}"
-                   placeholder="Apna password" required />
+                   placeholder="Apna password" enterkeyhint="go" required />
             <button type="button" class="pw-toggle" data-pw-toggle>Dikhao</button>
           </div>
           ${mode === "signup" ? `<div class="hint">Kuch bhi password rakh sakte ho — letters, numbers, symbols. Bas kam se kam 6 characters ho (ye Firebase ki shart hai), sirf 4 digit wali pabandi nahi hai.</div>` : ""}
