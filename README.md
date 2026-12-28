@@ -498,6 +498,12 @@ js/themes.js                6 themes ki list aur apply logic
 js/appearance.js            Chat wallpapers, fonts, gallery photo crop,
                             device-local photo store (IndexedDB)
 js/i18n.js                  Language system: English (default) / Hindi / Hinglish
+js/version.js               App version (semver) + build date
+js/update.js                Smooth update banner (reload sirf user ke tap par)
+js/safety.js                Error safety net (blank screen kabhi nahi)
+version.json                Live version check ke liye (kabhi cache nahi hota)
+scripts/backup-release.sh   Release ka backup zip banata hai
+scripts/health-check.sh     Live site + version verify karta hai
 js/settings.js              Settings jo hamesha save rehti hain (device + account)
 js/local-data.js            Device data: usage, export, clear
 js/firebase-config.js       Apne Firebase project ki config
@@ -628,6 +634,69 @@ chalega, media par setup-pending message aayega.
   write fail ho to legacy field me likh deta hai, migration baad me
   scrub kar deti hai) — lekin asal suraksha rules publish hone par
   hi lagegi.
+
+## Update & Rollback (update bina dikkat, dikkat aye to wapas)
+
+User ko update kabhi zabardasti nahi milta: naya version background
+me download hota hai, banner aata hai ("Naya version aa gaya hai —
+Refresh karo"), aur reload sirf user ke tap par hota hai. Chat type
+karte waqt auto-reload kabhi nahi hota, aur reload se settings,
+drafts aur offline chat (localStorage/IndexedDB) safe rehte hain.
+Naya version download/install fail ho jaye to purana version bina
+dikkat chalta rehta hai — aadha update kabhi live nahi hota
+(service worker ka shell cache atomic hai). Koi JS galti ho to app
+blank nahi hota: dostana message + Refresh button dikhta hai, aur
+boot par ek baar auto-reload hota hai (loop protection ke saath).
+
+### Release checklist (har update se pehle)
+
+1. Local test: app kholo, login, chat, post, story — sab chal raha ho.
+   `node --check` saari JS par, i18n keys teeno language me.
+2. Version bump: `js/version.js` aur `version.json` dono me naya
+   version (semver) + build date. Settings → Account me version
+   dikhta hai.
+3. `sw.js` ka `SHELL_CACHE` bump karo (v16 → v17 …). Nayi JS file
+   jodi ho to SHELL list me bhi dalo.
+4. Backup banao: `scripts/backup-release.sh` — version ke naam ka
+   zip `~/workspace/your_files/yari/releases/` me ban jayega.
+5. Rules badli hon to order: pehle Firestore rules publish karo
+   (purana app nayi rules ke saath chal sakta hai — naye fields
+   optional rakho), phir files upload karo. Sirf JS badla ho to
+   seedha upload.
+6. GitHub par files upload karo (folder structure same rakho).
+7. Verify: `scripts/health-check.sh` chalao — live files 200 aur
+   live version local version se match hona chahiye. Phir phone par
+   app khol kar banner/refresh aur main flows check karo.
+
+### Rollback (update me dikkat aye to)
+
+1. Sabse aasan: GitHub repo me **Commits** kholo, kharab commit par
+   **Revert** karo (ya pichle sahi commit ki files dobara upload
+   karo). Backup zip se bhi wahi files mil jayengi.
+2. Rollback me version peeche mat karo — `js/version.js` +
+   `version.json` me version ek patch aage badha do (jaise 1.1.1)
+   aur `SHELL_CACHE` phir bump karo, taaki users ko "naya version"
+   banner mile aur wo sahi code par aa jayein.
+3. Rules bhi badli thi to Firebase Console me purani rules dobara
+   Publish karo (backup zip ki `firestore.rules`).
+4. `scripts/health-check.sh` se verify karo ki live version aur
+   files sahi hain, phir phone par test karo.
+5. User ka data rollback se nahi udta: chats/posts Firestore me
+   hain, settings/drafts device par — code hi wapas jata hai.
+
+### Backward compatibility ke niyam (naya field jodte waqt)
+
+- Naya data field hamesha **optional** rakho; purane documents me
+  wo field nahi hoga.
+- `js/core.js` ke normalize functions (`normalizeConversation`,
+  `normalizePost`, `normalizeStory`, `normalizeMessage`) me naye
+  field ka default do — data load hote hi wahi se guzarta hai.
+- UI me naye field ko `?.` ya `|| default` ke saath padho; array
+  field ke liye `asArray()` use karo.
+- Firestore rules me naya field optional rakho (required karne se
+  purana cached app post/message bhejna band kar dega).
+- Field hatana ho to pehle ek release me sirf likhna band karo,
+  agle release me padhna band karo — ek saath dono kabhi nahi.
 
 ## Roadmap ideas
 

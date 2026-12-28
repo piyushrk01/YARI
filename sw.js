@@ -8,7 +8,7 @@
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
 
-const SHELL_CACHE = "yari-shell-v15";
+const SHELL_CACHE = "yari-shell-v16";
 const SDK_CACHE = "yari-sdk-v1";
 const MEDIA_CACHE = "yari-media-v1";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
@@ -44,6 +44,9 @@ const SHELL = [
   "./js/install.js",
   "./js/appearance.js",
   "./js/history.js",
+  "./js/version.js",
+  "./js/update.js",
+  "./js/safety.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-maskable-512.png",
@@ -51,12 +54,22 @@ const SHELL = [
   "./icons/favicon.svg",
 ];
 
+// Install: naya shell download karo lekin khud activate MAT ho.
+// Purana version bina dikkat chalta rahe; user banner par
+// "Refresh karo" dabaye tab SKIP_WAITING message se activate ho.
+// cache.addAll atomic hai — ek file fail ho to poora install
+// fail, aur purana version hi chalta rehta hai (aadha update
+// kabhi live nahi hota).
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting())
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL))
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -140,6 +153,10 @@ self.addEventListener("fetch", (event) => {
   ) {
     return;
   }
+
+  // version.json kabhi cache mat karo — update check hamesha
+  // taaza file se ho.
+  if (url.pathname.endsWith("/version.json")) return;
 
   // Page navigation: pehle network (naya version mile), fail ho to cache.
   if (request.mode === "navigate") {
