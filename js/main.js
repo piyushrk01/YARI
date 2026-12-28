@@ -340,8 +340,33 @@ function teardownSubscriptions() {
 // heartbeat par faltu re-render rokne ke liye.
 function profileSignature(p) {
   if (!p) return "";
-  const { lastSeen, ...rest } = p;
+  const { lastSeen, online, ...rest } = p;
   return JSON.stringify(rest);
+}
+// Blink fix: data waisa ka waisa ho to re-render hi mat karo.
+// Har snapshot par poori screen dobara banne se animations phir
+// chalti thi aur screen blink jaisi lagti thi.
+const lastDataSig = new Map();
+function dataChanged(key, data) {
+  let sig;
+  try { sig = JSON.stringify(data, (k, v) =>
+    (v && typeof v.toMillis === "function") ? v.toMillis() : v); }
+  catch (_) { return true; }
+  if (lastDataSig.get(key) === sig) return false;
+  lastDataSig.set(key, sig);
+  return true;
+}
+// Presence sirf dot/chip par lagao — poori screen dobara nahi.
+function paintPresence() {
+  document.querySelectorAll("[data-presence-uid]").forEach((el) => {
+    const p = state.users.get(el.dataset.presenceUid);
+    const dot = el.querySelector(".online-dot");
+    if (dot) dot.hidden = !(p && isOnline(p));
+  });
+  document.querySelectorAll("[data-presence-chip]").forEach((el) => {
+    const p = state.users.get(el.dataset.presenceChip);
+    el.hidden = !(p && isOnline(p));
+  });
 }
 
 function subscribeAll(uid) {
@@ -381,7 +406,15 @@ function subscribeAll(uid) {
         if (unsub) { try { unsub(); } catch (_) {} }
       });
     };
-    const rerender = () => { if (state.profile) { renderShell(); renderView(); } };
+    let rerenderQueued = false;
+    const rerender = () => {
+      if (!state.profile || rerenderQueued) return;
+      rerenderQueued = true;
+      requestAnimationFrame(() => {
+        rerenderQueued = false;
+        if (state.profile) { renderShell(); renderView(); }
+      });
+    };
 
     // Meri profile — pehli baar aate hi app dikhao.
     sub(doc(db, "users", uid), async (snap) => {
@@ -418,6 +451,10 @@ function subscribeAll(uid) {
         starredMessages: ownPrivate.starredMessages
           || snap.data().starredMessages || [],
         chatPrefs: ownPrivate.chatPrefs || snap.data().chatPrefs || {},
+        // Email private state me hai; sirf apni memory me mirror
+        // (Settings/gate ke liye) — public doc me wapas nahi jata.
+        email: ownPrivate.email || snap.data().email || "",
+        emailLower: ownPrivate.emailLower || snap.data().emailLower || "",
       };
       state.users.set(uid, state.profile);
       if (!profileLoaded) {
@@ -434,6 +471,10 @@ function subscribeAll(uid) {
           state.profile.blocked = ownPrivate.blocked || [];
           state.profile.starredMessages = ownPrivate.starredMessages || [];
           state.profile.chatPrefs = ownPrivate.chatPrefs || {};
+          if (ownPrivate.email) {
+            state.profile.email = ownPrivate.email;
+            state.profile.emailLower = ownPrivate.emailLower || "";
+          }
         } catch (_) { /* legacy fields se chalega */ }
         try {
           await reconcileSettings(uid, state.profile, ownPrivate.settings);
@@ -503,36 +544,37 @@ function subscribeAll(uid) {
         if (profileSignature(state.users.get(d.id)) !== profileSignature(next)) changed = true;
         state.users.set(d.id, next);
       });
-      // Kisi ka sirf lastSeen badla ho (heartbeat) to re-render ki
-      // zaroorat nahi. Lekin online true<->false signature me hai,
-      // isliye app band/khulne par dot turant badal jata hai.
-      if (changed) { rerender(); if (isChatOpen()) refreshRoomHeader(); }
+      // Sirf lastSeen/online badla ho to poori screen dobara mat
+      // banao — sirf online dot/chip taaza karo (blink fix).
+      if (changed) rerender();
+      else paintPresence();
+      if (isChatOpen()) refreshRoomHeader();
     });
 
     // Dosti
     sub(query(collection(db, "friendships"), where("users", "array-contains", uid), limit(500)), (snap) => {
       state.friends = new Set(
         snap.docs.flatMap((d) => asArray(d.data().users)).filter((u) => u !== uid));
-      rerender();
+      if (dataChanged("friends", [...state.friends].sort())) rerender();
     });
 
     // Friend requests (aayi hui + bheji hui)
     sub(query(collection(db, "friendRequests"), where("to", "==", uid), limit(100)), (snap) => {
       state.requestsIn = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
-      rerender();
+      if (dataChanged("reqIn", state.requestsIn)) rerender();
     });
     sub(query(collection(db, "friendRequests"), where("from", "==", uid), limit(100)), (snap) => {
       state.requestsOut = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
-      rerender();
+      if (dataChanged("reqOut", state.requestsOut)) rerender();
     });
 
     // Chats + groups
     sub(query(collection(db, "conversations"), where("members", "array-contains", uid), limit(200)), (snap) => {
       state.conversations = snap.docs.map((d) => normalizeConversation({ id: d.id, ...d.data() }));
       state.loaded.conversations = true;
-      rerender();
+      if (dataChanged("convs", state.conversations)) rerender();
       if (isChatOpen()) refreshRoomHeader();
     });
 
@@ -550,7 +592,7 @@ function subscribeAll(uid) {
       const byId = new Map();
       for (const post of [...audiencePosts, ...publicPosts]) byId.set(post.id, post);
       state.posts = [...byId.values()].sort(byNewest).slice(0, 60);
-      rerender();
+      if (dataChanged("posts", state.posts)) rerender();
     };
     sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
@@ -573,7 +615,7 @@ function subscribeAll(uid) {
       const byId = new Map();
       for (const st of [...audienceStories, ...publicStories]) byId.set(st.id, st);
       state.stories = sweepExpiredStories([...byId.values()].sort(byNewest));
-      rerender();
+      if (dataChanged("stories", state.stories)) rerender();
     };
     sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
@@ -589,7 +631,7 @@ function subscribeAll(uid) {
       limit(100)), (snap) => {
       state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
       state.loaded.notifications = true;
-      rerender();
+      if (dataChanged("notifs", state.notifications)) rerender();
     });
 
     // Mera private state live: dusre device se blocked/starred/
@@ -602,6 +644,17 @@ function subscribeAll(uid) {
         state.profile.blocked = ownPrivate.blocked || [];
         state.profile.starredMessages = ownPrivate.starredMessages || [];
         state.profile.chatPrefs = ownPrivate.chatPrefs || {};
+        if (ownPrivate.email) {
+          state.profile.email = ownPrivate.email;
+          state.profile.emailLower = ownPrivate.emailLower || "";
+        }
+        // Add-email screen par the aur email private me save ho gaya
+        // (public profile me ab email aata hi nahi) — app kholo.
+        if (addEmailPending && profileHasEmail(state.profile)) {
+          addEmailPending = false;
+          showApp();
+          return;
+        }
       }
       const remoteAt = ownPrivate.settings?.updatedAt || 0;
       if (remoteAt > (getSettings().updatedAt || 0) && state.profile) {
@@ -631,7 +684,7 @@ function subscribeAll(uid) {
     sub(query(collection(db, "announcements"), limit(20)), (snap) => {
       state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort(byNewest);
-      rerender();
+      if (dataChanged("announce", state.announcements)) rerender();
     });
 
     // Presence heartbeat (online / last seen). Owner ki shikayat
@@ -699,10 +752,8 @@ function subscribeAll(uid) {
         .filter((p) => p.uid !== uid && isOnline(p))
         .map((p) => p.uid).sort().join(",");
       if (key === onlineKey) return;
-      const first = onlineKey === "" && key === "";
       onlineKey = key;
-      if (first) return;
-      rerender();
+      paintPresence(); // poori screen nahi, sirf dot/chip
       if (isChatOpen()) refreshRoomHeader();
     };
     presenceCheck();
@@ -798,8 +849,14 @@ function unreadCounts() {
   return counts;
 }
 
+let lastShellSig = "";
 function renderShell() {
   if (!state.profile) return;
+  const shellSig = [state.view, state.isAdmin, unreadNotifCount(),
+    state.requestsIn.length, JSON.stringify(unreadCounts()),
+    state.profile.photoURL || "", state.profile.name || ""].join("|");
+  if (shellSig === lastShellSig && $("#app-header").innerHTML) return;
+  lastShellSig = shellSig;
   const notifCount = unreadNotifCount();
   $("#app-header").innerHTML = `
     <button type="button" class="brand brand-btn" data-header-logo aria-label="${esc(t("Refresh karo"))}"><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>

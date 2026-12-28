@@ -8,10 +8,11 @@
 // likhne dete hain.
 //
 // Profile doc me sirf wahi rehta hai jo dusron ko chahiye: naam,
-// username, photo/cover, about/bio, email (admin panel/search ke
-// liye — UI me dusron ko nahi dikhta, lekin raw doc me hai; ye
-// seema README me saaf likhi hai) aur privacy mirror ke 3 fields
-// (profileVisibility / showLastSeen / discoverable).
+// username, photo/cover, about/bio aur privacy mirror ke 3 fields
+// (profileVisibility / showLastSeen / discoverable). Email bhi
+// private state me hai (v1.6.1) — public profile doc me nahi, taaki
+// koi signed-in user dusre ka email raw doc se na padh sake. Admin
+// panel private doc se padhta hai (rules admin ko allow karte hain).
 //
 // Migration login par khud hoti hai: purane fields private doc me
 // copy hokar profile doc se delete ho jate hain. Nayi rules publish
@@ -26,6 +27,7 @@ export const privateStateRef = (uid) =>
   doc(db, "users", uid, "private", "state");
 
 const LEGACY_FIELDS = ["settings", "blocked", "starredMessages", "chatPrefs"];
+const LEGACY_EMAIL_FIELDS = ["email", "emailLower", "emailAddedAt"];
 
 function legacyFromProfile(profile) {
   if (!profile) return {};
@@ -68,7 +70,15 @@ export async function loadAndMigratePrivateState(uid, profile) {
     if (snap.exists()) remote = snap.data();
   } catch (_) { /* rules pending / offline — legacy se chalega */ }
   const data = mergePrivate(legacyFromProfile(profile), remote);
+  // Email migration: purani profile me email ho aur private me na
+  // ho to private me le jao; private me pehle se ho to wahi sach hai.
+  if (!data.email && profile?.email) {
+    data.email = profile.email;
+    data.emailLower = profile.emailLower || String(profile.email).toLowerCase();
+    if (profile.emailAddedAt !== undefined) data.emailAddedAt = profile.emailAddedAt;
+  }
   const hasLegacy = LEGACY_FIELDS.some((k) => profile?.[k] !== undefined)
+    || LEGACY_EMAIL_FIELDS.some((k) => profile?.[k] !== undefined)
     || profile?.theme !== undefined;
   const scrubLastSeen = profile?.privacy?.showLastSeen === false
     && (profile?.lastSeen !== undefined || profile?.online !== undefined);
@@ -80,7 +90,7 @@ export async function loadAndMigratePrivateState(uid, profile) {
     }
     if (hasLegacy || scrubLastSeen) {
       const scrub = {};
-      for (const key of [...LEGACY_FIELDS, "theme"]) scrub[key] = deleteField();
+      for (const key of [...LEGACY_FIELDS, ...LEGACY_EMAIL_FIELDS, "theme"]) scrub[key] = deleteField();
       if (scrubLastSeen) {
         scrub.lastSeen = deleteField();
         scrub.online = deleteField();

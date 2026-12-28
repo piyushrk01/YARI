@@ -3,7 +3,7 @@
 // hua nahi lagta). Config bharte hi asal app shuru ho jata hai.
 
 import { isPlaceholderConfig } from "./firebase-config.js";
-import { t, applyLanguage, getLanguage } from "./i18n.js";
+import { t, applyLanguage, getLanguage, loadLanguage } from "./i18n.js";
 import { initErrorSafety, showFatalError } from "./safety.js";
 import { initUpdateFlow } from "./update.js";
 
@@ -12,7 +12,9 @@ import { initUpdateFlow } from "./update.js";
 initErrorSafety();
 // Smooth update: naya version taiyaar ho to banner, reload sirf
 // user ke tap par (chat type karte waqt kabhi auto-reload nahi).
-initUpdateFlow();
+// Update check startup ke raaste me na aaye — browser khaali ho tab.
+if ("requestIdleCallback" in window) requestIdleCallback(() => initUpdateFlow(), { timeout: 3000 });
+else setTimeout(initUpdateFlow, 1200);
 
 // PWA install prompt index.html ke pehle inline script me pakda
 // jata hai (window.__yariInstallPrompt) taaki event miss na ho;
@@ -72,8 +74,10 @@ if (isPlaceholderConfig) {
   applyLanguage(getLanguage()); // setup screen bhi save language me
   showSetupScreen();
 } else {
-  import("./main.js")
-    .then((m) => m.startApp())
+  // Dictionary aur main module parallel load — pehla render
+  // sahi language me, bina serial intezaar ke.
+  Promise.all([import("./main.js"), loadLanguage(getLanguage())])
+    .then(([m]) => m.startApp())
     .catch((err) => {
       console.error(err);
       showFatalError();

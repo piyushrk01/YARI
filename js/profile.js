@@ -349,7 +349,7 @@ export function renderProfile(el) {
         <div class="profile-chips">
           <span class="profile-chip">${settings.privacy?.profileVisibility === "public"
             ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
-          ${isOnline(p) ? `<span class="profile-chip online-chip"><i></i>${t("online")}</span>` : ""}
+          <span class="profile-chip online-chip" data-presence-chip="${esc(p.uid || "")}" ${isOnline(p) ? "" : "hidden"}><i></i>${t("online")}</span>
         </div>
         ${p.about ? `<div class="profile-about">${esc(p.about)}</div>` : ""}
         ${p.bio ? `<p class="profile-bio">${esc(p.bio)}</p>` : ""}

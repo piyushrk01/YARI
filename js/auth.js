@@ -7,8 +7,10 @@
 //   3) Google — signInWithPopup; popup block/unsupported ho to
 //      signInWithRedirect fallback (result page load par milta hai).
 // EMAIL HAR USER KE LIYE ZAROORI hai (naya ho ya purana):
-//   - Har signup me asli email liya jata hai aur users/{uid}.email
-//     me save hota hai; emails/{emailLower} reservation se ek email
+//   - Har signup me asli email liya jata hai aur private state
+//     (users/{uid}/private/state) me save hota hai — public profile
+//     doc me kabhi nahi (v1.6.1, raw-read leak band);
+//     emails/{emailLower} reservation se ek email
 //     sirf ek hi profile par rehta hai.
 //   - Username-signup par wahi email+password Firebase Auth me link
 //     bhi ho jata hai, taaki baad me email+password se bhi login ho.
@@ -29,7 +31,7 @@ import {
   signOut, doc, getDoc, updateDoc, serverTimestamp, runTransaction,
   deleteUser, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
   getRedirectResult, sendPasswordResetEmail, fetchSignInMethodsForEmail,
-  linkWithCredential, EmailAuthProvider,
+  linkWithCredential, EmailAuthProvider, deleteField,
 } from "./firebase-init.js";
 import { $, esc, toast, friendlyError, state } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
@@ -82,7 +84,7 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
   const profile = {
     uid, name: cleanName, username: cleanUsername, usernameLower: lower,
     bio: (bio || "").trim(), about: "", photoURL: photoURL || "", coverURL: "",
-    email: cleanEmail, emailLower, authProvider: authProvider || "username",
+    authProvider: authProvider || "username",
     banned: false,
     privacy: publicPrivacyMirror(getSettings().privacy),
     createdAt: serverTimestamp(),
@@ -92,6 +94,7 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
   const privateState = {
     settings: settingsForNewProfile(),
     blocked: [], chatPrefs: {}, starredMessages: [],
+    email: cleanEmail, emailLower, emailAddedAt: serverTimestamp(),
   };
   const run = (withEmailReservation, withPrivate = true) =>
     runTransaction(db, async (tx) => {
@@ -114,7 +117,11 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
       // Private-state rules publish pending hon to purane tareeke se
       // profile banao — login par migration private me le jayegi.
       tx.set(doc(db, "users", uid), {
-        ...profile, ...privateState, theme: getSettings().theme,
+        // Purani rules (private-email wali publish se pehle): email
+        // profile me rakhna padta hai warna create hi fail hoga.
+        // Login migration use private me le jakar scrub kar degi.
+        ...profile, ...privateState, email: cleanEmail, emailLower,
+        theme: getSettings().theme,
         privacy: { ...getSettings().privacy },
       });
     }
@@ -363,17 +370,29 @@ export async function addEmailToProfile({ email, password }) {
       }
       tx.set(emailRef, { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
     }
-    tx.update(doc(db, "users", user.uid),
-      { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() });
+    // Email private state me; public profile se purane email fields
+    // scrub (agar the to). Gate private snapshot se khulega.
+    tx.set(privateStateRef(user.uid),
+      { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() },
+      { merge: true });
+    tx.update(doc(db, "users", user.uid), {
+      email: deleteField(), emailLower: deleteField(),
+      emailAddedAt: deleteField(),
+    });
   });
   try {
     await run(true);
   } catch (err) {
     if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
     if (err?.code === "permission-denied") {
-      // Rules publish se pehle ka samay — bina reservation save karo.
-      try { await run(false); }
-      catch (err2) { throw new Error(friendlyError(err2)); }
+      // Rules publish se pehle ka samay — purane tareeke se profile
+      // me save karo (migration baad me private me le jayegi).
+      try {
+        await runTransaction(db, async (tx) => {
+          tx.update(doc(db, "users", user.uid),
+            { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() });
+        });
+      } catch (err2) { throw new Error(friendlyError(err2)); }
     } else {
       throw new Error(friendlyError(err));
     }

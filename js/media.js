@@ -49,8 +49,47 @@ export function mediaKind(file) {
   return "file";
 }
 
+// Sirf ye types allowed hain (v1.6.1 abuse hardening). Executable,
+// script, HTML, SVG jaise types band — wo dusre ke phone par khulkar
+// nuksan kar sakte hain aur media quota bhi khate hain. Extension +
+// MIME dono check hote hain; asal signature upload se pehle
+// sniffFileSignature() me milaya jata hai.
+const ALLOWED = {
+  photo: { mimes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+           exts: ["jpg", "jpeg", "png", "gif", "webp"] },
+  video: { mimes: ["video/mp4", "video/quicktime", "video/webm", "video/3gpp"],
+           exts: ["mp4", "mov", "webm", "3gp"] },
+  voice: { mimes: ["audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav",
+                   "audio/x-wav", "audio/webm", "audio/aac"],
+           exts: ["mp3", "m4a", "ogg", "opus", "wav", "webm", "aac"] },
+  file: { mimes: ["application/pdf", "text/plain", "application/zip",
+                  "application/msword",
+                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  "application/vnd.ms-excel",
+                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  "application/vnd.ms-powerpoint",
+                  "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+          exts: ["pdf", "txt", "zip", "doc", "docx", "xls", "xlsx", "ppt", "pptx"] },
+};
+const fileExt = (file) =>
+  (String(file?.name || "").split(".").pop() || "").toLowerCase();
+
 export function validateFile(file, kindHint) {
   const kind = kindHint || mediaKind(file);
+  const allow = ALLOWED[kind] || ALLOWED.file;
+  const mime = String(file?.type || "").toLowerCase();
+  // Voice recording ka naam aksar bina extension ka hota hai aur
+  // MIME browser deta hai — dono me se ek sahi ho to chalega, lekin
+  // dono galat hon to band. Photo/video/file me extension bhi chahiye
+  // jab MIME khaali ho (kuch Android picker MIME nahi dete).
+  const mimeOk = mime !== "" && allow.mimes.includes(mime);
+  const extOk = allow.exts.includes(fileExt(file));
+  if (!mimeOk && !extOk) {
+    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+  }
+  if (mime && !mimeOk && kind !== "file") {
+    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+  }
   const limit = LIMITS[kind] || LIMITS.file;
   if (file.size > limit) {
     const label = { photo: t("Photo"), video: t("Video"), file: t("File"), voice: t("Voice message") }[kind];
@@ -73,12 +112,79 @@ function resourceTypeFor(kind) {
   return "raw";
 }
 
+// File ke pehle bytes se asal type milao — naam/MIME jhootha ho
+// sakta hai. Sirf pehchane jaane wale formats par sakhti hai;
+// document (zip-based docx/xlsx, txt) par signature hamesha pakka
+// nahi hota, isliye wahan sirf executable/script signature band hai.
+async function sniffFileSignature(file, kind) {
+  let head;
+  try {
+    head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  } catch (_) { return; }
+  const hex = [...head].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const ascii = String.fromCharCode(...head);
+  const bad = () => {
+    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+  };
+  // Executable / script har haal me band (MZ, ELF, shebang, HTML).
+  if (hex.startsWith("4d5a") || hex.startsWith("7f454c46")
+      || ascii.startsWith("#!") || /^\s*</.test(ascii)) bad();
+  if (kind === "photo") {
+    const ok = hex.startsWith("ffd8ff")            // JPEG
+      || hex.startsWith("89504e47")                // PNG
+      || ascii.startsWith("GIF8")                  // GIF
+      || (ascii.startsWith("RIFF") && ascii.slice(8, 12) === "WEBP");
+    if (!ok) bad();
+  } else if (kind === "video" || kind === "voice") {
+    const ok = ascii.slice(4, 8) === "ftyp"        // MP4/MOV/M4A/3GP
+      || hex.startsWith("1a45dfa3")                // WebM/Matroska
+      || ascii.startsWith("OggS") || ascii.startsWith("RIFF")
+      || ascii.startsWith("ID3") || hex.startsWith("fffb")
+      || hex.startsWith("fff3") || hex.startsWith("fff2");
+    if (!ok) bad();
+  } else if (fileExt(file) === "pdf" && !ascii.startsWith("%PDF")) {
+    bad();
+  }
+}
+
+// Upload rate limit (app-side, v1.6.1): ek device se 10 minute me
+// 12 upload aur 1 ghante me 250 MB se zyada nahi; ek saath 3 se
+// zyada upload nahi. Ye sirf app ka brake hai — unsigned preset
+// jaanne wala bahar se phir bhi upload kar sakta hai (SECURITY.md).
+const RATE_KEY = "yari-upload-rate";
+let activeUploads = 0;
+function checkUploadRate(file) {
+  const now = Date.now();
+  let log = [];
+  try { log = JSON.parse(localStorage.getItem(RATE_KEY) || "[]"); } catch (_) {}
+  log = log.filter((e) => now - e.t < 60 * 60 * 1000);
+  const recent = log.filter((e) => now - e.t < 10 * 60 * 1000);
+  const hourBytes = log.reduce((s, e) => s + (e.b || 0), 0);
+  if (activeUploads >= 3 || recent.length >= 12
+      || hourBytes + file.size > 250 * 1024 * 1024) {
+    throw new Error(t("Bahut zyada upload ho gaya hai. Thodi der ruk kar dobara try karo."));
+  }
+  log.push({ t: now, b: file.size });
+  try { localStorage.setItem(RATE_KEY, JSON.stringify(log.slice(-60))); } catch (_) {}
+}
+
 // Original file upload karo (koi compression nahi).
 // Return: { url, publicId, resourceType, format, bytes, fileName,
 //           width, height, duration }
-export function uploadMedia(file, { kind, folder = "yari", onProgress } = {}) {
-  const k = kind || validateFile(file);
-  if (!isMediaConfigured) return Promise.reject(new Error(MEDIA_PENDING_MSG));
+export async function uploadMedia(file, { kind, folder = "yari", onProgress } = {}) {
+  const k = validateFile(file, kind);
+  if (!isMediaConfigured) throw new Error(MEDIA_PENDING_MSG);
+  await sniffFileSignature(file, k);
+  checkUploadRate(file);
+  activeUploads += 1;
+  try {
+    return await uploadMediaNow(file, k, folder, onProgress);
+  } finally {
+    activeUploads -= 1;
+  }
+}
+
+function uploadMediaNow(file, k, folder, onProgress) {
   const resourceType = resourceTypeFor(k);
   const endpoint =
     `https://api.cloudinary.com/v1_1/${encodeURIComponent(CLOUDINARY_CLOUD_NAME)}/${resourceType}/upload`;

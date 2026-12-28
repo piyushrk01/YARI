@@ -9,7 +9,7 @@
 // rules bhi rok dete hain — sirf UI chhupana suraksha nahi hai.
 
 import {
-  db, collection, collectionGroup, doc, getDocs, addDoc, updateDoc, deleteDoc, query,
+  db, collection, collectionGroup, doc, getDoc, getDocs, addDoc, updateDoc, deleteDoc, query,
   where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
   deleteField, writeBatch,
 } from "./firebase-init.js";
@@ -60,6 +60,30 @@ let tab = "users";
 let tabsScrollLeft = 0;
 let userSearch = "";
 let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null, storage: null, verify: null };
+// Email ab public profile me nahi hai (v1.6.1) — admin private
+// state se padhta hai. Ek baar load karke memory me merge kar do
+// (search/list/delete wahi use karte hain). Sirf admin ke device par.
+let adminEmailsLoaded = false;
+let adminEmailsLoading = false;
+async function loadAdminEmails(body) {
+  if (adminEmailsLoaded || adminEmailsLoading) return;
+  adminEmailsLoading = true;
+  try {
+    const users = [...state.users.values()].slice(0, 200);
+    for (let i = 0; i < users.length; i += 20) {
+      await Promise.all(users.slice(i, i + 20).map(async (p) => {
+        if (p.email) return; // purana profile, migration baki hai
+        try {
+          const snap = await getDoc(doc(db, "users", p.uid, "private", "state"));
+          const d = snap.exists() ? snap.data() : null;
+          if (d?.email) { p.email = d.email; p.emailLower = d.emailLower || d.email.toLowerCase(); }
+        } catch (_) { /* us user ka email nahi dikhega */ }
+      }));
+    }
+    adminEmailsLoaded = true;
+    if (body?.isConnected && tab === "users") renderUsers(body);
+  } finally { adminEmailsLoading = false; }
+}
 
 export function renderAdmin(el) {
   if (!state.isAdmin) {
@@ -89,6 +113,7 @@ export function renderAdmin(el) {
     // Panel ka cache poora saaf — nayi report/post/user turant dikhe.
     cache = { reports: null, announcements: null, convs: null, posts: null,
       stories: null, stats: null, storage: null, verify: null };
+    adminEmailsLoaded = false;
     renderAdmin(el);
     toast(t("Admin data taaza ho gaya."));
   };
@@ -167,6 +192,7 @@ const bust = (...keys) => { keys.forEach((k) => { cache[k] = null; }); cache.sta
 // ---------- Users ----------
 
 function renderUsers(body) {
+  loadAdminEmails(body);
   const q = userSearch.trim().toLowerCase();
   const users = [...state.users.values()]
     .filter((p) => !q || p.name.toLowerCase().includes(q)
@@ -838,9 +864,11 @@ async function renderVerify(body) {
       const uid = b.dataset.verifyApprove;
       b.disabled = true;
       try {
-        await updateDoc(doc(db, "users", uid), { verified: true });
-        await updateDoc(doc(db, "verificationRequests", uid),
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", uid), { verified: true });
+        batch.update(doc(db, "verificationRequests", uid),
           { status: "approved", reviewedAt: serverTimestamp() });
+        await batch.commit();
         toast(t("Blue tick approve ho gaya!"));
         refresh();
       } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
@@ -865,9 +893,11 @@ async function renderVerify(body) {
         t("Hatao")))) return;
       b.disabled = true;
       try {
-        await updateDoc(doc(db, "users", uid), { verified: false });
-        await updateDoc(doc(db, "verificationRequests", uid),
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", uid), { verified: false });
+        batch.update(doc(db, "verificationRequests", uid),
           { status: "rejected", reviewedAt: serverTimestamp() });
+        await batch.commit();
         toast(t("Blue tick hat gaya."));
         refresh();
       } catch (err) { toast(friendlyError(err), true); b.disabled = false; }

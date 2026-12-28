@@ -115,7 +115,7 @@ function userRow(profile, actionsHTML) {
   const online = isOnline(profile);
   return `
   <div class="list-row user-row" data-user-row="${esc(profile.uid)}">
-    <div class="avatar-wrap">${avatarHTML(profile)}${online ? '<span class="online-dot"></span>' : ""}</div>
+    <div class="avatar-wrap" data-presence-uid="${esc(profile.uid || "")}">${avatarHTML(profile)}<span class="online-dot" ${online ? "" : "hidden"}></span></div>
     <div class="grow">
       <div class="list-name ellipsis">${nameHTML(profile)}</div>
       <div class="list-sub ellipsis">@${esc(profile.username)} · ${isPublicProfile(profile) ? t("Public profile") : t("Private profile")}${online ? ` · ${t("online")}` : profile.privacy?.showLastSeen === false ? "" : profile.lastSeen ? ` · ${esc(fmtAgo(profile.lastSeen))}` : ""}</div>
@@ -204,7 +204,7 @@ export function openUserProfile(uid) {
       <div class="profile-chips">
         <span class="profile-chip">${isPublicProfile(p)
           ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
-        ${online ? `<span class="profile-chip online-chip"><i></i>${t("online")}</span>` : ""}
+        <span class="profile-chip online-chip" data-presence-chip="${esc(p.uid || "")}" ${online ? "" : "hidden"}><i></i>${t("online")}</span>
         ${full && p.createdAt ? `<span class="profile-chip">${esc(t("YARI par {time} se hai", { time: fmtAgo(p.createdAt) }))}</span>` : ""}
       </div>
       ${full ? `

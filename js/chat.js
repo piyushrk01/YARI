@@ -143,7 +143,7 @@ function convAvatar(conv, size = "") {
   }
   const p = state.users.get(convOtherUid(conv));
   const online = p && isOnline(p);
-  return `<div class="avatar-wrap">${avatarHTML(p, size)}${online ? '<span class="online-dot"></span>' : ""}</div>`;
+  return `<div class="avatar-wrap" data-presence-uid="${esc(p?.uid || "")}">${avatarHTML(p, size)}<span class="online-dot" ${online ? "" : "hidden"}></span></div>`;
 }
 
 export async function ensureDM(otherUid) {
@@ -1030,7 +1030,7 @@ function pollHTML(m) {
   </div>`;
 }
 
-function messageHTML(m, conv) {
+function messageHTML(m, conv, isNew = false) {
   const me = state.user.uid;
   const mine = m.senderId === me;
   if ((m.deletedFor || []).includes(me)) return "";
@@ -1108,7 +1108,7 @@ function messageHTML(m, conv) {
       ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
     </div>` : "";
   return `
-  <div class="msg-row ${mine ? "me" : "them"}" id="msg-${esc(m.id)}">
+  <div class="msg-row ${mine ? "me" : "them"}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}">
     ${!mine && conv.type === "group" ? avatarHTML(sender, "sm") : ""}
     <div class="msg-col">
       ${!mine && conv.type === "group" ? `<div class="msg-sender">${esc(userName(m.senderId))}</div>` : ""}
@@ -1274,8 +1274,10 @@ function renderMessages() {
             { day: "numeric", month: "long", year: "numeric" });
       html += `<span class="chip day-chip">${esc(label)}</span>`;
     }
-    html += messageHTML(m, conv);
+    html += messageHTML(m, conv,
+      room.renderedIds && !room.renderedIds.has(m.id));
   }
+  room.renderedIds = new Set(room.messages.map((m) => m.id));
   const blockedDm = conv.type === "dm"
     && (state.profile?.blocked || []).includes(convOtherUid(conv));
   holder.innerHTML = (!room.messagesLoaded && !msgs.length)
@@ -1941,9 +1943,13 @@ export function openForwardPicker(message) {
 
 // ---------- Group invite code ----------
 
-const inviteCodeGen = () =>
-  Array.from({ length: 8 }, () =>
-    "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("");
+// Invite code crypto-random (Math.random guess ho sakta tha).
+const inviteCodeGen = () => {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const buf = new Uint8Array(12);
+  crypto.getRandomValues(buf);
+  return [...buf].map((n) => chars[n % chars.length]).join("");
+};
 
 export async function ensureInviteCode(conv) {
   if (conv.inviteCode) return conv.inviteCode;
