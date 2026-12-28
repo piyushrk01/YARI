@@ -32,7 +32,19 @@ export const DEFAULT_SETTINGS = {
   // profileVisibility: "private" (default, sirf dost) ya "public"
   // (koi bhi logged-in user profile + public posts dekh sakta hai).
   // Profile PHOTO hamesha sabko dikhti hai, is setting se nahi rukti.
-  privacy: { showLastSeen: true, discoverable: true, profileVisibility: "private" },
+  // storyVisibility: story kaun DEKH sakta hai — "friends" (default,
+  // sirf dost), "public" (koi bhi logged-in user), "private" (sirf
+  // khud). storyDownload: original download kaun kar sakta hai —
+  // "friends" (default), "public" (koi bhi), "none" (koi bhi nahi;
+  // khud ki story hamesha download kar sakte ho).
+  privacy: {
+    showLastSeen: true, discoverable: true, profileVisibility: "private",
+    storyVisibility: "friends", storyDownload: "friends",
+    // postDownload: post ki photo/video original download kaun kar
+    // sakta hai — "friends" (default), "public", "none" (sirf khud;
+    // admin hamesha download kar sakta hai).
+    postDownload: "friends",
+  },
   notifications: { messages: true, social: true },
   chat: { enterToSend: false, readReceipts: true, disappearingDefault: 0 },
   appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple" },
@@ -41,11 +53,21 @@ export const DEFAULT_SETTINGS = {
 
 const DEVICE_KEY = "yari-settings";
 
+export const normalizeStoryVisibility = (v) =>
+  ["public", "private"].includes(v) ? v : "friends";
+export const normalizeStoryDownload = (v) =>
+  ["public", "none"].includes(v) ? v : "friends";
+// Post download ki choice bhi wahi 3 values rakhti hai.
+export const normalizePostDownload = normalizeStoryDownload;
+
 function mergeSettings(base, patch) {
   const out = { ...base, ...(patch || {}) };
   out.privacy = { ...base.privacy, ...(patch?.privacy || {}) };
   out.privacy.profileVisibility =
     out.privacy.profileVisibility === "public" ? "public" : "private";
+  out.privacy.storyVisibility = normalizeStoryVisibility(out.privacy.storyVisibility);
+  out.privacy.storyDownload = normalizeStoryDownload(out.privacy.storyDownload);
+  out.privacy.postDownload = normalizePostDownload(out.privacy.postDownload);
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
   out.chat = { ...base.chat, ...(patch?.chat || {}) };
   out.appearance = { ...base.appearance, ...(patch?.appearance || {}) };

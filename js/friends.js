@@ -7,7 +7,7 @@ import {
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
   openModal, confirmModal, friendlyError, icon, canViewFullProfile,
-  isPublicProfile, isPublicPost, openMediaViewer,
+  isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
 } from "./core.js";
 import { previewUrl, videoPosterUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
@@ -187,7 +187,7 @@ export function openUserProfile(uid) {
   $$("[data-profile-post-media]", root).forEach((img) => {
     img.onclick = () => {
       const post = theirPosts.find((x) => x.id === img.dataset.profilePostMedia);
-      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName);
+      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName, { allowDownload: canDownloadMedia(post) });
     };
   });
 

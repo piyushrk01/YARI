@@ -9,10 +9,15 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
   icon, toMillis, openReportModal, fmtSize, isPublicPost, registerModalLayer,
+  canDownloadMedia,
 } from "./core.js";
-import { getSettings } from "./settings.js";
+import {
+  getSettings, updateSettings,
+  normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
+} from "./settings.js";
 import {
   uploadMedia, validateFile, mediaKind, previewUrl, videoPosterUrl,
+  videoPreviewUrl, STORY_LIMITS,
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { ensureDM, sendMessage, convTitle } from "./chat.js";
@@ -22,10 +27,92 @@ import { t } from "./i18n.js";
 const audience = () => [state.user.uid, ...state.friends];
 
 // ---------- Stories ----------
+// Story 24 ghante rehti hai, phir database (Firestore) se khud
+// delete ho jati hai (neeche sweepExpiredStories). Photo story
+// 7 second dikhti hai, video story max 10 second ki hoti hai.
+// Long-press (dabaye rakho) par story ruk jati hai, chhodne par
+// wahi se aage chalti hai. Tap left/right = pichli/agli story.
+
+const DAY_MS = 24 * 3600 * 1000;
+const STORY_IMAGE_MS = 7000;
+const STORY_TEXT_MS = 5000;
+const STORY_VIDEO_MAX_MS = STORY_LIMITS.videoSeconds * 1000;
+
+// Story kab khatm hogi: expiresAt field se, purani stories me
+// createdAt + 24 ghante. Dono na hon (server time abhi aaya nahi)
+// to 0 = abhi khatm nahi maano.
+export function storyExpiresMs(s) {
+  const exp = toMillis(s?.expiresAt);
+  if (exp) return exp;
+  const created = toMillis(s?.createdAt);
+  return created ? created + DAY_MS : 0;
+}
+export const isStoryExpired = (s, now = Date.now()) => {
+  const exp = storyExpiresMs(s);
+  return exp > 0 && exp <= now;
+};
+
+// Story kaun dekh sakta hai (doc ka visibility field; purani
+// stories me field nahi = sirf dost, purana behaviour).
+export const storyVisibilityOf = (s) => normalizeStoryVisibility(s?.visibility);
+// Original download kaun kar sakta hai (purani = sirf dost).
+export const storyDownloadOf = (s) => normalizeStoryDownload(s?.download);
+
+export function canViewStory(s) {
+  if (!s) return false;
+  const me = state.user?.uid;
+  if (s.authorId === me || state.isAdmin) return true;
+  const vis = storyVisibilityOf(s);
+  if (vis === "public") return true;
+  if (vis === "private") return false;
+  return (s.audience || []).includes(me);
+}
+
+// Download button dikhe ya nahi. Ye app-level rok hai: media ka
+// direct Cloudinary link jiske paas ho wo file khol sakta hai
+// (README me saaf likha hai) — isliye "koi bhi nahi" ka matlab hai
+// app me download ka raasta nahi dikhega.
+export function canDownloadStory(s) {
+  return canDownloadMedia(s);
+}
+
+// Post ki photo/video original download kaun kar sakta hai (doc ka
+// download field; purani post me field nahi = sirf dost). Author aur
+// admin hamesha download kar sakte hain.
+export const postDownloadOf = (p) => normalizePostDownload(p?.download);
+export function canDownloadPost(p) {
+  return canDownloadMedia(p);
+}
 
 export function activeStories() {
+  return state.stories.filter((s) => !isStoryExpired(s) && canViewStory(s));
+}
+
+// 24 ghante purani stories ko Firestore se delete karo (database
+// khaali rahe, free plan par load na pade). App load / story list
+// aane par ye sweep chalta hai: jo expired story mujhe dikh rahi
+// hai (meri ya audience wali) use delete karne ki koshish hoti
+// hai — rules expired story ko koi bhi signed-in user delete
+// karne dete hain. Ek session me ek story par ek hi koshish
+// (rules purane hon to baar-baar fail write na ho; agle app load
+// par phir koshish hogi). Cloudinary ki media file unsigned
+// upload se delete nahi hoti — doc delete hote hi link app me
+// kahin nahi dikhta (README dekho).
+const sweepAttempted = new Set();
+export function sweepExpiredStories(list) {
+  if (!Array.isArray(list)) return [];
   const now = Date.now();
-  return state.stories.filter((s) => toMillis(s.expiresAt) > now);
+  const active = [];
+  let budget = 50;
+  for (const s of list) {
+    if (!isStoryExpired(s, now)) { active.push(s); continue; }
+    if (s.id && budget > 0 && !sweepAttempted.has(s.id)) {
+      sweepAttempted.add(s.id);
+      budget--;
+      deleteDoc(doc(db, "stories", s.id)).catch(() => {});
+    }
+  }
+  return active;
 }
 
 function storiesByAuthor() {
@@ -77,23 +164,101 @@ export function bindStories(root) {
   });
 }
 
+// Video file ki lambai (second) browser se naapo. Naap na ho paye
+// (ajeeb format) to 0 — tab size limit hi rokegi, upload ke baad
+// Cloudinary duration doc me save ho jata hai.
+function probeVideoSeconds(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    let done = false;
+    const finish = (sec) => {
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(sec) && sec > 0 ? sec : 0);
+    };
+    v.preload = "metadata";
+    v.onloadedmetadata = () => finish(v.duration);
+    v.onerror = () => finish(0);
+    setTimeout(() => finish(0), 8000);
+    v.src = url;
+  });
+}
+
+// Story file ki jaanch: sirf photo/video, story wali size limit,
+// video max 10 second (lambi video reject — trim ka jhootha
+// vaada nahi, saaf message ki chhoti trim karke bhejo).
+async function checkStoryFile(file) {
+  const kind = mediaKind(file);
+  if (kind === "file" || kind === "voice") {
+    throw new Error(t("Story me sirf photo ya video chalega."));
+  }
+  const limit = STORY_LIMITS[kind];
+  if (file.size > limit) {
+    throw new Error(t("Story ke liye {label} max {limit} ki ho sakti hai, ye {size} ki hai.", {
+      label: kind === "photo" ? t("Photo") : t("Video"),
+      limit: fmtSize(limit), size: fmtSize(file.size),
+    }));
+  }
+  let duration = 0;
+  if (kind === "video") {
+    duration = await probeVideoSeconds(file);
+    if (duration > STORY_LIMITS.videoSeconds + 0.25) {
+      throw new Error(t("Story video max 10 second ki ho sakti hai — ye {sec} second ki hai. Chhoti si trim karke bhejo.", {
+        sec: Math.round(duration),
+      }));
+    }
+  }
+  return { kind, duration };
+}
+
+export function storyVisibilityLabel(vis) {
+  return vis === "public" ? t("Koi bhi (public)")
+    : vis === "private" ? t("Sirf main (private)") : t("Sirf dost");
+}
+export function storyDownloadLabel(dl) {
+  return dl === "public" ? t("Koi bhi")
+    : dl === "none" ? t("Koi bhi nahi") : t("Sirf dost");
+}
+export const postDownloadLabel = storyDownloadLabel;
+
 export function openStoryComposer() {
+  const privacy = getSettings().privacy || {};
+  const vis = normalizeStoryVisibility(privacy.storyVisibility);
+  const dl = normalizeStoryDownload(privacy.storyDownload);
   const { root, close } = openModal(`
     <div class="modal-title">${t("Story lagao")} <span class="muted small">(${t("24 ghante rahegi")})</span></div>
     <div class="field"><label>${t("Text story")}</label>
       <textarea class="input" data-s-text maxlength="200" placeholder="${esc(t("Kya chal raha hai?"))}"></textarea></div>
     <div class="field"><label>${t("Ya photo / video choose karo")}</label>
-      <input class="input" type="file" accept="image/*,video/*" data-s-file /></div>
+      <input class="input" type="file" accept="image/*,video/*" data-s-file />
+      <div class="hint">${t("Photo max 15 MB, video max 10 second (25 MB). Story 24 ghante baad khud delete ho jayegi.")}</div></div>
     <div class="field"><label>${t("Caption (photo/video ke saath)")}</label>
       <input class="input" data-s-caption maxlength="120" placeholder="${esc(t("Caption likho (optional)"))}" /></div>
+    <p class="muted small" style="line-height:1.55;margin-bottom:12px">
+      ${esc(t("Dekh sakte hain: {vis} · Download: {dl}. Ye Settings → Privacy se badal sakte ho.", {
+        vis: storyVisibilityLabel(vis), dl: storyDownloadLabel(dl),
+      }))}</p>
     <div data-s-error></div>
     <button class="btn btn-primary btn-block" data-s-post>${t("Story lagao")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  const fileInput = $("[data-s-file]", root);
+  const errBox = $("[data-s-error]", root);
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0];
+    errBox.innerHTML = "";
+    if (!file) return;
+    try { await checkStoryFile(file); }
+    catch (err) {
+      errBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+      fileInput.value = "";
+    }
+  };
   $("[data-s-post]", root).onclick = async (e) => {
     const text = $("[data-s-text]", root).value.trim();
-    const file = $("[data-s-file]", root).files[0];
+    const file = fileInput.files[0];
     const caption = $("[data-s-caption]", root).value.trim();
-    const errBox = $("[data-s-error]", root);
     if (!text && !file) {
       errBox.innerHTML = `<div class="form-error">${t("Text likho ya photo/video choose karo.")}</div>`;
       return;
@@ -101,14 +266,14 @@ export function openStoryComposer() {
     e.target.disabled = true;
     e.target.textContent = t("Story lag rahi hai…");
     try {
-      let mediaUrl = "", mediaType = "text", up = null;
+      let mediaUrl = "", mediaType = "text", up = null, duration = 0;
       if (file) {
-        mediaType = validateFile(file);
-        if (mediaType === "file" || mediaType === "voice") {
-          throw new Error(t("Story me sirf photo ya video chalega."));
-        }
+        const checked = await checkStoryFile(file);
+        mediaType = checked.kind;
+        duration = checked.duration;
         up = await uploadMedia(file, { kind: mediaType, folder: "yari/stories" });
         mediaUrl = up.url;
+        if (!duration && up.duration) duration = up.duration;
       }
       await addDoc(collection(db, "stories"), {
         authorId: state.user.uid,
@@ -116,9 +281,15 @@ export function openStoryComposer() {
         mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
-        audience: audience(), viewers: [],
+        duration: Math.round(duration * 10) / 10,
+        // Privacy: dekhne/download ki choice story doc me rehti
+        // hai; rules visibility se asal suraksha dete hain.
+        // Private story ki audience sirf khud, baaki dost+khud.
+        visibility: vis, download: dl,
+        audience: vis === "private" ? [state.user.uid] : audience(),
+        viewers: [],
         createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(Date.now() + 24 * 3600 * 1000),
+        expiresAt: Timestamp.fromMillis(Date.now() + DAY_MS),
       });
       close();
       toast(t("Story lag gayi! 24 ghante me khud hat jayegi."));
@@ -137,46 +308,60 @@ function openStoryViewer(authorId) {
   const author = state.users.get(authorId);
   const mine = authorId === state.user.uid;
   let index = 0;
-  let timer = null;
+  let closed = false;
+  let cleanup = () => {};
   const root = $("#modal-root");
   // Story viewer bhi ek back-layer hai: back dabane par story band,
-  // app nahi. (closeViewer neeche isi se bandhta hai.)
-  let closeViewer = () => {};
+  // app nahi.
   const layerClose = registerModalLayer(() => {
-    clearTimeout(timer);
+    closed = true;
+    cleanup();
     root.innerHTML = "";
   });
+  const closeViewer = () => {
+    if (closed) return;
+    closed = true;
+    cleanup();
+    layerClose();
+  };
 
   const draw = () => {
+    cleanup();
+    cleanup = () => {};
     const s = list[index];
     if (!s) { closeViewer(); return; }
+    if (isStoryExpired(s) || !canViewStory(s)) { index++; draw(); return; }
     if (!mine && !(s.viewers || []).includes(state.user.uid)) {
       updateDoc(doc(db, "stories", s.id), { viewers: arrayUnion(state.user.uid) }).catch(() => {});
+      s.viewers = [...(s.viewers || []), state.user.uid];
     }
     const media = s.mediaType === "photo"
-      ? `<img src="${esc(previewUrl(s.mediaUrl, 1080))}" alt="${esc(t("Story"))}" />`
+      ? `<img src="${esc(previewUrl(s.mediaUrl, 1080))}" alt="${esc(t("Story"))}" draggable="false" />`
       : s.mediaType === "video"
-        ? `<video src="${esc(s.mediaUrl)}" poster="${esc(videoPosterUrl(s.mediaUrl))}" autoplay playsinline controls></video>`
+        ? `<video src="${esc(videoPreviewUrl(s.mediaUrl, 720))}" poster="${esc(videoPosterUrl(s.mediaUrl))}" autoplay playsinline preload="auto" disablepictureinpicture></video>`
         : `<div class="story-text-big">${esc(s.text)}</div>`;
+    const showDownload = canDownloadStory(s);
     root.innerHTML = `
-    <div class="viewer">
-      <div class="story-progress">
+    <div class="viewer story-viewer">
+      <div class="story-progress" aria-hidden="true">
         ${list.map((_, i) => `<div><i style="width:${i < index ? 100 : 0}%" data-bar="${i}"></i></div>`).join("")}
       </div>
-      <div class="viewer-head">
+      <div class="viewer-head story-head">
         ${avatarHTML(author, "sm")}
-        <div class="grow">
-          <b>${esc(mine ? t("Meri story") : author?.name || t("Dost"))}</b>
-          <div class="small" style="opacity:.8">${esc(fmtAgo(s.createdAt))} · ${esc(t("{count} views", { count: (s.viewers || []).length }))}</div>
+        <div class="story-head-text">
+          <b class="ellipsis">${esc(mine ? t("Meri story") : author?.name || t("Dost"))}</b>
+          <span class="ellipsis">${esc(fmtAgo(s.createdAt))} · ${esc(t("{count} views", { count: (s.viewers || []).length }))}</span>
         </div>
-        ${s.mediaUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(originalDownloadUrl(s.mediaUrl, s.fileName))}" target="_blank" rel="noopener" download>${t("Original download")}</a>` : ""}
-        ${mine ? `<button class="btn btn-ghost btn-sm" data-story-viewers>${t("Dekhne wale")}</button>
-                  <button class="btn btn-danger btn-sm" data-story-delete>${t("Delete")}</button>` : ""}
-        <button class="icon-btn" data-story-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
+        <div class="story-head-actions">
+          ${s.mediaType === "video" ? `<button class="icon-btn" data-story-mute aria-label="${esc(t("Awaaz on/off karo"))}" aria-pressed="false">${icon("volume")}</button>` : ""}
+          ${showDownload ? `<a class="icon-btn" href="${esc(originalDownloadUrl(s.mediaUrl, s.fileName))}" target="_blank" rel="noopener" download aria-label="${esc(t("Original download"))}" title="${esc(t("Original download"))}">${icon("download")}</a>` : ""}
+          <button class="icon-btn" data-story-menu aria-label="${esc(t("Story options"))}" aria-haspopup="true">${icon("dots")}</button>
+          <button class="icon-btn" data-story-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
+        </div>
       </div>
-      <div class="viewer-body" data-story-body>${media}</div>
+      <div class="viewer-body story-body" data-story-body>${media}</div>
       ${s.mediaType !== "text" && s.text ? `<div class="story-caption">${esc(s.text)}</div>` : ""}
-      <div style="display:flex;gap:10px;padding:14px">
+      <div class="story-foot">
         <button class="btn btn-ghost" data-story-prev ${index === 0 ? "disabled" : ""}>${t("Pichli")}</button>
         ${mine
           ? `<button class="btn btn-primary grow" data-story-new>${t("Nayi story lagao")}</button>`
@@ -186,48 +371,325 @@ function openStoryViewer(authorId) {
       </div>
     </div>`;
 
-    clearTimeout(timer);
+    // ---- Timer engine: photo 7s, text 5s, video apni lambai
+    // (max 10s). Long-press = hold (timer + video dono rukte
+    // hain), chhodne par resume. Menu/sheet khula ho, reply type
+    // ho raha ho ya app background me ho to bhi rukta hai.
+    const viewerEl = root.querySelector(".story-viewer");
+    const body = $("[data-story-body]", root);
     const bar = root.querySelector(`[data-bar="${index}"]`);
-    if (bar && s.mediaType !== "video") {
-      bar.style.transition = "width 5s linear";
-      requestAnimationFrame(() => { bar.style.width = "100%"; });
-      timer = setTimeout(() => { index++; draw(); }, 5000);
+    const video = body.querySelector("video");
+    let durationMs = s.mediaType === "video"
+      ? Math.min(STORY_VIDEO_MAX_MS, s.duration > 0 ? s.duration * 1000 : STORY_VIDEO_MAX_MS)
+      : s.mediaType === "photo" ? STORY_IMAGE_MS : STORY_TEXT_MS;
+    let elapsed = 0;
+    let last = performance.now();
+    let raf = 0;
+    let finished = false;
+    let holdPaused = false;
+    let sheetOpen = false;
+    let typingPaused = false;
+    const ac = new AbortController();
+    const sig = { signal: ac.signal };
+
+    const isPaused = () => holdPaused || sheetOpen || typingPaused
+      || document.visibilityState !== "visible";
+    const updatePlayback = () => {
+      last = performance.now();
+      if (!video) return;
+      if (isPaused()) { video.pause(); return; }
+      video.play().catch(() => {
+        // Autoplay awaaz ke saath roka gaya to mute karke chalao;
+        // mute button se awaaz wapas on ho sakti hai.
+        if (!video.muted) {
+          video.muted = true;
+          syncMuteBtn();
+          video.play().catch(() => {});
+        }
+      });
+    };
+    const next = () => {
+      if (finished || closed) return;
+      finished = true;
+      index++;
+      draw();
+    };
+    const frame = (now) => {
+      if (closed || finished) return;
+      const dt = now - last;
+      last = now;
+      if (!isPaused()) {
+        if (video) {
+          // Video ka apna time hi sach hai (buffering par timer
+          // bhi rukta hai). 10 second se aage kabhi nahi.
+          if (!video.paused && video.readyState >= 2) {
+            elapsed = Math.min(video.currentTime * 1000, STORY_VIDEO_MAX_MS);
+          }
+          if (elapsed >= durationMs - 30 || video.currentTime * 1000 >= STORY_VIDEO_MAX_MS) {
+            if (bar) bar.style.width = "100%";
+            next();
+            return;
+          }
+        } else {
+          elapsed += dt;
+          if (elapsed >= durationMs) {
+            if (bar) bar.style.width = "100%";
+            next();
+            return;
+          }
+        }
+        if (bar) bar.style.width = `${Math.min(100, (elapsed / durationMs) * 100)}%`;
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    cleanup = () => {
+      cancelAnimationFrame(raf);
+      ac.abort();
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+        try { video.load(); } catch (_) { /* ignore */ }
+      }
+    };
+
+    if (video) {
+      video.addEventListener("loadedmetadata", () => {
+        if (video.duration > 0 && Number.isFinite(video.duration)) {
+          durationMs = Math.min(STORY_VIDEO_MAX_MS, video.duration * 1000);
+        }
+      }, sig);
+      video.addEventListener("ended", next, sig);
+      updatePlayback();
     }
-    $("[data-story-close]", root).onclick = closeViewer;
-    $("[data-story-prev]", root).onclick = () => { index = Math.max(0, index - 1); draw(); };
-    $("[data-story-next]", root).onclick = () => { index++; draw(); };
-    const newBtn = $("[data-story-new]", root);
-    if (newBtn) newBtn.onclick = () => { closeViewer(); openStoryComposer(); };
-    const delBtn = $("[data-story-delete]", root);
-    if (delBtn) delBtn.onclick = async () => {
-      clearTimeout(timer);
-      if (await confirmModal(t("Story delete karo?"), t("Ye story abhi hat jayegi."), t("Delete karo"))) {
+    document.addEventListener("visibilitychange", updatePlayback, sig);
+
+    // Mute toggle (video story).
+    const muteBtn = $("[data-story-mute]", root);
+    const syncMuteBtn = () => {
+      if (!muteBtn || !video) return;
+      muteBtn.innerHTML = icon(video.muted ? "mute" : "volume");
+      muteBtn.setAttribute("aria-pressed", String(video.muted));
+    };
+    if (muteBtn) muteBtn.onclick = () => {
+      video.muted = !video.muted;
+      syncMuteBtn();
+      if (!video.muted) updatePlayback();
+    };
+
+    // Long-press hold + tap left/right (pichli/agli). Hold aur
+    // tap me takraav nahi: 250ms se pehle chhoda = tap, uske
+    // baad hold (chhodne par sirf resume, story nahi badlegi).
+    let downX = 0, downY = 0, downAt = 0, holdTimer = 0, holding = false;
+    const endHold = () => {
+      clearTimeout(holdTimer);
+      if (holding) {
+        holding = false;
+        holdPaused = false;
+        body.classList.remove("story-held");
+        updatePlayback();
+        return true;
+      }
+      return false;
+    };
+    body.addEventListener("pointerdown", (e) => {
+      if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+      downX = e.clientX; downY = e.clientY; downAt = performance.now();
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => {
+        holding = true;
+        holdPaused = true;
+        body.classList.add("story-held");
+        updatePlayback();
+      }, 250);
+    }, sig);
+    body.addEventListener("pointerup", (e) => {
+      if (!e.isPrimary) return;
+      const wasHolding = endHold();
+      if (wasHolding) return;
+      const dt = performance.now() - downAt;
+      const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (dt > 300 || moved > 14) return;
+      const rect = body.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      if (x < 0.35) { if (index > 0) { index--; draw(); } else draw(); }
+      else if (x > 0.65) next();
+    }, sig);
+    body.addEventListener("pointercancel", endHold, sig);
+    body.addEventListener("pointerleave", endHold, sig);
+    body.addEventListener("contextmenu", (e) => e.preventDefault(), sig);
+
+    // ---- Viewer ke andar ki sheet (menu/viewers/confirm).
+    // Bahar ka modal viewer ko mita deta tha, isliye sheet yahin
+    // khulti hai aur story pause rehti hai.
+    const closeSheet = () => {
+      viewerEl.querySelector(".story-sheet-backdrop")?.remove();
+      sheetOpen = false;
+      updatePlayback();
+    };
+    const openSheet = (html) => {
+      closeSheet();
+      sheetOpen = true;
+      updatePlayback();
+      const backdrop = document.createElement("div");
+      backdrop.className = "story-sheet-backdrop";
+      backdrop.innerHTML = `<div class="story-sheet" role="dialog" aria-modal="true">${html}</div>`;
+      viewerEl.appendChild(backdrop);
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) closeSheet();
+      }, sig);
+      $$("[data-sheet-close]", backdrop).forEach((b) => b.onclick = closeSheet);
+      return backdrop;
+    };
+
+    const menuRow = (attrs, iconName, label, sub = "", danger = false) => `
+      <button class="story-menu-row ${danger ? "danger" : ""}" ${attrs}>
+        ${icon(iconName)}
+        <span class="grow"><b>${esc(label)}</b>${sub ? `<br><span class="muted small">${esc(sub)}</span>` : ""}</span>
+      </button>`;
+
+    const openViewersSheet = () => {
+      const viewers = (s.viewers || []).map((uid) => state.users.get(uid)).filter(Boolean);
+      openSheet(`
+        <div class="modal-title">${icon("eye")} ${t("Story kisne dekhi ({count})", { count: viewers.length })}</div>
+        ${viewers.length ? viewers.map((p) => `
+          <div class="row" style="padding:8px 0">${avatarHTML(p, "sm")}
+            <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span></div>`).join("")
+          : `<div class="empty">${t("Abhi kisi ne nahi dekhi.")}</div>`}
+        <button class="btn btn-ghost btn-block" data-sheet-close style="margin-top:14px">${t("Band karo")}</button>`);
+    };
+
+    const openDeleteSheet = () => {
+      const sheet = openSheet(`
+        <div class="modal-title">${icon("trash")} ${t("Story delete karo?")}</div>
+        <p class="muted" style="line-height:1.55;margin-bottom:18px">${t("Ye story abhi hat jayegi.")}</p>
+        <div class="row" style="gap:10px">
+          <button class="btn btn-ghost grow" data-sheet-close>${t("Cancel")}</button>
+          <button class="btn btn-danger grow" data-story-delete-yes>${t("Delete karo")}</button>
+        </div>`);
+      $("[data-story-delete-yes]", sheet).onclick = async (e) => {
+        e.target.disabled = true;
         try {
           await deleteDoc(doc(db, "stories", s.id));
           toast(t("Story delete ho gayi."));
           closeViewer();
           state.refresh();
-        } catch (err) { toast(friendlyError(err), true); }
-      } else draw();
+        } catch (err) {
+          toast(friendlyError(err), true);
+          closeSheet();
+        }
+      };
     };
-    const viewersBtn = $("[data-story-viewers]", root);
-    if (viewersBtn) viewersBtn.onclick = () => {
-      clearTimeout(timer);
-      const viewers = (s.viewers || []).map((uid) => state.users.get(uid)).filter(Boolean);
-      openModal(`
-        <div class="modal-title">${t("Story kisne dekhi ({count})", { count: viewers.length })}</div>
-        ${viewers.length ? viewers.map((p) => `
-          <div class="row" style="padding:8px 0">${avatarHTML(p, "sm")}
-            <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span></div>`).join("")
-          : `<div class="empty">${t("Abhi kisi ne nahi dekhi.")}</div>`}
-        <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+
+    // Apni story ki privacy three-dot se badlo: is story par bhi
+    // lagegi aur nayi stories ka default (Settings) bhi banegi.
+    const openPrivacySheet = (kind) => {
+      const isVis = kind === "visibility";
+      const current = isVis ? storyVisibilityOf(s) : storyDownloadOf(s);
+      const options = isVis
+        ? [
+          { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost story dekh sakte hain.") },
+          { id: "public", icon: "globe", label: t("Koi bhi (public)"), desc: t("YARI ka koi bhi logged-in user story dekh sakta hai.") },
+          { id: "private", icon: "lock", label: t("Sirf main (private)"), desc: t("Story sirf aapko dikhegi, kisi aur ko nahi.") },
+        ]
+        : [
+          { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost original download kar sakte hain.") },
+          { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Story dekhne wala koi bhi original download kar sakta hai.") },
+          { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko download ka button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
+        ];
+      const sheet = openSheet(`
+        <div class="modal-title">${icon(isVis ? "eye" : "download")} ${isVis ? t("Story kaun dekh sakta hai?") : t("Story kaun download kar sakta hai?")}</div>
+        <p class="muted small" style="line-height:1.55;margin-bottom:8px">${t("Ye choice is story par bhi lagegi aur nayi stories ka default bhi ban jayegi.")}</p>
+        ${options.map((o) => `
+          <button class="story-menu-row" data-privacy-pick="${o.id}" aria-pressed="${o.id === current}">
+            ${icon(o.icon)}
+            <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+            ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+          </button>`).join("")}
+        <button class="btn btn-ghost btn-block" data-sheet-close style="margin-top:14px">${t("Band karo")}</button>`);
+      $$("[data-privacy-pick]", sheet).forEach((b) => b.onclick = async () => {
+        const value = b.dataset.privacyPick;
+        if (value === current) { closeSheet(); return; }
+        b.disabled = true;
+        try {
+          if (isVis) {
+            const nextAudience = value === "private" ? [state.user.uid] : audience();
+            await updateDoc(doc(db, "stories", s.id), { visibility: value, audience: nextAudience });
+            s.visibility = value;
+            s.audience = nextAudience;
+            await updateSettings(state.user.uid, { privacy: { storyVisibility: value } });
+          } else {
+            await updateDoc(doc(db, "stories", s.id), { download: value });
+            s.download = value;
+            await updateSettings(state.user.uid, { privacy: { storyDownload: value } });
+          }
+          toast(t("Setting save ho gayi."));
+          closeSheet();
+          draw();
+        } catch (err) {
+          toast(friendlyError(err), true);
+          b.disabled = false;
+        }
+      });
     };
+
+    const openMenu = () => {
+      const rows = [];
+      if (mine) {
+        rows.push(menuRow("data-menu-viewers", "eye",
+          t("Dekhne wale"), t("{count} views", { count: (s.viewers || []).length })));
+        rows.push(menuRow("data-menu-visibility", "eye",
+          t("Story kaun dekh sakta hai?"), t("Abhi: {name}", { name: storyVisibilityLabel(storyVisibilityOf(s)) })));
+        rows.push(menuRow("data-menu-download-who", "download",
+          t("Story kaun download kar sakta hai?"), t("Abhi: {name}", { name: storyDownloadLabel(storyDownloadOf(s)) })));
+      }
+      if (showDownload) {
+        rows.push(`<a class="story-menu-row" href="${esc(originalDownloadUrl(s.mediaUrl, s.fileName))}" target="_blank" rel="noopener" download>
+          ${icon("download")}<span class="grow"><b>${esc(t("Original download"))}</b></span></a>`);
+      }
+      if (!mine) {
+        rows.push(menuRow("data-menu-report", "flag", t("Report karo")));
+      }
+      if (mine) {
+        rows.push(menuRow("data-menu-delete", "trash", t("Delete"), "", true));
+      }
+      const sheet = openSheet(`
+        <div class="modal-title">${icon("dots")} ${t("Story options")}</div>
+        ${rows.join("")}
+        <button class="btn btn-ghost btn-block" data-sheet-close style="margin-top:14px">${t("Band karo")}</button>`);
+      const bind = (sel, fn) => { const el = $(sel, sheet); if (el) el.onclick = fn; };
+      bind("[data-menu-viewers]", openViewersSheet);
+      bind("[data-menu-visibility]", () => openPrivacySheet("visibility"));
+      bind("[data-menu-download-who]", () => openPrivacySheet("download"));
+      bind("[data-menu-delete]", openDeleteSheet);
+      bind("[data-menu-report]", () => {
+        closeViewer();
+        openReportModal({
+          targetType: "story", targetId: s.id,
+          targetAuthorId: s.authorId,
+          preview: s.text || `${s.mediaType} story`,
+        });
+      });
+    };
+
+    $("[data-story-close]", root).onclick = closeViewer;
+    $("[data-story-menu]", root).onclick = openMenu;
+    $("[data-story-prev]", root).onclick = () => { if (index > 0) index--; draw(); };
+    $("[data-story-next]", root).onclick = next;
+    const newBtn = $("[data-story-new]", root);
+    if (newBtn) newBtn.onclick = () => { closeViewer(); openStoryComposer(); };
+    const replyInput = $("[data-story-reply]", root);
+    if (replyInput) {
+      replyInput.addEventListener("focus", () => { typingPaused = true; updatePlayback(); }, sig);
+      replyInput.addEventListener("blur", () => { typingPaused = false; updatePlayback(); }, sig);
+    }
     const sendBtn = $("[data-story-send]", root);
     if (sendBtn) sendBtn.onclick = async () => {
-      const input = $("[data-story-reply]", root);
-      const text = input.value.trim();
+      const text = replyInput.value.trim();
       if (!text) return;
       sendBtn.disabled = true;
+      typingPaused = true;
+      updatePlayback();
       try {
         const convId = await ensureDM(authorId);
         const conv = state.conversations.find((c) => c.id === convId) ||
@@ -236,10 +698,14 @@ function openStoryViewer(authorId) {
         toast(t("Reply bhej diya. Chat me jaakar baat jaari rakho."));
         closeViewer();
         state.openChat(convId);
-      } catch (err) { toast(friendlyError(err), true); sendBtn.disabled = false; }
+      } catch (err) {
+        toast(friendlyError(err), true);
+        sendBtn.disabled = false;
+        typingPaused = false;
+        updatePlayback();
+      }
     };
   };
-  closeViewer = () => { clearTimeout(timer); layerClose(); };
   draw();
 }
 
@@ -252,9 +718,15 @@ let composerFile = null;
 let composerVisibility = "friends";
 const defaultPostVisibility = () =>
   getSettings().privacy?.profileVisibility === "public" ? "public" : "friends";
+// Is post ko download kaun kar sakta hai: default Settings -> Privacy
+// wali choice se, composer me har post ke liye alag badal sakte ho.
+let composerDownload = "friends";
+const defaultPostDownload = () =>
+  normalizePostDownload(getSettings().privacy?.postDownload);
 
 export function feedComposerHTML() {
   composerVisibility = defaultPostVisibility();
+  composerDownload = defaultPostDownload();
   return `
   <div class="card composer">
     <div class="row" style="align-items:flex-start">
@@ -279,6 +751,11 @@ export function feedComposerHTML() {
     <p class="muted small" style="margin-top:8px" data-post-vis-note>${composerVisibility === "public"
       ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
       : t("Post sirf aapke doston ko dikhegi.")}${isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : ""}</p>
+    <div class="muted small" style="margin-top:12px;font-weight:750">${icon("download")} ${t("Post kaun download kar sakta hai?")}</div>
+    <div class="visibility-picker" role="group" aria-label="${esc(t("Post kaun download kar sakta hai?"))}">
+      ${[["friends", "users", t("Sirf dost")], ["public", "globe", t("Koi bhi")], ["none", "block", t("Koi bhi nahi")]].map(([id, ic, label]) => `
+      <button type="button" data-post-dl="${id}" class="${composerDownload === id ? "on" : ""}" aria-pressed="${composerDownload === id}">${icon(ic)} ${label}</button>`).join("")}
+    </div>
     ${isMediaConfigured ? "" : `<div class="form-error" style="margin-top:8px">${esc(MEDIA_PENDING_MSG)}</div>`}
   </div>`;
 }
@@ -286,6 +763,15 @@ export function feedComposerHTML() {
 export function bindFeedComposer(root) {
   composerFile = null;
   composerVisibility = defaultPostVisibility();
+  composerDownload = defaultPostDownload();
+  $$("[data-post-dl]", root).forEach((b) => b.onclick = () => {
+    composerDownload = b.dataset.postDl;
+    $$("[data-post-dl]", root).forEach((x) => {
+      const on = x.dataset.postDl === composerDownload;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-pressed", String(on));
+    });
+  });
   $$("[data-post-vis]", root).forEach((b) => b.onclick = () => {
     composerVisibility = b.dataset.postVis;
     $$("[data-post-vis]", root).forEach((x) => {
@@ -344,6 +830,7 @@ export function bindFeedComposer(root) {
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
         audience: audience(), visibility: composerVisibility,
+        download: composerDownload,
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
       });
@@ -369,7 +856,7 @@ function postHTML(post) {
     : post.mediaType === "video" && post.mediaUrl
       ? `<video class="post-media" src="${esc(post.mediaUrl)}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata"></video>`
       : "";
-  const downloadBtn = post.mediaUrl
+  const downloadBtn = canDownloadPost(post)
     ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}"
          target="_blank" rel="noopener" download>${icon("download")}
          ${t("Original download karo")}${post.fileSize ? ` (${esc(fmtSize(post.fileSize))})` : ""}</a>`
@@ -383,7 +870,8 @@ function postHTML(post) {
         <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
           · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
-      ${mine || state.isAdmin ? `<button class="icon-btn" data-post-delete="${esc(post.id)}" aria-label="${esc(t("Post delete karo"))}">${icon("trash")}</button>` : ""}
+      ${mine ? `<button class="icon-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>` : ""}
+      ${!mine && state.isAdmin ? `<button class="icon-btn" data-post-delete="${esc(post.id)}" aria-label="${esc(t("Post delete karo"))}">${icon("trash")}</button>` : ""}
       ${!mine ? `<button class="icon-btn" data-post-report="${esc(post.id)}" aria-label="${esc(t("Post report karo"))}">${icon("flag")}</button>` : ""}
     </div>
     ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : ""}
@@ -409,12 +897,70 @@ export function feedHTML() {
 
 const commentUnsubs = new Map();
 
+// Apni post ka three-dot menu: download permission badlo ya post
+// delete karo. Permission badalne par is post par bhi lagti hai aur
+// nayi posts ka default (Settings) bhi ban jati hai — sheet me saaf
+// likha hai.
+function openPostMenu(post) {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("dots")} ${t("Post options")}</div>
+    <button class="setting-row" data-pm-download>${icon("download")}
+      <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br>
+      <span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(postDownloadOf(post)) }))}</span></span></button>
+    <button class="setting-row" data-pm-delete style="color:var(--danger)">${icon("trash")}
+      <span class="grow"><b>${t("Post delete karo")}</b></span></button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $("[data-pm-download]", root).onclick = () => { close(); openPostDownloadSheet(post); };
+  $("[data-pm-delete]", root).onclick = async () => {
+    if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;
+    try {
+      await deleteDoc(doc(db, "posts", post.id));
+      close();
+      toast(t("Post delete ho gayi."));
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+}
+
+function openPostDownloadSheet(post) {
+  const current = postDownloadOf(post);
+  const options = [
+    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo/video original download kar sakte hain.") },
+    { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Post dekhne wala koi bhi original download kar sakta hai.") },
+    { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
+  ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("download")} ${t("Post kaun download kar sakta hai?")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:8px">
+      ${t("Ye choice is post par bhi lagegi aur nayi posts ka default bhi ban jayegi.")}
+    </p>
+    ${options.map((o) => `
+      <button class="setting-row" data-post-dl-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-post-dl-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.postDlPick;
+    if (value === current) { close(); return; }
+    try {
+      await updateDoc(doc(db, "posts", post.id), { download: value });
+      post.download = value;
+      await updateSettings(state.user?.uid, { privacy: { postDownload: value } });
+      close();
+      state.refresh();
+      toast(t("Setting save ho gayi."));
+    } catch (err) { toast(friendlyError(err), true); }
+  });
+}
+
 export function bindFeed(root) {
   $$("[data-author]", root).forEach((b) => b.onclick = () => openUserProfile(b.dataset.author));
   $$("[data-post-media]", root).forEach((img) => {
     img.onclick = () => {
       const post = state.posts.find((p) => p.id === img.dataset.postMedia);
-      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: userName(post.authorId) }), post.fileName);
+      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: userName(post.authorId) }), post.fileName, { allowDownload: canDownloadPost(post) });
     };
   });
   $$("[data-post-like]", root).forEach((b) => b.onclick = async () => {
@@ -430,6 +976,10 @@ export function bindFeed(root) {
           `${state.profile.name} ko aapki post pasand aayi.`, post.id);
       }
     } catch (err) { toast(friendlyError(err), true); }
+  });
+  $$("[data-post-menu]", root).forEach((b) => b.onclick = () => {
+    const post = state.posts.find((p) => p.id === b.dataset.postMenu);
+    if (post) openPostMenu(post);
   });
   $$("[data-post-delete]", root).forEach((b) => b.onclick = async () => {
     if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;

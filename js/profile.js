@@ -26,13 +26,18 @@ import {
 } from "./appearance.js";
 import { THEMES, currentTheme } from "./themes.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
-import { getSettings, updateSettings } from "./settings.js";
+import {
+  getSettings, updateSettings,
+  normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
+} from "./settings.js";
 import { logout, usernameToEmail } from "./auth.js";
 import {
   localUsageText, handleDownloadMyData, clearDeviceData, offlineCacheOn,
 } from "./local-data.js";
 import { unblockUser } from "./friends.js";
-import { feedHTML, bindFeed } from "./social.js";
+import {
+  feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
+} from "./social.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 export { openInstallHelp } from "./install.js";
 
@@ -191,6 +196,85 @@ export function openProfileVisibilityPicker() {
   });
 }
 
+// Story privacy: kaun DEKH sakta hai / kaun DOWNLOAD kar sakta
+// hai — dono me 3 options (sirf dost / koi bhi / koi bhi nahi ya
+// sirf main). Choice device + account settings me save hoti hai
+// aur nayi stories par lagti hai; kisi purani story ko badalna ho
+// to story viewer ke three-dot menu se hota hai.
+export function openStoryPrivacyPicker(kind) {
+  const isVis = kind === "visibility";
+  const privacy = getSettings().privacy || {};
+  const current = isVis
+    ? normalizeStoryVisibility(privacy.storyVisibility)
+    : normalizeStoryDownload(privacy.storyDownload);
+  const options = isVis
+    ? [
+      { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost story dekh sakte hain.") },
+      { id: "public", icon: "globe", label: t("Koi bhi (public)"), desc: t("YARI ka koi bhi logged-in user story dekh sakta hai.") },
+      { id: "private", icon: "lock", label: t("Sirf main (private)"), desc: t("Story sirf aapko dikhegi, kisi aur ko nahi.") },
+    ]
+    : [
+      { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost original download kar sakte hain.") },
+      { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Story dekhne wala koi bhi original download kar sakta hai.") },
+      { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko download ka button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
+    ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon(isVis ? "eye" : "download")} ${isVis ? t("Story kaun dekh sakta hai?") : t("Story kaun download kar sakta hai?")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:8px">
+      ${t("Ye choice nayi stories par lagegi. Kisi lagi hui story ko badalna ho to story kholkar three-dot menu se badlo.")}
+    </p>
+    ${options.map((o) => `
+      <button class="setting-row" data-story-privacy-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-story-privacy-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.storyPrivacyPick;
+    if (value === current) { close(); return; }
+    await updateSettings(state.user?.uid, {
+      privacy: isVis ? { storyVisibility: value } : { storyDownload: value },
+    });
+    close();
+    state.refresh();
+    toast(t("Setting save ho gayi."));
+  });
+}
+
+// Post download privacy: post ki photo/video original download kaun
+// kar sakta hai — 3 options. Choice device + account me save hoti
+// hai aur nayi posts par lagti hai; lagi hui post ko uske three-dot
+// menu se badalte hain.
+export function openPostDownloadPicker() {
+  const current = normalizePostDownload(getSettings().privacy?.postDownload);
+  const options = [
+    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo/video original download kar sakte hain.") },
+    { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Post dekhne wala koi bhi original download kar sakta hai.") },
+    { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
+  ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("download")} ${t("Post kaun download kar sakta hai?")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:8px">
+      ${t("Ye choice nayi posts par lagegi. Kisi lagi hui post ko badalna ho to post ke three-dot menu se badlo.")}
+    </p>
+    ${options.map((o) => `
+      <button class="setting-row" data-post-privacy-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-post-privacy-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.postPrivacyPick;
+    if (value === current) { close(); return; }
+    await updateSettings(state.user?.uid, { privacy: { postDownload: value } });
+    close();
+    state.refresh();
+    toast(t("Setting save ho gayi."));
+  });
+}
+
 export function renderProfile(el) {
   const p = state.profile;
   const settings = getSettings();
@@ -254,6 +338,12 @@ export function renderProfile(el) {
         <span class="grow"><b>${t("Profile kaun dekh sakta hai?")}</b><br><span class="muted small">${settings.privacy?.profileVisibility === "public"
           ? t("Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.")
           : t("Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
+      <button class="setting-row" data-story-visibility>${icon("eye")}
+        <span class="grow"><b>${t("Story kaun dekh sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyVisibilityLabel(normalizeStoryVisibility(settings.privacy?.storyVisibility)) }))}</span></span></button>
+      <button class="setting-row" data-story-download>${icon("download")}
+        <span class="grow"><b>${t("Story kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyDownloadLabel(normalizeStoryDownload(settings.privacy?.storyDownload)) }))}</span></span></button>
+      <button class="setting-row" data-post-download>${icon("download")}
+        <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(normalizePostDownload(settings.privacy?.postDownload)) }))}</span></span></button>
       ${switchRowHTML("eye", t("Last seen dikhao"),
         t("Band karne par doston ko online/last seen nahi dikhega"),
         "privacy.showLastSeen", settings.privacy.showLastSeen)}
@@ -350,6 +440,9 @@ export function renderProfile(el) {
   $("[data-font-picker]", el).onclick = () => openFontPicker(appearanceDeps);
   $("[data-disappearing-picker]", el).onclick = openDisappearingPicker;
   $("[data-profile-visibility]", el).onclick = openProfileVisibilityPicker;
+  $("[data-story-visibility]", el).onclick = () => openStoryPrivacyPicker("visibility");
+  $("[data-story-download]", el).onclick = () => openStoryPrivacyPicker("download");
+  $("[data-post-download]", el).onclick = () => openPostDownloadPicker();
   const adminBtn = $("[data-admin-panel]", el);
   if (adminBtn) adminBtn.onclick = () => state.navigate("admin");
   // Saare switches ek hi raaste se: updateSettings device + account

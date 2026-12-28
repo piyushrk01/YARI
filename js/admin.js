@@ -18,6 +18,15 @@ import {
 } from "./core.js";
 import { t } from "./i18n.js";
 import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
+import { sweepExpiredStories, isStoryExpired } from "./social.js";
+import { originalDownloadUrl } from "./media.js";
+
+// Admin sab kuch download kar sakta hai — post/story/message media
+// par original download link hamesha, user ki download permission
+// kuch bhi ho.
+const adminDownloadLink = (item) => item.mediaUrl
+  ? `<div><a href="${esc(originalDownloadUrl(item.mediaUrl, item.fileName))}" target="_blank" rel="noopener" download class="small">${icon("download")} ${t("Original download karo")}</a></div>`
+  : "";
 
 let tab = "users";
 let userSearch = "";
@@ -230,6 +239,7 @@ async function openUserPosts(uid) {
         <div class="grow">
           <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
           <div class="muted small">${esc(fmtTime(post.createdAt))}</div>
+          ${adminDownloadLink(post)}
         </div>
         <button class="btn btn-danger btn-sm" data-del-post="${esc(post.id)}">${t("Delete")}</button>
       </div>`).join("") : `<div class="empty">${t("Is user ki koi post nahi hai.")}</div>`;
@@ -264,7 +274,7 @@ async function renderReports(body) {
         </div>
         <div class="muted small" style="margin:6px 0">
           ${esc(t("{type} · {author} ke khilaf · {reporter} ne report ki · {time}", {
-            type: r.targetType === "post" ? t("Post") : t("Message"),
+            type: r.targetType === "post" ? t("Post") : r.targetType === "story" ? t("Story") : t("Message"),
             author: userName(r.targetAuthorId),
             reporter: userName(r.reporterId),
             time: fmtAgo(r.createdAt),
@@ -307,6 +317,9 @@ async function renderReports(body) {
         if (r.targetType === "post") {
           await deleteDoc(doc(db, "posts", r.targetId));
           bust("posts");
+        } else if (r.targetType === "story") {
+          await deleteDoc(doc(db, "stories", r.targetId));
+          bust("stories");
         } else if (r.convId) {
           await updateDoc(doc(db, "conversations", r.convId, "messages", r.targetId),
             { deletedEveryone: true, text: "", mediaUrl: "", mediaPublicId: "", poll: null });
@@ -445,8 +458,7 @@ async function openAdminConv(convId) {
           <span class="muted small"> · ${esc(fmtTime(m.createdAt))}</span>
           <div>${m.deletedEveryone ? `<i class="muted">${t("Delete kiya gaya message")}</i>`
             : esc(m.text || m.poll?.question || `${m.type} ${m.fileName || ""}`)}</div>
-          ${m.mediaUrl && !m.deletedEveryone
-            ? `<a href="${esc(m.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+          ${m.mediaUrl && !m.deletedEveryone ? adminDownloadLink(m) : ""}
         </div>
         ${m.deletedEveryone ? "" : `<button class="btn btn-danger btn-sm" data-ac-del-msg="${esc(m.id)}">${t("Delete")}</button>`}
       </div>`).join("") : `<div class="empty">${t("Is chat me koi message nahi hai.")}</div>`;
@@ -487,7 +499,7 @@ async function renderAllPosts(body) {
           <b>${esc(userName(post.authorId))}</b>
           <span class="muted small"> · ${esc(fmtTime(post.createdAt))}</span>
           <div>${esc(post.text || t("{type} post", { type: post.mediaType }))}</div>
-          ${post.mediaUrl ? `<a href="${esc(post.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+          ${adminDownloadLink(post)}
         </div>
         <button class="btn btn-danger btn-sm" data-admin-del-post="${esc(post.id)}">${t("Delete")}</button>
       </div>`).join("") : `<div class="empty">${t("Koi post nahi hai.")}</div>`;
@@ -509,8 +521,11 @@ async function renderAllStories(body) {
   try {
     if (!cache.stories) {
       const snap = await getDocs(query(collection(db, "stories"), limit(100)));
-      cache.stories = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      // 24 ghante purani stories admin list khulte hi database
+      // se saaf (sweep) — list me sirf chal rahi stories.
+      cache.stories = sweepExpiredStories(
+        snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)));
     }
     body.innerHTML = cache.stories.length ? cache.stories.map((st) => `
       <div class="admin-item card">
@@ -518,9 +533,9 @@ async function renderAllStories(body) {
         <div class="grow">
           <b>${esc(userName(st.authorId))}</b>
           <span class="muted small"> · ${esc(fmtTime(st.createdAt))}
-            · ${toMillis(st.expiresAt) > Date.now() ? t("chal rahi hai") : t("khatm ho chuki")}</span>
+            · ${isStoryExpired(st) ? t("khatm ho chuki") : t("chal rahi hai")}</span>
           <div>${esc(st.text || t("{type} story", { type: st.mediaType }))}</div>
-          ${st.mediaUrl ? `<a href="${esc(st.mediaUrl)}" target="_blank" rel="noopener" class="small">${t("Media kholo")}</a>` : ""}
+          ${adminDownloadLink(st)}
         </div>
         <button class="btn btn-danger btn-sm" data-admin-del-story="${esc(st.id)}">${t("Delete")}</button>
       </div>`).join("") : `<div class="empty">${t("Koi story nahi hai.")}</div>`;

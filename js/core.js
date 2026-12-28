@@ -222,8 +222,25 @@ export function confirmModal(title, body, confirmLabel) {
   });
 }
 
-// Photo/video full-screen viewer (download button ke saath).
-export function openMediaViewer(url, type, title = "", fileName = "") {
+// Post/story media original download kar sakte hain ya nahi.
+// Author aur ADMIN hamesha kar sakte hain (permission kuch bhi ho).
+// "public" = koi bhi signed-in, "none" = sirf author/admin,
+// "friends"/purana bina field = dost (audience me ho ya author dost ho).
+// Ye app-level rok hai: direct Cloudinary link jiske paas ho wo
+// file khol sakta hai (README me saaf likha hai).
+export function canDownloadMedia(item) {
+  if (!item?.mediaUrl) return false;
+  const me = state.user?.uid;
+  if (item.authorId === me || state.isAdmin) return true;
+  const dl = ["public", "none"].includes(item.download) ? item.download : "friends";
+  if (dl === "public") return true;
+  if (dl === "none") return false;
+  return (item.audience || []).includes(me) || state.friends.has(item.authorId);
+}
+
+// Photo/video full-screen viewer (download button ke saath, agar
+// allowDownload false ho to button nahi dikhta).
+export function openMediaViewer(url, type, title = "", fileName = "", opts = {}) {
   const root = $("#modal-root");
   const media = type === "video"
     ? `<video src="${esc(url)}" controls autoplay playsinline></video>`
@@ -233,7 +250,7 @@ export function openMediaViewer(url, type, title = "", fileName = "") {
       <div class="viewer-head">
         <button class="icon-btn" data-close aria-label="${t("Band karo")}">${icon("back")}</button>
         <div class="grow ellipsis"><b>${esc(title)}</b></div>
-        <a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${t("Original download karo")}</a>
+        ${opts.allowDownload === false ? "" : `<a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${t("Original download karo")}</a>`}
       </div>
       <div class="viewer-body">${media}</div>
     </div>`;
@@ -330,6 +347,7 @@ const ICON_PATHS = {
   archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10h14V9M10 13h4"/>',
   pinChat: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v8"/>',
   mute: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6M21 9l-5 6"/>',
+  volume: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.5 9.5 0 0 1 0 13"/>',
   flag: '<path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5"/>',
   shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/>',
   megaphone: '<path d="m3 11 14-6v14L3 13z"/><path d="M7 13v6a2 2 0 0 0 4 0v-4.5"/>',

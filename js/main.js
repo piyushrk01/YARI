@@ -19,7 +19,7 @@ import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
   refreshRoomHeader,
 } from "./chat.js";
-import { renderHome } from "./social.js";
+import { renderHome, sweepExpiredStories } from "./social.js";
 import { renderNotifications, unreadNotifCount } from "./notifications.js";
 import { renderProfile, openThemePicker } from "./profile.js";
 import { renderAdmin } from "./admin.js";
@@ -498,11 +498,28 @@ function subscribeAll(uid) {
       publicPosts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       mergePosts();
     }, { silent: true });
+    // Stories = audience wali (dost + meri private) + PUBLIC
+    // stories (koi bhi dekh sakta hai). Do rules-compatible
+    // queries, merge + dedupe. Aate hi 24 ghante purani stories
+    // ka sweep: expired docs Firestore se delete, list se bahar.
+    let audienceStories = [];
+    let publicStories = [];
+    const mergeStories = () => {
+      const byId = new Map();
+      for (const st of [...audienceStories, ...publicStories]) byId.set(st.id, st);
+      state.stories = sweepExpiredStories([...byId.values()].sort(byNewest));
+      rerender();
+    };
     sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
       limit(100)), (snap) => {
-      state.stories = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest);
-      rerender();
+      audienceStories = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      mergeStories();
     });
+    sub(query(collection(db, "stories"), where("visibility", "==", "public"),
+      limit(100)), (snap) => {
+      publicStories = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      mergeStories();
+    }, { silent: true });
     sub(query(collection(db, "notifications"), where("to", "==", uid),
       limit(100)), (snap) => {
       state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
@@ -531,6 +548,10 @@ function subscribeAll(uid) {
       if (document.visibilityState !== "visible") return;
       if (Date.now() - lastPing < 60 * 1000) return;
       lastPing = Date.now();
+      // App khula rehte hue bhi 24 ghante purani story hat jaye.
+      const beforeStories = state.stories.length;
+      state.stories = sweepExpiredStories(state.stories);
+      if (state.stories.length !== beforeStories) rerender();
       updateDoc(doc(db, "users", uid),
         { lastSeen: serverTimestamp() }).catch(() => {});
     };

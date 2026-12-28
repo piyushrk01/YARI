@@ -31,6 +31,16 @@ export const LIMITS = {
   voice: 10 * 1024 * 1024,
 };
 
+// Story ki alag, sakht limits: story 24 ghante me database se hat
+// jati hai lekin media file Cloudinary par reh sakti hai (unsigned
+// upload se delete possible nahi), isliye free quota bachane ke liye
+// story photo/video chhota rakha hai. Video story max 10 second.
+export const STORY_LIMITS = {
+  photo: 15 * 1024 * 1024,
+  video: 25 * 1024 * 1024,
+  videoSeconds: 10,
+};
+
 export function mediaKind(file) {
   if (!file) return "file";
   if (file.type?.startsWith("image/")) return "photo";
@@ -131,6 +141,18 @@ export function previewUrl(url, width = 800) {
 export function avatarUrl(url, size = 160) {
   if (!isCloudinary(url)) return url;
   return url.replace("/upload/", `/upload/w_${size},h_${size},c_fill,g_auto,q_auto,f_auto/`);
+}
+
+// Story video ki halki (compressed) preview stream: Cloudinary
+// delivery transformation se width 720 tak + q_auto quality. Asal
+// uploaded file server par original hi rehti hai aur "Original
+// download" wahi deta hai — sirf story me dikhne wali stream halki
+// hai, taaki data/bandwidth bache. (Unsigned preset se upload ke
+// samay re-encode/eager transformation nahi lag sakta, isliye
+// compression delivery par hai, upload par nahi.)
+export function videoPreviewUrl(url, width = 720) {
+  if (!isCloudinary(url)) return url;
+  return url.replace("/upload/", `/upload/w_${width},c_limit,q_auto,f_auto/`);
 }
 
 // Video ka poster frame (thumbnail) — video chalaye bina preview.

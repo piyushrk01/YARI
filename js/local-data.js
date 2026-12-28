@@ -66,10 +66,17 @@ export async function downloadMyData() {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byOldest);
   };
 
-  const [posts, stories] = await Promise.all([
+  const [posts, allStories] = await Promise.all([
     fetchMine(query(collection(db, "posts"), where("authorId", "==", uid), limit(500))),
     fetchMine(query(collection(db, "stories"), where("authorId", "==", uid), limit(500))),
   ]);
+
+  // 24 ghante purani story export me bhi nahi (wo delete ho
+  // chuki / ho rahi hai — database se sweep use hata deta hai).
+  const stories = allStories.filter((st) => {
+    const exp = toMillis(st.expiresAt) || (toMillis(st.createdAt) + 24 * 3600 * 1000);
+    return !exp || exp > Date.now();
+  });
 
   // Har chat/group me mere bheje hue messages.
   const myMessages = [];
