@@ -58,7 +58,9 @@ password) kabhi is repo me nahi jata.
 - **Photo, video aur file** (PDF, documents, audio) bhejna aur receive karna
 - Reply, emoji reactions, message edit, delete (mere liye / sabke liye), pin
 - Chat ke andar search, unread count, draft auto-save
-- Upload limits: photo **10 MB**, video **50 MB**, file **25 MB**
+- Upload limits (free plan ke hisaab se): photo **15 MB** tak ki chalegi
+  aur bhejne se pehle device par khud compress ho jati hai, video
+  **20 MB**, file **10 MB** — chhote video bhejne ki aadat rakhein
 
 ### Group chat
 - Private groups — naam, photo aur description ke saath
@@ -206,11 +208,14 @@ se sirf code dikhta hai — users ka data repo me hota hi nahi.
    location chunein (jaise `asia-south1` Mumbai) aur **Production mode**
    rakhein.
 4. **Build → Storage → Get started** — wahi location, Production mode.
-   > Note: kuch naye Firebase projects me Storage ke liye Blaze
-   > (pay-as-you-go) plan maanga ja sakta hai. Blaze me bhi free quota
-   > milta hai, lekin card lagana pad sakta hai. Bina Storage ke text
-   > chat chalega, photo/video upload nahi hoga. Plan ki shartein samay
-   > ke saath badalti hain — Firebase Console jo dikhaye wahi final hai.
+   > ⚠️ **Free plan wali chetaavni:** kuch naye Firebase projects me
+   > Storage on karne ke liye Blaze (pay-as-you-go) plan aur card
+   > maanga ja sakta hai. Agar aisa dikhe to **bina soche-samjhe card
+   > mat lagayein** — pehle tay karein ki aapko paid plan chahiye ya
+   > nahi. Bina Storage ke bhi text chat, dost, groups aur text
+   > stories chalte rahenge; sirf photo/video/file upload nahi hoga.
+   > Plan ki shartein samay ke saath badalti hain — Firebase Console
+   > jo dikhaye wahi final hai.
 5. **Project settings → Your apps → Web app (`</>`)** add karein
    (Firebase Hosting wala checkbox na lagayein). Jo `firebaseConfig`
    values milein, unhe is project ki **`js/firebase-config.js`** file me
@@ -259,15 +264,52 @@ Jab tak `js/firebase-config.js` me placeholder values hain, app toota
 hua nahi dikhta — ek saaf setup screen dikhti hai jo batati hai ki
 Firebase setup baaki hai.
 
-### Kharcha (cost)
+### Free plan (Spark) par chalana
 
-- **GitHub Pages:** public repo par free.
-- **Firebase Spark (free) plan:** chhote dost-circle ke liye aam taur
-  par kaafi hai. Sabse pehle video storage bharta hai, isiliye video par
-  50 MB ki limit hai.
-- Free quota ki exact seema samay ke saath badalti hai — current numbers
-  Firebase ki pricing page par check kar lein, aur Console me **Usage**
-  dekhte rahein.
+YARI is tarah banaya gaya hai ki ye Firebase ke **free Spark plan** par
+chale — koi paid feature, Cloud Functions ya Blaze plan istemal nahi
+hota. GitHub Pages bhi public repo par free hai.
+
+**Free me kya milta hai (plain shabdon me):**
+
+- **Login (Authentication):** dost-circle ke liye kaafi se zyada free hai.
+- **Firestore (chat ka data):** roz ki ek seema tak documents padhna,
+  likhna aur delete karna free hai, aur kul milakar lagbhag 1 GiB tak
+  data store ho sakta hai. Chhote circle ki roz ki chat isme aaram se
+  aa jati hai.
+- **Storage (photo/video/file):** kuch GB tak media store karna aur
+  roz ki seema tak download free hai. Sabse pehle yahi bharta hai,
+  khaaskar bade videos se.
+- Exact numbers samay ke saath badalte rehte hain, isliye yahan likhe
+  numbers ko pakka vaada na samjhein — current seema Firebase ki
+  pricing page par dekhein aur Console me **Usage** tab dekhte rahein.
+
+**Quota khatm ho jaye to kya hoga?**
+
+- Spark plan par **achanak bill nahi aata** — card hi nahi laga hota.
+- Us din ki seema khatm hone par app kuch der ke liye ruk sakta hai
+  (naye message/post save nahi honge) aur seema reset hone par khud
+  phir chalne lagega. Purana data device cache me dikhta rahega.
+- Storage bhar jaye to naye photo/video upload ruk jayenge; purani
+  media delete karne se jagah khaali hogi.
+
+**Storage wali chetaavni (zarur padhein):** kuch naye Firebase
+projects me Storage on karne ke liye Blaze plan aur card maanga ja
+sakta hai. Aisa dikhe to **bina tay kiye card mat lagayein**. Bina
+Storage ke text chat poora chalega, sirf photo/video/file upload nahi
+hoga. Agar aap sirf free rehna chahte hain, to wahi sahi raasta hai.
+
+**Free rehne ke tips (app khud bhi madad karta hai):**
+
+- Photo bhejne se pehle device par khud compress ho jati hai — aam
+  taur par kuch sau KB me simat jati hai.
+- Video **20 MB** aur file **10 MB** se badi bheji hi nahi ja sakti;
+  phir bhi chhote video bhejne ki aadat rakhein.
+- Chat sirf haal ke messages load karti hai, presence/typing ke
+  updates kam rakhe gaye hain — taaki roz ki free seema bache.
+- Kabhi-kabhi purani stories aur badi purani media saaf kar dein;
+  story 24 ghante baad dikhna band ho jati hai lekin uski file
+  Storage me rehti hai jab tak delete na karein.
 
 ---
 

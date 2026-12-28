@@ -4,7 +4,8 @@ rules_version = '2';
 // Photo/video/file sirf logged-in users ke liye.
 // Chat media sirf us conversation ke members dekh/bhej sakte hain
 // (Firestore se membership check hota hai — cross-service rules).
-// Size limit: 50 MB se badi file kabhi upload nahi hogi.
+// Size limit: 20 MB se badi file kabhi upload nahi hogi
+// (free Spark plan ke hisaab se; photo app me pehle compress hoti hai).
 
 service firebase.storage {
   match /b/{bucket}/o {
@@ -13,7 +14,7 @@ service firebase.storage {
       return request.auth != null;
     }
     function sizeOk() {
-      return request.resource.size < 50 * 1024 * 1024;
+      return request.resource.size < 20 * 1024 * 1024;
     }
     function isConvMember(convId) {
       return signedIn()
