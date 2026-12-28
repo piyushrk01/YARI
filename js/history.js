@@ -29,7 +29,7 @@ let pendingPushes = []; // sync-pop chal raha ho to push queue me
 // to purana route kabhi restore nahi hota. Logout par clearRoute().
 const ROUTE_KEY = "yari-route";
 export const ROUTE_VIEWS = ["home", "chats", "friends", "groups",
-  "profile", "notifications", "admin"];
+  "profile", "notifications", "admin", "settings"];
 let routeUid = null;
 let currentRoute = { view: "home", chatId: null, profileUid: null };
 

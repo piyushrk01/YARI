@@ -1,4 +1,5 @@
-// YARI — meri profile, edit profile, settings (language, theme,
+// YARI — meri profile (sirf profile, cards nahi), edit profile,
+// aur Settings page (gear icon se; language, theme,
 // privacy, notifications, chat pasand, password, blocked list,
 // shortcut/install, about).
 //
@@ -315,16 +316,6 @@ export function renderProfile(el) {
   const p = state.profile;
   const settings = getSettings();
   const myPosts = state.posts.filter((post) => post.authorId === state.user.uid);
-  const blockedProfiles = (p.blocked || [])
-    .map((uid) => state.users.get(uid) || { uid, name: t("Delete ho chuka user"), username: "" });
-  const themeName = THEMES.find((theme) => theme.id === settings.theme)?.name || "Midnight";
-  const langMeta = LANGUAGES.find((l) => l.id === settings.language) || LANGUAGES[0];
-  const disappearLabel = disappearOptions()
-    .find((o) => o.hours === disappearingHours(settings.chat.disappearingDefault))?.label || "";
-  const joined = p.createdAt
-    ? new Date(toMillis(p.createdAt)).toLocaleDateString(languageLocale(),
-        { day: "numeric", month: "short", year: "numeric" })
-    : "";
 
   el.innerHTML = `
     <div class="profile-hero">
@@ -371,117 +362,9 @@ export function renderProfile(el) {
       </div>
     </div>
 
-    <div class="section-title">${t("Language, theme aur look")}</div>
-    <div class="card">
-      <button class="setting-row" data-language-picker>${icon("globe")}
-        <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
-      <button class="setting-row" data-theme-picker>${icon("palette")}
-        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
-      <button class="setting-row" data-wallpaper-picker>${icon("image")}
-        <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
-      <button class="setting-row" data-font-picker>${icon("edit")}
-        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
-    </div>
-
-    <div class="section-title">${t("Privacy")}</div>
-    <div class="card">
-      <button class="setting-row" data-profile-visibility>${icon(settings.privacy?.profileVisibility === "public" ? "globe" : "lock")}
-        <span class="grow"><b>${t("Profile kaun dekh sakta hai?")}</b><br><span class="muted small">${settings.privacy?.profileVisibility === "public"
-          ? t("Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.")
-          : t("Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
-      <button class="setting-row" data-story-visibility>${icon("eye")}
-        <span class="grow"><b>${t("Story kaun dekh sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyVisibilityLabel(normalizeStoryVisibility(settings.privacy?.storyVisibility)) }))}</span></span></button>
-      <button class="setting-row" data-story-download>${icon("download")}
-        <span class="grow"><b>${t("Story kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyDownloadLabel(normalizeStoryDownload(settings.privacy?.storyDownload)) }))}</span></span></button>
-      <button class="setting-row" data-post-download>${icon("download")}
-        <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(normalizePostDownload(settings.privacy?.postDownload)) }))}</span></span></button>
-      ${switchRowHTML("eye", t("Last seen dikhao"),
-        t("Band karne par doston ko online/last seen nahi dikhega"),
-        "privacy.showLastSeen", settings.privacy.showLastSeen)}
-      ${switchRowHTML("search", t("Search me dikho"),
-        t("Band karne par sirf exact username likhne par miloge"),
-        "privacy.discoverable", settings.privacy.discoverable)}
-      <button class="setting-row" data-blocked-list>${icon("block")}
-        <span class="grow"><b>${t("Blocked users")}</b><br><span class="muted small">${esc(t("{count} user block hai", { count: blockedProfiles.length }))}</span></span></button>
-    </div>
-
-    <div class="section-title">${t("Notifications")}</div>
-    <div class="card">
-      ${switchRowHTML("chat", t("Message notifications"),
-        t("Naya message aane par app ke andar notification dikhao"),
-        "notifications.messages", settings.notifications.messages)}
-      ${switchRowHTML("bell", t("Social notifications"),
-        t("Post par like/comment aur friend request par notification dikhao"),
-        "notifications.social", settings.notifications.social)}
-    </div>
-
-    <div class="section-title">${t("Chat")}</div>
-    <div class="card">
-      ${switchRowHTML("send", t("Enter dabane par message bhejo"),
-        t("Band ho to Enter se nayi line banegi, bhejne ke liye send button dabao"),
-        "chat.enterToSend", settings.chat.enterToSend)}
-      ${switchRowHTML("check", t("Read receipts dikhao"),
-        t("Band karne par doston ko nahi dikhega ki aapne unka message padh liya hai"),
-        "chat.readReceipts", settings.chat.readReceipts)}
-      <button class="setting-row" data-disappearing-picker>${icon("timer")}
-        <span class="grow"><b>${t("Gayab hone wale messages")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value}", { value: disappearLabel }))}</span></span></button>
-      <button class="setting-row" data-retention-picker>${icon("timer")}
-        <span class="grow"><b>${t("Messages kitne din rahenge")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value} — uske baad purane messages auto-delete", { value: retentionDaysLabel(normalizeRetentionDays(settings.chat.retentionDefaultDays)) }))}</span></span></button>
-      ${switchRowHTML("download", t("Photo/video auto-download"),
-        t("Aayi hui photo/video khud device me save ho jayegi. Browser kabhi-kabhi bina tap ke download rok deta hai, aur file gallery ki jagah Download folder me ja sakti hai."),
-        "chat.autoDownload", settings.chat.autoDownload)}
-      ${switchRowHTML("globe", t("Auto-download sirf Wi-Fi par"),
-        t("Mobile data bachega — Wi-Fi na ho to auto-download nahi hoga"),
-        "chat.autoDownloadWifiOnly", settings.chat.autoDownloadWifiOnly,
-        !settings.chat.autoDownload)}
-    </div>
-
-    <div class="section-title">${t("Account")}</div>
-    <div class="card">
-      ${state.isAdmin ? `
-      <button class="setting-row" data-admin-panel>${icon("shield")}
-        <span class="grow"><b>${t("Admin Panel")}</b><br><span class="muted small">${t("Saare users, reports, announcement aur content control")}</span></span></button>` : ""}
-      <button class="setting-row" data-blue-tick>${icon("shield")}
-        <span class="grow"><b>${t("Blue tick (verified badge)")}</b><br><span class="muted small">${p.verified === true
-          ? t("Aapke naam ke saath blue tick laga hai")
-          : t("Request bhejo — admin approve karega to naam ke saath neela tick lagega")}</span></span></button>
-      <div class="setting-row">${icon("mail")}
-        <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email ? esc(p.email) : t("Email nahi joda")}</span></span></div>
-      <button class="setting-row" data-my-devices>${icon("phone")}
-        <span class="grow"><b>${t("Meri devices")}</b><br><span class="muted small">${state.isAdmin
-          ? t("Admin account par device limit nahi hai")
-          : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
-      <button class="setting-row" data-change-password>${icon("lock")}
-        <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Kuch bhi naya password rakho, kam se kam 6 characters")}</span></span></button>
-      ${isAppInstalled() ? "" : `<button class="setting-row" data-install>${icon("download")}
-        <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
-      <button class="setting-row" data-about>${icon("info")}
-        <span class="grow"><b>${t("YARI ke baare me")}</b><br><span class="muted small">${t("Features aur seemayein (limitations)")}</span></span></button>
-      <div class="setting-row">${icon("info")}
-        <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></div>
-      <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
-        <span class="grow"><b>${t("Logout")}</b></span></button>
-    </div>
-
-    <div class="section-title">${t("Mera data is device par")}</div>
-    <div class="card">
-      <div class="setting-row">${icon("phone")}
-        <span class="grow"><b>${t("Data pehle is device par save hota hai")}</b><br>
-        <span class="muted small">${offlineCacheOn
-          ? t("Chat, messages aur dekhi hui photos is phone/browser me save rehte hain — bina internet ke bhi purani chat padh sakte ho. Offline bheja message internet aate hi khud chala jayega.")
-          : t("Is browser me offline cache ON nahi ho paya (shayad private/incognito mode hai). Online sab chalega, lekin bina internet purani chat nahi dikhegi.")}</span><br>
-        <span class="muted small" data-local-usage>${t("Jagah naap rahe hain…")}</span></span>
-      </div>
-      <button class="setting-row" data-download-data>${icon("download")}
-        <span class="grow"><b>${t("Mera data download karo")}</b><br><span class="muted small">${t("Apni profile, apne messages aur posts ki ek JSON file")}</span></span></button>
-      <button class="setting-row" data-clear-device style="color:var(--danger)">${icon("trash")}
-        <span class="grow"><b>${t("Device se local data saaf karo")}</b><br><span class="muted small">${t("Is device se cache/drafts hatenge aur logout ho jayega. Account aur chats server par rahengi, dobara login par wapas aa jayengi.")}</span></span></button>
-    </div>
-
-    <div class="section-title" data-my-posts-title>${t("Meri posts")}</div>
+    <div class="section-title profile-posts-title" data-my-posts-title>${t("Meri posts")}</div>
     ${myPosts.length ? "" : `<div class="empty" data-my-posts-empty>${t("Abhi koi post nahi ki. Home tab se pehli post karo!")}<br><button class="btn btn-ghost btn-sm" data-goto-home style="margin-top:12px">${t("Home par jao")}</button></div>`}
     <div data-my-posts></div>
-    ${joined ? `<div class="profile-joined">${esc(t("YARI par {time} se hai", { time: joined }))}</div>` : ""}
   `;
 
   const postsHolder = $("[data-my-posts]", el);
@@ -531,6 +414,136 @@ export function renderProfile(el) {
   // Cover / profile photo par tap = gallery se badlo (menu khulta hai).
   $$("[data-cover-change]", el).forEach((b) => b.onclick = () => openImageMenu("cover"));
   $("[data-photo-change]", el).onclick = () => openImageMenu("photo");
+  const gotoHome = $("[data-goto-home]", el);
+  if (gotoHome) gotoHome.onclick = () => state.navigate("home");
+}
+
+
+// Settings page: profile se saari settings yahan aa gayi hain —
+// header ke gear icon se khulta hai. Profile tab sirf profile hai.
+export function renderSettings(el) {
+  const p = state.profile;
+  const settings = getSettings();
+  const blockedProfiles = (p.blocked || [])
+    .map((uid) => state.users.get(uid) || { uid, name: t("Delete ho chuka user"), username: "" });
+  const themeName = THEMES.find((theme) => theme.id === settings.theme)?.name || "Midnight";
+  const langMeta = LANGUAGES.find((l) => l.id === settings.language) || LANGUAGES[0];
+  const disappearLabel = disappearOptions()
+    .find((o) => o.hours === disappearingHours(settings.chat.disappearingDefault))?.label || "";
+  const joined = p.createdAt
+    ? new Date(toMillis(p.createdAt)).toLocaleDateString(languageLocale(),
+        { day: "numeric", month: "short", year: "numeric" })
+    : "";
+
+  el.innerHTML = `
+    <div class="greeting">${t("Settings")}</div>
+    <div class="section-title">${t("Language, theme aur look")}</div>
+    <div class="settings-list">
+      <button class="setting-row" data-language-picker>${icon("globe")}
+        <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
+      <button class="setting-row" data-theme-picker>${icon("palette")}
+        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+      <button class="setting-row" data-wallpaper-picker>${icon("image")}
+        <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
+      <button class="setting-row" data-font-picker>${icon("edit")}
+        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
+    </div>
+
+    <div class="section-title">${t("Privacy")}</div>
+    <div class="settings-list">
+      <button class="setting-row" data-profile-visibility>${icon(settings.privacy?.profileVisibility === "public" ? "globe" : "lock")}
+        <span class="grow"><b>${t("Profile kaun dekh sakta hai?")}</b><br><span class="muted small">${settings.privacy?.profileVisibility === "public"
+          ? t("Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.")
+          : t("Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
+      <button class="setting-row" data-story-visibility>${icon("eye")}
+        <span class="grow"><b>${t("Story kaun dekh sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyVisibilityLabel(normalizeStoryVisibility(settings.privacy?.storyVisibility)) }))}</span></span></button>
+      <button class="setting-row" data-story-download>${icon("download")}
+        <span class="grow"><b>${t("Story kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyDownloadLabel(normalizeStoryDownload(settings.privacy?.storyDownload)) }))}</span></span></button>
+      <button class="setting-row" data-post-download>${icon("download")}
+        <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(normalizePostDownload(settings.privacy?.postDownload)) }))}</span></span></button>
+      ${switchRowHTML("eye", t("Last seen dikhao"),
+        t("Band karne par doston ko online/last seen nahi dikhega"),
+        "privacy.showLastSeen", settings.privacy.showLastSeen)}
+      ${switchRowHTML("search", t("Search me dikho"),
+        t("Band karne par sirf exact username likhne par miloge"),
+        "privacy.discoverable", settings.privacy.discoverable)}
+      <button class="setting-row" data-blocked-list>${icon("block")}
+        <span class="grow"><b>${t("Blocked users")}</b><br><span class="muted small">${esc(t("{count} user block hai", { count: blockedProfiles.length }))}</span></span></button>
+    </div>
+
+    <div class="section-title">${t("Notifications")}</div>
+    <div class="settings-list">
+      ${switchRowHTML("chat", t("Message notifications"),
+        t("Naya message aane par app ke andar notification dikhao"),
+        "notifications.messages", settings.notifications.messages)}
+      ${switchRowHTML("bell", t("Social notifications"),
+        t("Post par like/comment aur friend request par notification dikhao"),
+        "notifications.social", settings.notifications.social)}
+    </div>
+
+    <div class="section-title">${t("Chat")}</div>
+    <div class="settings-list">
+      ${switchRowHTML("send", t("Enter dabane par message bhejo"),
+        t("Band ho to Enter se nayi line banegi, bhejne ke liye send button dabao"),
+        "chat.enterToSend", settings.chat.enterToSend)}
+      ${switchRowHTML("check", t("Read receipts dikhao"),
+        t("Band karne par doston ko nahi dikhega ki aapne unka message padh liya hai"),
+        "chat.readReceipts", settings.chat.readReceipts)}
+      <button class="setting-row" data-disappearing-picker>${icon("timer")}
+        <span class="grow"><b>${t("Gayab hone wale messages")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value}", { value: disappearLabel }))}</span></span></button>
+      <button class="setting-row" data-retention-picker>${icon("timer")}
+        <span class="grow"><b>${t("Messages kitne din rahenge")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value} — uske baad purane messages auto-delete", { value: retentionDaysLabel(normalizeRetentionDays(settings.chat.retentionDefaultDays)) }))}</span></span></button>
+      ${switchRowHTML("download", t("Photo/video auto-download"),
+        t("Aayi hui photo/video khud device me save ho jayegi. Browser kabhi-kabhi bina tap ke download rok deta hai, aur file gallery ki jagah Download folder me ja sakti hai."),
+        "chat.autoDownload", settings.chat.autoDownload)}
+      ${switchRowHTML("globe", t("Auto-download sirf Wi-Fi par"),
+        t("Mobile data bachega — Wi-Fi na ho to auto-download nahi hoga"),
+        "chat.autoDownloadWifiOnly", settings.chat.autoDownloadWifiOnly,
+        !settings.chat.autoDownload)}
+    </div>
+
+    <div class="section-title">${t("Account")}</div>
+    <div class="settings-list">
+      <button class="setting-row" data-blue-tick>${icon("shield")}
+        <span class="grow"><b>${t("Blue tick (verified badge)")}</b><br><span class="muted small">${p.verified === true
+          ? t("Aapke naam ke saath blue tick laga hai")
+          : t("Request bhejo — admin approve karega to naam ke saath neela tick lagega")}</span></span></button>
+      <div class="setting-row">${icon("mail")}
+        <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email ? esc(p.email) : t("Email nahi joda")}</span></span></div>
+      <button class="setting-row" data-my-devices>${icon("phone")}
+        <span class="grow"><b>${t("Meri devices")}</b><br><span class="muted small">${state.isAdmin
+          ? t("Admin account par device limit nahi hai")
+          : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
+      <button class="setting-row" data-change-password>${icon("lock")}
+        <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Kuch bhi naya password rakho, kam se kam 6 characters")}</span></span></button>
+      ${isAppInstalled() ? "" : `<button class="setting-row" data-install>${icon("download")}
+        <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
+      <button class="setting-row" data-about>${icon("info")}
+        <span class="grow"><b>${t("YARI ke baare me")}</b><br><span class="muted small">${t("Features aur seemayein (limitations)")}</span></span></button>
+      <div class="setting-row">${icon("info")}
+        <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></div>
+      <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
+        <span class="grow"><b>${t("Logout")}</b></span></button>
+    </div>
+
+    <div class="section-title">${t("Mera data is device par")}</div>
+    <div class="settings-list">
+      <div class="setting-row">${icon("phone")}
+        <span class="grow"><b>${t("Data pehle is device par save hota hai")}</b><br>
+        <span class="muted small">${offlineCacheOn
+          ? t("Chat, messages aur dekhi hui photos is phone/browser me save rehte hain — bina internet ke bhi purani chat padh sakte ho. Offline bheja message internet aate hi khud chala jayega.")
+          : t("Is browser me offline cache ON nahi ho paya (shayad private/incognito mode hai). Online sab chalega, lekin bina internet purani chat nahi dikhegi.")}</span><br>
+        <span class="muted small" data-local-usage>${t("Jagah naap rahe hain…")}</span></span>
+      </div>
+      <button class="setting-row" data-download-data>${icon("download")}
+        <span class="grow"><b>${t("Mera data download karo")}</b><br><span class="muted small">${t("Apni profile, apne messages aur posts ki ek JSON file")}</span></span></button>
+      <button class="setting-row" data-clear-device style="color:var(--danger)">${icon("trash")}
+        <span class="grow"><b>${t("Device se local data saaf karo")}</b><br><span class="muted small">${t("Is device se cache/drafts hatenge aur logout ho jayega. Account aur chats server par rahengi, dobara login par wapas aa jayengi.")}</span></span></button>
+    </div>
+
+    ${joined ? `<div class="profile-joined">${esc(t("YARI par {time} se hai", { time: joined }))}</div>` : ""}
+  `;
+
   $("[data-language-picker]", el).onclick = openLanguagePicker;
   $("[data-theme-picker]", el).onclick = openThemePicker;
   const appearanceDeps = {
@@ -545,8 +558,6 @@ export function renderProfile(el) {
   $("[data-story-visibility]", el).onclick = () => openStoryPrivacyPicker("visibility");
   $("[data-story-download]", el).onclick = () => openStoryPrivacyPicker("download");
   $("[data-post-download]", el).onclick = () => openPostDownloadPicker();
-  const adminBtn = $("[data-admin-panel]", el);
-  if (adminBtn) adminBtn.onclick = () => state.navigate("admin");
   // Saare switches ek hi raaste se: updateSettings device + account
   // me save karta hai. Toast nahi — switch ka badalna hi jawab hai,
   // aur refresh nahi karte taaki scroll ki jagah na khoye.
@@ -578,8 +589,6 @@ export function renderProfile(el) {
     try { await clearDeviceData(); }
     catch (err) { toast(friendlyError(err), true); }
   };
-  const gotoHome = $("[data-goto-home]", el);
-  if (gotoHome) gotoHome.onclick = () => state.navigate("home");
   // Device par kitni jagah use ho rahi hai — async naap kar bhar do.
   localUsageText().then((text) => {
     const usageEl = $("[data-local-usage]", el);

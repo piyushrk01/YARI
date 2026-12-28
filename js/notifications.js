@@ -101,7 +101,7 @@ export function renderNotifications(el) {
     </p>`;
 
   const settingsBtn = $("[data-notif-settings]", el);
-  if (settingsBtn) settingsBtn.onclick = () => state.navigate("profile");
+  if (settingsBtn) settingsBtn.onclick = () => state.navigate("settings");
   const markBtn = $("[data-mark-all]", el);
   if (markBtn) markBtn.onclick = async () => {
     try { await markAllNotificationsRead(); toast(t("Sab notifications padhe hue mark kar diye.")); }

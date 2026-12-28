@@ -829,7 +829,7 @@ async function renderVerify(body) {
         </div>
       </div>`;
     }).join("")
-      : `<div class="empty"><b>${t("Koi blue tick request nahi hai.")}</b><br>${t("User Profile → Account → Blue tick se request bhejega, wo yahan dikhegi.")}</div>`;
+      : `<div class="empty"><b>${t("Koi blue tick request nahi hai.")}</b><br>${t("User Settings → Account → Blue tick se request bhejega, wo yahan dikhegi.")}</div>`;
 
     const refresh = () => { cache.verify = null; renderVerify(body); };
     $$("[data-verify-user]", body).forEach((b) => b.onclick = () =>

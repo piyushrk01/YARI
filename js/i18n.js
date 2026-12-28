@@ -70,6 +70,8 @@ export function t(key, params) {
 // Dictionaries neeche hain — key Hinglish, value English/Hindi.
 const EN = {
   "Sheeshe jaisa saaf": "Frosted glass look",
+  "Settings": "Settings",
+  "User Settings → Account → Blue tick se request bhejega, wo yahan dikhegi.": "When a user sends a request from Settings → Account → Blue tick, it will show here.",
   "Behte hue rang": "Flowing colours",
   "8 themes hain — 6 dark, 2 light. Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.": "There are 8 themes — 6 dark, 2 light. Glass looks like frosted glass and Flow has smoothly flowing colours. The one you choose will be saved on this device and in your account.",
   "Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo": "Now: {name} — choose from 8 themes (6 dark, 2 light)",
@@ -1107,6 +1109,8 @@ const EN = {
 
 const HI = {
   "Sheeshe jaisa saaf": "शीशे जैसा साफ़",
+  "Settings": "सेटिंग्स",
+  "User Settings → Account → Blue tick se request bhejega, wo yahan dikhegi.": "यूज़र Settings → Account → Blue tick से रिक्वेस्ट भेजेगा, वह यहाँ दिखेगी।",
   "Behte hue rang": "बहते हुए रंग",
   "8 themes hain — 6 dark, 2 light. Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.": "8 थीम हैं — 6 डार्क, 2 लाइट। Glass शीशे जैसा है और Flow में रंग बहते रहते हैं। जो चुनोगे वह इस डिवाइस पर और आपके अकाउंट में सेव हो जाएगी।",
   "Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo": "अभी: {name} — 8 थीम (6 डार्क, 2 लाइट) में से चुनो",

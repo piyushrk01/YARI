@@ -21,7 +21,7 @@ import {
 } from "./chat.js";
 import { renderHome, sweepExpiredStories } from "./social.js";
 import { renderNotifications, unreadNotifCount } from "./notifications.js";
-import { renderProfile, openThemePicker } from "./profile.js";
+import { renderProfile, renderSettings } from "./profile.js";
 // admin.js yahan static import NAHI hai — wo sirf admin login par
 // dynamic import hota hai (neeche loadAdminModule), taaki normal
 // user ke phone par admin panel ka code download hi na ho.
@@ -70,6 +70,7 @@ const VIEWS = {
   friends: renderFriends,
   groups: renderGroups,
   profile: renderProfile,
+  settings: renderSettings,
   notifications: renderNotifications,
   admin: renderAdminView,
 };
@@ -804,17 +805,20 @@ function renderShell() {
     <button type="button" class="brand brand-btn" data-header-logo aria-label="${esc(t("Refresh karo"))}"><img src="icons/icon-192.png" alt="" /><span>YARI</span></button>
     <div class="header-spacer"></div>
     <button class="icon-btn" data-header-search aria-label="${t("Dost search karo")}">${icon("search")}</button>
-    <button class="icon-btn" data-header-theme aria-label="${t("Theme badlo")}">${icon("palette")}</button>
+    ${state.isAdmin ? `<button class="icon-btn ${state.view === "admin" ? "active" : ""}" data-header-admin aria-label="${t("Admin Panel")}">${icon("shield")}</button>` : ""}
+    <button class="icon-btn ${state.view === "settings" ? "active" : ""}" data-header-settings aria-label="${t("Settings")}">${icon("settings")}</button>
     <button class="icon-btn" data-header-notifs aria-label="${t("Notifications")}">
       ${icon("bell")}${notifCount ? `<span class="badge">${notifCount > 99 ? "99+" : notifCount}</span>` : ""}
     </button>
     <button class="icon-btn" data-header-profile aria-label="${t("Meri profile")}">${avatarHTML(state.profile, "sm")}</button>`;
   $("[data-header-logo]").onclick = (e) => logoRefresh(e.currentTarget);
   $("[data-header-search]").onclick = () => navigate("friends");
-  $("[data-header-theme]").onclick = openThemePicker;
-  // Header me Admin Panel ka button jaan-bujh kar NAHI hai — screen
-  // share/screenshot me admin pehchan leak hoti. Panel ka raasta
-  // sirf Profile -> Account ke andar hai (profile.js).
+  // Gear = Settings page (saari settings wahan). Shield = Admin
+  // Panel, sirf admin ke apne screen par dikhta hai — dusre user
+  // ke header me ye button banta hi nahi (owner ki marzi se).
+  $("[data-header-settings]").onclick = () => navigate("settings");
+  const adminBtn = $("[data-header-admin]");
+  if (adminBtn) adminBtn.onclick = () => navigate("admin");
   $("[data-header-notifs]").onclick = () => navigate("notifications");
   $("[data-header-profile]").onclick = () => navigate("profile");
 
