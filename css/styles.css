@@ -485,7 +485,8 @@ button.setting-row:active { background: var(--surface-2); border-radius: 12px; }
 .vis-tag svg { width: 13px; height: 13px; vertical-align: -2px; }
 .profile-cover { height: 120px; border-radius: 18px; margin-bottom: -44px; }
 .locked-profile {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  text-align: left;
   margin: 16px 0; padding: 18px 16px; border-radius: 18px;
   background: var(--surface-2); border: 1px solid var(--border); line-height: 1.55;
 }
@@ -713,8 +714,7 @@ video.msg-media { max-height: 360px; background: #000; }
 }
 .cover-cam svg { width: 21px; height: 21px; }
 .cover-cam:active { transform: scale(.94); }
-.profile-body { padding: 0 20px 20px; margin-top: -48px; text-align: center; }
-.profile-body .avatar.lg { margin: 0 auto; }
+.profile-body { padding: 0 20px 20px; margin-top: -48px; text-align: left; }
 .avatar-change {
   position: relative; display: inline-flex; border: 0; padding: 0;
   background: none; cursor: pointer; border-radius: 50%;
@@ -727,15 +727,31 @@ video.msg-media { max-height: 360px; background: #000; }
   border: 2.5px solid var(--surface); box-shadow: var(--shadow);
 }
 .avatar-cam svg { width: 17px; height: 17px; }
-.profile-name { font-size: 25px; font-weight: 900; margin-top: 10px; letter-spacing: -.01em; }
-.profile-stats { display: flex; justify-content: center; gap: 12px; margin-top: 18px; }
-.profile-stats > div {
-  flex: 1; max-width: 130px; padding: 13px 6px; border-radius: 17px;
-  background: var(--surface-2); border: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 2px;
+.profile-name {
+  font-size: 23px; font-weight: 900; margin-top: 12px;
+  letter-spacing: -.01em; overflow-wrap: anywhere;
 }
-.profile-stats b { font-size: 19px; }
-.profile-stats span { color: var(--muted); font-size: 12.5px; font-weight: 700; }
+/* Avatar left me cover par overlap, stats uske saath compact row me
+   (bade cards nahi) — sides blank wala centre layout khatm. */
+.profile-top { display: flex; align-items: flex-end; gap: 14px; }
+.profile-top .avatar.lg { flex: none; }
+.profile-stats {
+  flex: 1; min-width: 0; display: flex; justify-content: space-around;
+  padding-bottom: 8px;
+}
+.profile-stat {
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  min-width: 76px; min-height: 48px; padding: 6px 10px;
+  border-radius: 14px; transition: background .15s, transform .15s;
+}
+.profile-stat:active { transform: scale(.96); background: var(--surface-2); }
+.profile-stat b { font-size: 19px; font-weight: 900; line-height: 1.15; }
+.profile-stat span { color: var(--muted); font-size: 13px; font-weight: 700; }
+/* Joined date: profile header se hatkar settings ke bilkul last me */
+.profile-joined {
+  text-align: center; color: var(--muted); font-size: 13px;
+  font-weight: 650; margin: 26px 0 8px;
+}
 
 /* Theme picker */
 .theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -1277,8 +1293,8 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 
 /* Social media links (bio) */
 .social-links {
-  display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
-  margin: 10px 0 4px;
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-start;
+  margin: 12px 0 4px;
 }
 .social-link {
   display: inline-flex; align-items: center; gap: 7px;
@@ -1328,8 +1344,8 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 
 /* Profile: naam/username/pronouns alag saaf lines */
 .profile-username {
-  margin-top: 3px; color: var(--muted); font-weight: 700; font-size: 15px;
-  display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 2px; color: var(--muted); font-weight: 700; font-size: 15px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap;
 }
 .profile-pronouns {
   font-size: 12.5px; font-weight: 800; color: var(--accent-2);
@@ -1337,13 +1353,13 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
   padding: 2px 9px; border-radius: 999px;
 }
 .profile-chips {
-  display: flex; flex-wrap: wrap; gap: 7px; justify-content: center; margin-top: 11px;
+  display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-start; margin-top: 10px;
 }
 .profile-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12.5px; font-weight: 750; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 750; color: var(--muted);
   background: var(--surface-2); border: 1px solid var(--border);
-  padding: 5px 11px; border-radius: 999px; max-width: 100%;
+  padding: 4px 10px; border-radius: 999px; max-width: 100%;
 }
 .profile-chip svg { width: 14px; height: 14px; color: var(--accent-2); flex: none; }
 .profile-chip.online-chip { color: var(--success); }
@@ -1352,24 +1368,26 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 }
 /* About = status jaisi alag strip; Bio = alag paragraph block */
 .profile-about {
-  margin: 14px auto 0; max-width: 440px; padding: 10px 14px;
+  margin-top: 14px; padding: 10px 14px;
   background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
-  border: 1px solid var(--border); border-radius: 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-2); border-radius: 14px;
   font-weight: 700; line-height: 1.5; overflow-wrap: anywhere;
 }
 .profile-bio {
-  margin: 12px auto 0; max-width: 460px; line-height: 1.65;
+  margin-top: 12px; line-height: 1.6; font-size: 15px;
   white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
 }
-.profile-actions { display: flex; gap: 10px; margin-top: 18px; }
+.profile-actions { display: flex; gap: 10px; margin-top: 16px; }
 .profile-actions .btn { min-height: 50px; }
 @media (max-width: 380px) {
   .profile-actions { flex-direction: column; }
-  .profile-body { padding: 0 14px 18px; }
-  .profile-name { font-size: 23px; }
+  .profile-body { padding: 0 16px 18px; }
+  .profile-name { font-size: 22px; }
+  .profile-stat { min-width: 68px; }
 }
-/* Dusre ki profile (modal): cover + avatar overlap, center layout */
-.user-profile { text-align: center; }
+/* Dusre ki profile (modal): cover + avatar overlap, left layout */
+.user-profile { text-align: left; }
 .user-profile .profile-cover {
   height: 128px; border-radius: 20px; margin: -6px -4px 0;
   background: var(--grad) center/cover no-repeat;
