@@ -35,6 +35,7 @@ import { $, esc, toast, friendlyError, state } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
 import { getSettings, updateSettings, settingsForNewProfile } from "./settings.js";
 import { removeOwnDeviceSession } from "./devices.js";
+import { installBannerHTML, bindInstall } from "./install.js";
 
 export const USERNAME_RE = /^[a-zA-Z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -498,6 +499,7 @@ export function renderAuthScreen() {
       <div class="auth-link-row"><button type="button" data-forgot>${t("Password bhool gaye?")}</button></div>` : ""}
       <div class="auth-divider">${t("ya")}</div>
       <button type="button" class="google-btn" data-google>${GOOGLE_G} ${t("Google se continue karo")}</button>
+      ${installBannerHTML()}
       <p class="muted small" style="text-align:center;margin-top:16px;line-height:1.55">
         ${signupMode
           ? t("Account banate hi aap doston ko search karke friend request bhej sakte ho.")
@@ -508,6 +510,7 @@ export function renderAuthScreen() {
     </div>`;
 
     bindLanguagePicker(root, () => { captureValues(); draw(); });
+    bindInstall(root); // one-click "Install YARI app" (installed ho to banner hi nahi banta)
     root.querySelectorAll("[data-mode]").forEach((b) => {
       b.onclick = () => { captureValues(); authUi.mode = b.dataset.mode; draw(); };
     });
