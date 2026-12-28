@@ -1839,3 +1839,127 @@ img.avatar, .post-media img, .msg-media img { background: var(--surface-2); }
 .glass-slider-presets { display: flex; gap: 8px; margin-top: 10px; }
 .glass-slider-presets .chip-btn { flex: 1; justify-content: center; min-height: 44px; }
 .settings-list .glass-slider { margin: 6px 2px 14px; }
+
+/* ---------- v1.8.0: card-free UI, header/logo, theme compat ---------- */
+/* Owner: bade card dabbe achhe nahi lagte. .card/.list/.empty ab
+   flat hain — sirf halki divider line, koi dabba/shadow nahi.
+   Modal sheet, chat bubble, button waisi hi rehti hain (wo card
+   nahi, kaam ki satah hain). Glass theme par bhi yahi lagega:
+   blur sirf header/nav/modal par, list/post par nahi. */
+.card, .list, .empty, .quick-actions button, .install-banner,
+html[data-theme="glass"] .card, html[data-theme="glass"] .list,
+html[data-theme="glass"] .empty, html[data-theme="glass"] .install-banner {
+  background: none; border: none; border-radius: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.card { padding: 16px 2px; margin-bottom: 0; border-bottom: 1px solid var(--border); }
+.list { margin-bottom: 6px; overflow: visible; }
+.list-row { padding-left: 2px; padding-right: 2px; }
+.empty { padding: 28px 12px; border-bottom: 1px solid var(--border); }
+.quick-actions button { border-bottom: none; }
+.install-banner { border-bottom: 1px solid var(--border); padding-left: 2px; padding-right: 2px; }
+.admin-item, .admin-report { border-bottom: 1px solid var(--border); }
+.stat-card { box-shadow: none; }
+.bio-card, .social-edit-row, .glass-slider, .locked-profile {
+  background: none; border: none; border-radius: 0;
+  border-bottom: 1px solid var(--border); padding-left: 2px; padding-right: 2px;
+}
+.theme-card, .wallpaper-card { box-shadow: none; }
+
+/* Feed post: card nahi — divider wali list, photo kinare tak */
+.composer { padding: 2px 0 16px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.composer textarea {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 16px; padding: 12px 14px;
+}
+html[data-theme="glass"] .composer textarea {
+  background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
+  border-color: rgba(255,255,255,calc(var(--glass-alpha) * .53));
+}
+.post {
+  padding: 16px 0 10px; margin: 0; border-bottom: 1px solid var(--border);
+  content-visibility: auto; contain-intrinsic-size: auto 320px;
+}
+.post > .post-media, .post > video.post-media {
+  width: calc(100% + 32px); max-width: none; margin-left: -16px;
+  border-radius: 0; max-height: 560px;
+}
+.post-actions { border-top: none; padding-top: 4px; margin-left: -8px; margin-right: -8px; }
+.post-actions button { flex: none; padding: 0 12px; }
+
+/* Dusre ki profile: poori screen ka page, cover kinare tak */
+.user-profile-page { position: relative; margin: -18px -16px 0; }
+.user-profile-page .profile-cover {
+  height: 152px; border-radius: 0; margin: 0;
+}
+.user-profile-page .user-profile-body { padding: 56px 16px 20px; }
+.user-profile-page .user-profile-body.has-cover {
+  margin-top: -40px; padding-top: 0;
+}
+.page-back {
+  position: absolute; top: 10px; left: 10px; z-index: 3;
+  width: 44px; height: 44px; border-radius: 50%;
+  background: rgba(10,10,20,.45); color: #fff;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.page-back svg { width: 23px; height: 23px; }
+
+/* Header: saare icon ek size, ek line me, sahi spacing */
+.app-header { gap: 2px; padding-left: 10px; padding-right: 10px; }
+.app-header .icon-btn { width: 44px; height: 44px; border-radius: 50%; }
+.app-header .icon-btn svg { width: 23px; height: 23px; }
+.app-header [data-header-profile] .avatar.sm { width: 34px; height: 34px; }
+.brand { gap: 8px; padding: 4px 6px 4px 2px; min-height: 48px; }
+.brand span { font-size: calc(20px * var(--font-scale, 1)); letter-spacing: 2.5px; }
+/* YARI icon UI me ghule: transparent logo mark, koi dabba/shadow
+   nahi, sirf halki theme-glow parat — Instagram jaisa blend. */
+.brand img, .splash-logo, .auth-logo, .fatal-error-logo {
+  border-radius: 0; box-shadow: none; background: none;
+  filter: drop-shadow(0 4px 14px var(--glow));
+}
+.brand img { width: 36px; height: 36px; }
+.splash-logo { width: 118px; height: 118px; }
+.auth-logo { width: 88px; height: 88px; }
+@media (max-width: 400px) {
+  .app-header { gap: 0; padding-left: 6px; padding-right: 6px; }
+  .brand img { width: 32px; height: 32px; }
+  .brand span { font-size: calc(18px * var(--font-scale, 1)); }
+  .app-header .icon-btn { width: 42px; height: 44px; }
+}
+
+/* Theme compatibility: har theme me text/button/input saaf */
+::placeholder { color: var(--muted); opacity: .85; }
+select.input option { background: var(--surface); color: var(--text); }
+html[data-theme="pearl"] { --accent-2: #0e7490; --muted: #52526b; }
+html[data-theme="rose"] { --accent-2: #b45309; --muted: #7c4a59; }
+html[data-theme="glass"] { --muted: #c3d4ea; }
+html[data-theme="amoled"] .app-header,
+html[data-theme="amoled"] .bottom-nav,
+html[data-theme="amoled"] .chat-head,
+html[data-theme="amoled"] .composer-bar {
+  background: rgba(0,0,0,.88);
+}
+html[data-theme="pearl"] .app-header, html[data-theme="rose"] .app-header,
+html[data-theme="pearl"] .bottom-nav, html[data-theme="rose"] .bottom-nav,
+html[data-theme="pearl"] .chat-head, html[data-theme="rose"] .chat-head,
+html[data-theme="pearl"] .composer-bar, html[data-theme="rose"] .composer-bar {
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+}
+html[data-theme="glass"] .modal-sheet, html[data-theme="glass"] .story-sheet,
+html[data-theme="glass"] .update-banner, html[data-theme="glass"] .toast {
+  background: linear-gradient(150deg,
+    rgba(255,255,255,calc(var(--glass-alpha) * .31)),
+    rgba(255,255,255,calc(var(--glass-alpha) * .11)) 55%,
+    rgba(255,255,255,calc(var(--glass-alpha) * .18)));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+}
+html[data-theme="flow"] .brand span {
+  background: linear-gradient(90deg, #ec4899, #8b5cf6, #22d3ee, #22c55e, #ec4899);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: flowBg 8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme="flow"] .brand span { animation: none !important; }
+}
