@@ -787,9 +787,61 @@ video.msg-media { max-height: 360px; background: #000; }
   overflow: hidden; padding: 8px;
 }
 .viewer-body img, .viewer-body video { max-width: 100%; max-height: 100%; border-radius: 10px; object-fit: contain; }
-.story-progress { display: flex; gap: 5px; padding: 10px 14px 0; }
+.story-progress { display: flex; gap: 5px; padding: 10px 14px 0; flex: none; }
 .story-progress > div { flex: 1; height: 3.5px; border-radius: 99px; background: rgba(255,255,255,.3); overflow: hidden; }
 .story-progress i { display: block; height: 100%; background: #fff; border-radius: 99px; }
+/* Story header: avatar + naam/time (ek line, ellipsis) + chhote
+   icon buttons. Bade text buttons naam ko daba kar overlap karte
+   the — saare actions ab icon / three-dot menu me hain, isliye
+   360px par bhi kisi language/font me merge nahi hoga. */
+.story-head { gap: 8px; padding: 8px 10px; flex: none; min-width: 0; }
+.story-head .avatar { flex: none; }
+.story-head-text {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;
+  line-height: 1.25;
+}
+.story-head-text b { font-size: 16px; }
+.story-head-text span { font-size: 12.5px; opacity: .8; }
+.story-head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.story-head-actions .icon-btn {
+  width: 40px; height: 40px; border-radius: 12px; color: #fff;
+  background: rgba(255,255,255,.08); text-decoration: none;
+}
+.story-head-actions .icon-btn svg { width: 21px; height: 21px; }
+.story-body {
+  user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; touch-action: manipulation;
+}
+.story-body img { -webkit-user-drag: none; pointer-events: none; }
+.story-body video { pointer-events: none; }
+.story-body.story-held img, .story-body.story-held video { opacity: .92; }
+.story-foot { display: flex; gap: 10px; padding: 14px; flex: none; align-items: center; }
+.story-foot .btn { min-width: 0; }
+/* Viewer ke andar ki sheet (three-dot menu / viewers / confirm) */
+.story-viewer { position: fixed; }
+.story-sheet-backdrop {
+  position: absolute; inset: 0; z-index: 5;
+  background: rgba(5,5,12,.62); backdrop-filter: blur(4px);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.story-sheet {
+  width: 100%; max-width: 620px; max-height: 88dvh; overflow-y: auto;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 28px 28px 0 0;
+  padding: 24px 20px calc(22px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow); animation: sheetUp .3s ease;
+}
+.story-menu-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  min-height: 56px; padding: 10px 6px; text-align: left;
+  border-bottom: 1px solid var(--border); color: var(--text);
+  text-decoration: none; font-size: 15px;
+}
+.story-menu-row:last-of-type { border-bottom: none; }
+.story-menu-row svg { color: var(--accent-2); }
+.story-menu-row.danger { color: #f87171; }
+.story-menu-row.danger svg { color: #f87171; }
+.story-menu-row:active { opacity: .7; }
 .story-text-big {
   font-size: clamp(26px, 7vw, 42px); font-weight: 850; text-align: center;
   line-height: 1.4; padding: 26px; overflow-wrap: anywhere;
