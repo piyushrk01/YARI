@@ -41,6 +41,9 @@ rules_version = '2';
 //    koi bhi member delete kar sakta hai, lekin starred/pinned
 //    (keepForever) kabhi nahi. Post limit (hafta 10, video 3)
 //    app-level hai — rules count query enforce nahi kar sakte.
+//  - BLUE TICK: verified field sirf admin badal sakta hai (user
+//    khud ko tick nahi de sakta). Request verificationRequests/
+//    {uid} me hai — khud ki create/read, admin sab read/update.
 //  - EMAIL har user ke liye zaroori: profile me email hona hi
 //    chahiye aur emails/{emailLower} reservation usi uid ka hona
 //    chahiye (ek email = ek hi account).
@@ -162,6 +165,7 @@ service cloud.firestore {
       allow create: if isSelf(uid)
         && request.resource.data.uid == uid
         && request.resource.data.get('banned', false) == false
+        && request.resource.data.get('verified', false) == false
         && emailReserved(uid, request.resource.data);
       // Khud update: email khaali nahi kar sakta; email badle to
       // naye email ka reservation bhi usi transaction me hona chahiye.
@@ -176,6 +180,8 @@ service cloud.firestore {
           && request.resource.data.usernameLower == resource.data.usernameLower
           && request.resource.data.get('banned', false)
                == resource.data.get('banned', false)
+          && request.resource.data.get('verified', false)
+               == resource.data.get('verified', false)
           && (resource.data.get('email', '') == request.resource.data.get('email', '')
               ? request.resource.data.get('email', '') != ''
                 || resource.data.get('email', '') == ''
@@ -446,6 +452,35 @@ service cloud.firestore {
         && request.resource.data.reporterId == request.auth.uid
         && request.resource.data.status == 'open';
       allow read, update, delete: if isAdmin();
+    }
+
+    // ---- Blue tick (verified badge) requests ----
+    // Document id = user ka uid (ek user ki ek hi request).
+    // User sirf apni request bana/padh sakta hai aur status hamesha
+    // "pending" se shuru hoga; approve/reject (status badalna) aur
+    // users/{uid}.verified lagana sirf admin ka kaam hai. Reject
+    // ke baad dobara bhejna matlab wahi doc pending par wapas —
+    // kitne din rukna hai ye app dekhta hai (js/verification.js).
+    match /verificationRequests/{uid} {
+      allow get: if isSelf(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if canCreate() && isSelf(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.get('note', '') is string
+        && request.resource.data.get('note', '').size() <= 300
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'username', 'name', 'note', 'status', 'createdAt', 'reviewedAt']);
+      allow update: if isAdmin()
+        || (canCreate() && isSelf(uid)
+          && resource.data.status == 'rejected'
+          && request.resource.data.uid == uid
+          && request.resource.data.status == 'pending'
+          && request.resource.data.get('note', '') is string
+          && request.resource.data.get('note', '').size() <= 300
+          && request.resource.data.keys().hasOnly(
+               ['uid', 'username', 'name', 'note', 'status', 'createdAt', 'reviewedAt']));
+      allow delete: if isAdmin();
     }
 
     // ---- Announcements (admin ka sandesh sabko) ----

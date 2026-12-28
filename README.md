@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.4.1
+- **Current version:** 1.5.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -114,7 +114,7 @@ restored identically across them:
 
 ### Themes and dynamic UI
 
-A phone-first design with **6 themes** (Settings, or the palette button):
+A phone-first design with **8 themes** (Settings, or the palette button):
 
 | Theme | Type |
 |---|---|
@@ -124,6 +124,8 @@ A phone-first design with **6 themes** (Settings, or the palette button):
 | Forest | Dark |
 | Pearl | Light |
 | Rose | Light |
+| Glass | Dark (frosted glass over a colour gradient) |
+| Flow | Dark (colours smoothly flow; off with reduced motion) |
 
 Animated gradient accents, a rotating story ring, smooth tab/chat/modal
 transitions, and message entrance animations — all driven by the theme's
@@ -551,7 +553,7 @@ user to see the restricted screen.
 
 ```
 index.html                  App shell + anti theme-flash script
-css/styles.css              Full design + 6 themes (CSS variables)
+css/styles.css              Full design + 8 themes (CSS variables)
 js/app.js                   Bootstrap, setup screen, keyboard-safe viewport
 js/main.js                  Auth state, subscriptions, navigation, banners,
                             restricted screen, invite-link handling
@@ -563,6 +565,7 @@ js/chat.js                  Chat list/room, voice, polls, view-once, forward,
                             disappearing, retention, PDF export, group invites
 js/friends.js               Search, friend requests, block/unblock
 js/social.js                Home, feed, stories, post limits
+js/verification.js          Blue tick request flow (user side)
 js/social-links.js          Bio social media links: platform icons,
                             domain detection, link validation
 js/notifications.js         In-app notification center
@@ -571,7 +574,7 @@ js/admin.js                 Admin Panel (lazy-loaded only for admin login)
 js/private-state.js         Private user state (settings/blocked/starred/prefs)
 js/media.js                 Cloudinary upload, preview/download URLs
 js/media-config.js          Cloudinary cloud name + upload preset
-js/themes.js                The 6 themes and apply logic
+js/themes.js                The 8 themes and apply logic
 js/appearance.js            Chat wallpapers, fonts, gallery photo crop,
                             device-local photo store (IndexedDB)
 js/i18n.js                  Language system: English (default) / Hindi / Hinglish
@@ -614,6 +617,7 @@ icons/                      App icons
 | `stories/{id}` | 24-hour story (audience, viewers, expiresAt, **visibility: public/friends/private**, **download: public/friends/none**, video duration; deleted by sweep after 24h) |
 | `notifications/{id}` | In-app notifications |
 | `reports/{id}` | User reports (admin reads only) |
+| `verificationRequests/{uid}` | Blue tick request: note, status (pending/approved/rejected), reviewedAt — self create/read, admin reviews; `users/{uid}.verified` is admin-only |
 | `announcements/{id}` | Admin banner messages — only `text` + `createdAt`, **no createdBy** (admin identity stays hidden) |
 
 ---
@@ -802,6 +806,29 @@ appears, with one automatic reload at boot (loop-protected).
   original-download button where download is allowed. Feed/post
   and story media sizes are unchanged, and view-once behaviour
   is unchanged.
+
+## Version 1.5.0 notes
+
+- Two new themes (8 in total): **Glass** — frosted-glass cards,
+  header, bottom nav and chat bubbles over a colour gradient
+  (blur only on large surfaces, for phone performance); and
+  **Flow** — background and accent colours smoothly flow
+  (fully off when the device asks for reduced motion).
+- Auto-growing text boxes: the chat composer, post composer and
+  comment box grow as you type (up to about 6 lines, then they
+  scroll inside) and shrink back after sending. No manual drag.
+- **Blue tick (verified badge):** users request one from
+  Profile → Account → Blue tick, with an optional short note.
+  One request per user; the status (Pending / Approved /
+  Rejected) shows in the same place, and a rejected user can
+  ask again after 7 days. The admin approves or rejects from
+  the Admin Panel's Blue tick tab (and can remove a tick).
+  Approval sets `users/{uid}.verified`, and the blue badge then
+  shows next to the name on profiles, chat lists and headers,
+  feed posts and comments, search/friends and group members.
+  Firestore rules make `verified` admin-only, so nobody can
+  give themself a tick. **Publish the updated
+  `firestore.rules`** for this feature to work.
 
 ## Roadmap ideas
 
