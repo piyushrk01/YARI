@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.5.0
+- **Current version:** 1.5.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -310,7 +310,7 @@ fill up quickly.
 - Chats and messages are saved **on the user's own device** first
   (Firestore's persistent cache). Old chats read fine offline; a message
   sent offline queues and syncs when the connection returns.
-- Profile → **"My data on this device"**: how much space is used, export
+- Settings (gear icon) → **"My data on this device"**: how much space is used, export
   your data as JSON (including original media links), and clear local
   data with logout.
 
@@ -319,9 +319,9 @@ fill up quickly.
 ## Admin Panel (for the app owner)
 
 The app owner gets **full control**. The Admin Panel is visible only to
-the admin, and its entry lives inside **Profile → Account** — there is no
-shield button in the header, so screen shares and screenshots leak
-nothing. In the normal UI the admin is exactly like a normal user:
+the admin, who gets a shield icon in the top header that opens it
+directly. The shield is rendered only on the admin's own screen —
+other users never see it (keep that in mind during screen shares). In the normal UI the admin is exactly like a normal user:
 private profiles are locked for them too, download permissions bind them
 too, and they cannot open or delete other people's chats/posts from
 normal screens — all power lives inside the panel. Real enforcement comes
@@ -363,8 +363,8 @@ The admin can:
 3. Use **your UID** as the Document ID. Find it under Console →
    **Authentication → Users**, next to your username account
    (`username@yari.local`). Add one field, e.g. `role` = `owner` (string).
-4. Refresh the app — the Admin Panel entry appears under
-   **Profile → Account** (deliberately no marker in the header).
+4. Refresh the app — a shield icon appears in the top header
+   (only on the admin's own screen) and opens the Admin Panel.
 
 > **Important:** whoever has an `admins/{uid}` document can see and delete
 > **everything**, including all private chats. Make only the app owner an
@@ -454,10 +454,10 @@ The admin can:
 4. Once a request is accepted, chat, photos, videos, and voice all work.
 5. Install it on your phone: tap **Install YARI app** on the login screen
    or Home tab — the phone's install dialog opens in one tap. If no
-   button shows, use Profile → Settings → **Install YARI app**, or the
+   button shows, use Settings (gear icon) → Account → **Install YARI app**, or the
    Chrome menu (⋮) → **Add to Home screen / Install app**. YARI then
    opens like a real app.
-6. Change the theme from the palette button or Profile → Settings → Theme.
+6. Change the theme from Settings (gear icon) → Theme.
 
 ---
 
@@ -818,7 +818,7 @@ appears, with one automatic reload at boot (loop-protected).
   comment box grow as you type (up to about 6 lines, then they
   scroll inside) and shrink back after sending. No manual drag.
 - **Blue tick (verified badge):** users request one from
-  Profile → Account → Blue tick, with an optional short note.
+  Settings (gear icon) → Account → Blue tick, with an optional short note.
   One request per user; the status (Pending / Approved /
   Rejected) shows in the same place, and a rejected user can
   ask again after 7 days. The admin approves or rejects from
@@ -829,6 +829,20 @@ appears, with one automatic reload at boot (loop-protected).
   Firestore rules make `verified` admin-only, so nobody can
   give themself a tick. **Publish the updated
   `firestore.rules`** for this feature to work.
+
+## Version 1.5.1 notes
+
+- The profile page is now a clean, card-free layout: full-width
+  cover, avatar, name, username, bio, social links, stats and
+  posts separated by light dividers.
+- All settings moved off the profile into a dedicated Settings
+  page, opened from the gear icon in the top header (language,
+  theme, font, wallpaper, privacy, notifications, chat, account,
+  devices, blue tick, logout, version and joined date). The
+  Profile tab now shows only the profile.
+- Admins also get a shield icon in the header that opens the
+  Admin Panel directly; it is rendered only on the admin's own
+  screen and never for other users.
 
 ## Roadmap ideas
 
