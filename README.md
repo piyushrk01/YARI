@@ -187,21 +187,53 @@ bade video soch-samajh kar bhejein — free storage/bandwidth jaldi bharta hai.
   ke saath), like, comment + replies, post dost ko share. Har post
   **Public** (sab logged-in users) ya **Sirf dost** ho sakti hai —
   composer me choice milti hai, default aapki profile privacy se aata hai
+- **Post download permission (user ke haath me):** har post ke liye
+  choose karo ki photo/video original download kaun kar sakta hai —
+  **Sirf dost / Koi bhi / Koi bhi nahi**. Composer me choice milti hai,
+  default Settings → Privacy (**"Post kaun download kar sakta hai?"**)
+  se aata hai aur device + account me save rehta hai. Lagi hui post ko
+  uske **three-dot menu** se badalne par wahi choice nayi posts ka
+  default bhi ban jati hai. Purani post (bina field ke) = sirf dost.
+  Khud ki post hamesha download hogi, aur **admin har post/story/media
+  hamesha download kar sakta hai** — permission kuch bhi ho (admin panel
+  me posts, stories aur chat messages par original download link hai).
+  Ye rok app-level hai (button dikhta/chhupta hai) — direct Cloudinary
+  link jiske paas ho wo file khol sakta hai
 - **Profile Public / Private (user ke haath me):** Settings → Privacy
   se choose karo. **Profile photo hamesha sabko dikhti hai** (dost ho ya
   na ho). Public profile par koi bhi logged-in user cover, about aur
   public posts dekh sakta hai; Private par non-friends ko sirf photo,
   naam aur username dikhta hai (locked notice + friend request button).
   Default **Private** hai. Profile choice badalne se purani posts nahi
-  badalti — sirf nayi posts ka default badalta hai. Stories hamesha
-  sirf doston ke liye rehti hain
+  badalti — sirf nayi posts ka default badalta hai
 - **Phone back button / swipe-back:** app band nahi hoti — pehle
   khula modal/picker band hota hai, phir chat room se chat list, phir
   pichla tab, phir Home. Sirf Home par back dabane se app band hogi
   (installed PWA aur Chrome tab dono me)
-- **Stories:** photo, video ya text — **24 ghante** me khud gayab; viewers
-  list, private reply, original download
-- Kisi post/message par **Report** — shikayat seedha admin ko jaati hai
+- **Stories:** photo, video ya text — **24 ghante** baad story ka
+  document Firestore database se khud delete ho jata hai (app khulne
+  par cleanup sweep expired stories hata deta hai, isliye backend par
+  load/storage nahi badhta). Photo story **7 second** dikhti hai,
+  video story **max 10 second** ki hoti hai (lambi video saaf message
+  ke saath reject — trim karke bhejo; photo max 15 MB, video max
+  25 MB). **Long-press** (dabaye rakho) par story ruk jati hai,
+  chhodne par wahi se chalti hai; left/right tap = pichli/agli.
+  Viewers list, private reply, original download — sab story ke
+  **three-dot menu** me hai (apni story par delete bhi wahi se)
+- **Story privacy (Settings → Privacy):** do alag options —
+  **story kaun dekh sakta hai** (Sirf dost / Koi bhi (public) /
+  Sirf main (private)) aur **story kaun download kar sakta hai**
+  (Sirf dost / Koi bhi / Koi bhi nahi). Default dono **Sirf dost**
+  hain; choice device + account me save rehti hai aur nayi stories
+  par lagti hai. Lagi hui story ko viewer ke three-dot menu se
+  badalne par wahi choice nayi stories ka default bhi ban jati hai.
+  Dekhne ki asal suraksha Firestore rules se hai (public = koi bhi
+  logged-in user, friends = sirf audience, private = sirf khud).
+  Download wali rok app-level hai — media ka direct Cloudinary link
+  jiske paas ho wo file khol sakta hai, isliye "koi bhi nahi" ka
+  matlab hai app me download button nahi dikhega (khud ki story
+  hamesha download kar sakte ho)
+- Kisi post/message/story par **Report** — shikayat seedha admin ko jaati hai
 
 ### Notifications
 - App ke andar notifications — messages, friend requests, likes, comments
@@ -274,8 +306,10 @@ Admin ye sab kar sakta hai:
   (label, firstSeen, lastSeen heartbeat har ~10 minute). Login par app
   active devices gin kar 3 se zyada par entry rokta hai; admin exempt.
 - **Sync:** Firestore ke real-time listeners. Posts/stories ki audience
-  (author + us samay ke dost) document me save hoti hai; rules sirf
-  audience ko padhne dete hain.
+  (author + us samay ke dost) document me save hoti hai. Rules:
+  public post/story koi bhi logged-in user, friends wali sirf
+  audience, private story sirf author padh sakta hai (app do
+  rules-compatible queries — audience + public — merge karta hai).
 - **Media:** File seedha browser se Cloudinary par **original** upload
   hoti hai (unsigned upload preset). Firestore doc me sirf link
   (`mediaUrl`), `mediaPublicId`, original filename aur size save hota
@@ -312,7 +346,11 @@ Admin ye sab kar sakta hai:
   wo file khol sakta hai, chahe wo YARI user na ho. Link guess karna
   mushkil hai (random public ID), lekin bahut private cheezein soch kar
   bhejein. View-once par download link nahi milta, lekin screenshot ya
-  screen recording rokna browser me possible nahi hai.
+  screen recording rokna browser me possible nahi hai. Isi wajah se
+  story aur post **download** ki "sirf dost / koi bhi nahi" pasand
+  app-level hai (button dikhta/chhupta hai) — direct link rules se
+  nahi rukta. Story **dekhne** ki pasand rules se asal me band hai.
+  Admin ko app me har media par original download hamesha milta hai.
 - **Public post / public profile** ka matlab hai YARI ke sab logged-in
   users use dekh sakte hain (bina login wale nahi). Private profile ke
   cover/about aur friends-only posts Firestore rules se bhi band hain —
@@ -399,10 +437,18 @@ kisi test user ko restrict karke dekhein ki use restricted screen dikhti hai.
   limit hoti hai. Original-quality video sabse zyada khata hai — doston
   ko samjhayein ki bahut bade video roz-roz na bhejein. Limit khatm hone
   par upload fail hoga, purani files/links waise hi chalte rahenge.
-- **Stories** 24 ghante baad app me chhup jati hain, lekin unki media file
-  Cloudinary par rehti hai (auto-delete ke liye server job chahiye jo
-  free setup me nahi hai). Admin panel se purani stories delete kar sakte
-  hain; Cloudinary dashboard se bhi files saaf kar sakte hain.
+- **Stories** 24 ghante baad Firestore database se delete ho jati hain:
+  app load / story list aane par cleanup sweep expired story documents
+  hata deta hai (rules expired story ko koi bhi signed-in user delete
+  karne dete hain; koi server job nahi chahiye). Lekin media **file**
+  Cloudinary par reh sakti hai — unsigned upload se file delete
+  possible nahi, aur free setup me server job bhi nahi hai. Document
+  delete hote hi link app me kahin nahi dikhta. Quota bachane ke liye
+  story par sakht limits hain (photo 15 MB, video 10 second / 25 MB)
+  aur story video screen par halki compressed stream (720px, q_auto)
+  me chalti hai — original file download ke liye waisi hi rehti hai.
+  Cloudinary dashboard se purani story files kabhi-kabhi saaf kar
+  sakte hain.
 
 ---
 
@@ -466,8 +512,8 @@ icons/                      App icons
 | `conversations/{id}/messages/{id}` | Message: text/type, mediaUrl + mediaPublicId + fileName/fileSize, voice duration, poll (question/options/votes), viewOnce/viewedBy, replyTo, reactions, readBy, expiresAt |
 | `conversations/{id}/typing/{uid}` | Typing indicator |
 | `inviteCodes/{code}` | Group invite code → convId |
-| `posts/{id}` + `comments` | Feed post (audience, **visibility: public/friends** — purani post bina field ke = friends, likes) aur comments/replies (comments parent post jaisi visibility) |
-| `stories/{id}` | 24-ghante story (audience, viewers, expiresAt) |
+| `posts/{id}` + `comments` | Feed post (audience, **visibility: public/friends** — purani post bina field ke = friends, **download: public/friends/none** — purani post = friends, likes) aur comments/replies (comments parent post jaisi visibility) |
+| `stories/{id}` | 24-ghante story (audience, viewers, expiresAt, **visibility: public/friends/private**, **download: public/friends/none**, video duration; 24h baad sweep se delete) |
 | `notifications/{id}` | In-app notifications |
 | `reports/{id}` | User reports (sirf admin padhta hai) |
 | `announcements/{id}` | Admin ke banner sandesh |
