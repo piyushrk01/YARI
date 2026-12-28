@@ -1963,3 +1963,88 @@ html[data-theme="flow"] .brand span {
 @media (prefers-reduced-motion: reduce) {
   html[data-theme="flow"] .brand span { animation: none !important; }
 }
+
+
+/* ---------- v1.9.0: saaf header, chhota camera badge, fast story ---------- */
+/* Profile photo camera badge: pehle 34px bada gola photo ko dhak
+   raha tha (owner screenshot) — ab chhota saaf badge kinare par. */
+.avatar-cam {
+  width: 26px; height: 26px; right: 0; bottom: 0;
+  border-width: 2px; box-shadow: 0 3px 10px rgba(0,0,0,.28);
+}
+.avatar-cam svg { width: 13px; height: 13px; }
+.cover-cam { width: 38px; height: 38px; }
+.cover-cam svg { width: 18px; height: 18px; }
+
+/* Header icons: peeche gole/circle background bilkul nahi — sirf
+   saaf icon, sahi spacing. Tap target 44px waisa hi hai, bas
+   dikhne wala gola (background/border/inset shadow) hata diya.
+   Active page par bhi gola nahi, sirf rang badalta hai. */
+.app-header .icon-btn,
+html[data-theme="glass"] .app-header .icon-btn {
+  background: none; border: none; box-shadow: none; border-radius: 12px;
+}
+.app-header .icon-btn:hover { background: none; }
+.app-header .icon-btn:active { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.app-header .icon-btn.active { background: none; color: var(--accent-2); }
+.app-header { gap: 1px; }
+
+/* Upar logo icon hata diya — sirf stylish gradient wordmark.
+   Theme ke gradient rang ke saath badalta hai, halki glow. */
+.brand { padding: 4px 8px 4px 4px; }
+.brand-word {
+  font-family: "Pacifico", "Baloo 2", "Segoe Script", cursive;
+  font-size: calc(27px * var(--font-scale, 1));
+  font-weight: 400; letter-spacing: .5px; line-height: 1;
+  background: var(--grad); background-size: 200% 200%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 3px 10px var(--glow));
+  animation: gradShift 6s ease infinite;
+}
+.brand-spin .brand-word { animation: brandPulse .55s cubic-bezier(.3,.7,.3,1); }
+@keyframes brandPulse {
+  0% { transform: scale(1); } 40% { transform: scale(1.14) rotate(-2deg); }
+  100% { transform: scale(1); }
+}
+html[data-theme="flow"] .brand-word {
+  background: linear-gradient(90deg, #ec4899, #8b5cf6, #22d3ee, #22c55e, #ec4899);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: flowBg 8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-word, html[data-theme="flow"] .brand-word { animation: none !important; }
+}
+@media (max-width: 400px) {
+  .brand-word { font-size: calc(24px * var(--font-scale, 1)); }
+  .app-header .icon-btn { width: 41px; }
+}
+
+/* Story fast load: chhota blurred preview pehle turant, asal
+   photo aate hi uske upar saaf fade-in. Ring/avatar bhi turant
+   (avatar ka placeholder rang pehle se hai). */
+.story-media-wrap { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 10px; }
+.story-media-wrap img.story-blur {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; filter: blur(18px) brightness(.75);
+  transform: scale(1.12);
+}
+.story-media-wrap img.story-main {
+  position: relative; opacity: 0; transition: opacity .25s ease;
+}
+.story-media-wrap img.story-main.loaded { opacity: 1; }
+.story-ring .avatar { background: var(--surface-2); }
+
+/* Dusre ki profile ke posts: like/comment ab asal button hain */
+.profile-post-actions {
+  display: flex; gap: 6px; margin-top: 4px; margin-left: -8px;
+}
+.profile-post-actions button {
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: 44px; padding: 0 12px; border-radius: 12px;
+  font-weight: 750; font-size: calc(14px * var(--font-scale, 1));
+  color: var(--muted);
+}
+.profile-post-actions button svg { width: 20px; height: 20px; }
+.profile-post-actions button.liked { color: #f43f5e; }
+.profile-post-actions button:active { transform: scale(.96); }
