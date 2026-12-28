@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- YARI logo mark: wahi do dost chat bubbles + bold Y, lekin
+       background transparent — app UI (header/splash/login) me
+       theme ke saath ghul jata hai. App icon PNG waisa hi hai. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#181030"/>
+      <stop offset="0.55" stop-color="#0d0d1a"/>
+      <stop offset="1" stop-color="#06202c"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7c3aed"/>
+      <stop offset="0.6" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <!-- peeche wala bubble (dost 2) typing dots ke saath -->
+  <path d="M297 79h91a54 54 0 0 1 54 54v57a54 54 0 0 1-54 54h-47l92 46-56-46h-80a54 54 0 0 1-54-54v-57a54 54 0 0 1 54-54z" fill="url(#back)"/>
+  <circle cx="325" cy="154" r="16" fill="#ffffff" opacity="0.95"/>
+  <circle cx="369" cy="154" r="16" fill="#ffffff" opacity="0.95"/>
+  <circle cx="412" cy="154" r="16" fill="#ffffff" opacity="0.95"/>
+  <!-- aage wala bubble (dost 1) bold Y ke saath -->
+  <path d="M128 136h154a59 59 0 0 1 59 59v112a59 59 0 0 1-59 59h-70l-110 72 23-72a59 59 0 0 1-59-59V195a59 59 0 0 1 59-59z" fill="url(#front)"/>
+  <path d="M136 192l69 72 69-72M205 256v69" fill="none" stroke="#ffffff" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
