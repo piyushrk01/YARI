@@ -45,6 +45,32 @@
         if (["en", "hi", "hinglish"].indexOf(lang) < 0) lang = "en";
         document.documentElement.lang = lang === "hi" ? "hi" : lang === "hinglish" ? "hi-Latn" : "en";
         document.documentElement.dataset.lang = lang;
+        // Saved wallpaper + font bhi pehle hi lagao (flash na aaye).
+        var appearance = {};
+        try { appearance = (JSON.parse(localStorage.getItem("yari-settings") || "{}") || {}).appearance || {}; } catch (e3) {}
+        var WALLPAPERS = ["none","midnight","ocean","sunset","forest","galaxy","geometric","dots","paper","neon","floral","custom"];
+        document.documentElement.dataset.wallpaper =
+          WALLPAPERS.indexOf(appearance.wallpaper) >= 0 ? appearance.wallpaper : "none";
+        if (appearance.wallpaper === "custom" && appearance.wallpaperUrl) {
+          document.documentElement.style.setProperty(
+            "--chat-wallpaper-image", 'url("' + appearance.wallpaperUrl.replace(/"/g, "%22") + '")');
+        }
+        var FONTS = {
+          rounded: ["Nunito:wght@400;700;800", '"Nunito", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          serif: ["Playfair+Display:wght@500;700;800", '"Playfair Display", Georgia, "Noto Sans Devanagari", serif'],
+          handwritten: ["Caveat:wght@500;700", '"Caveat", cursive, "Noto Sans Devanagari", sans-serif'],
+          typewriter: ["Space+Mono:wght@400;700", '"Space Mono", ui-monospace, monospace, "Noto Sans Devanagari", sans-serif'],
+          display: ["Baloo+2:wght@500;700;800", '"Baloo 2", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif']
+        };
+        var fontId = appearance.font || localStorage.getItem("yari-font") || "simple";
+        document.documentElement.dataset.font = FONTS[fontId] ? fontId : "simple";
+        if (FONTS[fontId]) {
+          document.documentElement.style.setProperty("--font", FONTS[fontId][1]);
+          var link = document.createElement("link");
+          link.rel = "stylesheet";
+          link.href = "https://fonts.googleapis.com/css2?family=" + FONTS[fontId][0] + "&display=swap";
+          document.head.appendChild(link);
+        }
       } catch (e) { document.documentElement.dataset.theme = "midnight"; }
     })();
   </script>

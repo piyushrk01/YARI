@@ -81,7 +81,12 @@ privacy) teeno par ek jaise save/restore hoti hain:
 - Login device par yaad rehta hai; password Settings se badla ja sakta hai.
   Password bhool jao to login screen ke Email tab se reset email bhej
   sakte ho (Google login par password hota hi nahi)
-- Profile photo, cover photo, **bio** aur **about/status** text
+- Profile photo, cover photo, **bio** aur **about/status** text.
+  Photo/cover **gallery se** lagti hai, crop preview (drag + zoom) ke
+  saath — gol crop profile photo ke liye, chauda crop cover ke liye.
+  Cloudinary configured ho to photo account me save hokar sab doston ko
+  dikhti hai; configured na ho to photo sirf usi device par rehti hai
+  (app me ye baat saaf likhi aati hai)
 
 ### Themes (naya UI)
 Phone-first naya design, **6 themes** — Settings ya upar palette button se
@@ -95,6 +100,27 @@ badlein. Choice device par aur account me dono jagah save hoti hai:
 | Forest (hara bhara) | Dark |
 | Pearl (saaf halka) | Light |
 | Rose (gulabi halka) | Light |
+
+### Chat wallpaper aur fonts
+- **10 built-in chat wallpapers** — Midnight gradient, Samundar ki
+  lehrein, Sunset rang, Jungle hara, Galaxy taare, Geometric shapes,
+  Dots minimal, Paper halka, Neon grid, Phool-patti — plus theme
+  default. Settings → **Chat wallpaper** ya chat info se badlein, live
+  preview ke saath. Sab code se bane gradients/patterns hain, koi
+  bahari image nahi. Upar halki parat (scrim) rehti hai taaki messages
+  har theme me saaf padhe jayein
+- **Apni gallery photo wallpaper:** gallery se photo choose karke crop
+  (drag + zoom) karke chat ke peeche lagayein. Cloudinary configured ho
+  to photo account me save hokar sab devices par sync hoti hai;
+  configured na ho to sirf usi device par rehti hai (UI me note aata hai)
+- **6 font style:** Simple (default), Gol-mol friendly (Nunito),
+  Elegant serif (Playfair Display), Haath ki likhai (Caveat),
+  Typewriter (Space Mono), Bold display (Baloo 2). Settings → **Font**
+  se preview dekh kar choose karein; poori app aur chat messages usi
+  font me dikhte hain. Sirf chuna hua font Google Fonts se load hota
+  hai, Hindi (Devanagari) ke liye fallback hamesha rehta hai
+- Wallpaper aur font ki pasand bhi settings ke saath device + account
+  dono me save rehti hai
 
 ### Language (bhasha) aur settings jo hamesha save rehti hain
 - App ki **default language English** hai. Settings se (ya login screen
@@ -383,6 +409,8 @@ js/admin.js                 Admin Panel (users/reports/announcement/content)
 js/media.js                 Cloudinary upload, preview/download URL
 js/media-config.js          Cloudinary cloud name + upload preset
 js/themes.js                6 themes ki list aur apply logic
+js/appearance.js            Chat wallpapers, fonts, gallery photo crop,
+                            device-local photo store (IndexedDB)
 js/i18n.js                  Language system: English (default) / Hindi / Hinglish
 js/settings.js              Settings jo hamesha save rehti hain (device + account)
 js/local-data.js            Device data: usage, export, clear
@@ -399,7 +427,8 @@ icons/                      App icons
 
 | Collection | Kya hai |
 |---|---|
-| `users/{uid}` | Profile: naam, username, **email (zaroori)** + emailLower, bio, about, photo/cover URL, blocked, **banned**, theme, privacy, `chatPrefs` (pin/archive/clear), `starredMessages`, **`settings`** (language/theme/privacy/notifications/chat pasand + updatedAt), lastSeen |
+| `users/{uid}` | Profile: naam, username, **email (zaroori)** + emailLower, bio, about, photo/cover URL, blocked, **banned**, theme, privacy, `chatPrefs` (pin/archive/clear), `starredMessages`, **`settings`** (language/theme/privacy/notifications/chat pasand +
+`appearance`: chat wallpaper + gallery wallpaper URL + font, updatedAt), lastSeen |
 | `usernames/{usernameLower}` | Unique username reservation |
 | `emails/{emailLower}` | Unique email reservation (uid, email) — ek email = ek account |
 | `users/{uid}/devices/{deviceId}` | Device session: label, firstSeen, lastSeen (3-device limit, admin exempt) |
