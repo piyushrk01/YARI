@@ -8,7 +8,7 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
   openModal, confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
-  openReportModal, shareYari,
+  openReportModal, shareYari, nameHTML,
 } from "./core.js";
 import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
@@ -117,7 +117,7 @@ function userRow(profile, actionsHTML) {
   <div class="list-row user-row" data-user-row="${esc(profile.uid)}">
     <div class="avatar-wrap">${avatarHTML(profile)}${online ? '<span class="online-dot"></span>' : ""}</div>
     <div class="grow">
-      <div class="list-name ellipsis">${esc(profile.name)}</div>
+      <div class="list-name ellipsis">${nameHTML(profile)}</div>
       <div class="list-sub ellipsis">@${esc(profile.username)} · ${isPublicProfile(profile) ? t("Public profile") : t("Private profile")}${online ? ` · ${t("online")}` : profile.privacy?.showLastSeen === false ? "" : profile.lastSeen ? ` · ${esc(fmtAgo(profile.lastSeen))}` : ""}</div>
     </div>
     ${actionsHTML}
@@ -199,7 +199,7 @@ export function openUserProfile(uid) {
           </button>
         </div>` : ""}
       </div>
-      <div class="profile-name">${esc(p.name)}</div>
+      <div class="profile-name">${nameHTML(p)}</div>
       <div class="profile-username">@${esc(p.username)}${full && p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
       <div class="profile-chips">
         <span class="profile-chip">${isPublicProfile(p)

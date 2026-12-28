@@ -15,7 +15,8 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, fmtSize, toast, openModal,
-  confirmModal, friendlyError, icon, userName, toMillis,
+  confirmModal, friendlyError, icon, userName, toMillis, nameHTML,
+  verifiedBadge,
 } from "./core.js";
 import { t } from "./i18n.js";
 import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
@@ -58,7 +59,7 @@ let tab = "users";
 // tha. Selected tab hamesha view me rahega.
 let tabsScrollLeft = 0;
 let userSearch = "";
-let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null, storage: null };
+let cache = { reports: null, announcements: null, convs: null, posts: null, stories: null, stats: null, storage: null, verify: null };
 
 export function renderAdmin(el) {
   if (!state.isAdmin) {
@@ -68,7 +69,7 @@ export function renderAdmin(el) {
   const tabs = [
     ["users", t("Users")], ["reports", t("Reports")], ["announce", t("Announcement")],
     ["chats", t("Saari chats")], ["posts", t("Posts")], ["stories", t("Stories")],
-    ["storage", t("Storage")],
+    ["verify", t("Blue tick")], ["storage", t("Storage")],
   ];
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel")}</div>
@@ -87,7 +88,7 @@ export function renderAdmin(el) {
   $("[data-admin-refresh]", el).onclick = () => {
     // Panel ka cache poora saaf — nayi report/post/user turant dikhe.
     cache = { reports: null, announcements: null, convs: null, posts: null,
-      stories: null, stats: null, storage: null };
+      stories: null, stats: null, storage: null, verify: null };
     renderAdmin(el);
     toast(t("Admin data taaza ho gaya."));
   };
@@ -121,7 +122,7 @@ export function renderAdmin(el) {
   const body = $("[data-admin-body]", el);
   ({ users: renderUsers, reports: renderReports, announce: renderAnnounce,
      chats: renderAllChats, posts: renderAllPosts, stories: renderAllStories,
-     storage: renderStorage,
+     verify: renderVerify, storage: renderStorage,
   }[tab] || renderUsers)(body);
 }
 
@@ -184,7 +185,7 @@ function renderUsers(body) {
         <button class="list-row grow" data-admin-user="${esc(p.uid)}">
           ${avatarHTML(p)}
           <span class="grow">
-            <span class="list-name ellipsis" style="display:block">${esc(p.name)}
+            <span class="list-name ellipsis" style="display:block">${nameHTML(p)}
               ${p.uid === state.user.uid ? `<span class="admin-tag">${t("Aap (admin)")}</span>` : ""}
               ${p.banned ? `<span class="banned-tag">${t("Restricted")}</span>` : ""}</span>
             <span class="list-sub ellipsis" style="display:block">@${esc(p.username)}${p.createdAt ? ` · ${esc(t("{time} se hai", { time: fmtAgo(p.createdAt) }))}` : ""}${p.about ? ` · ${esc(p.about)}` : ""}</span>
@@ -213,7 +214,7 @@ function openAdminUser(uid) {
   const { root, close } = openModal(`
     <div style="text-align:center">
       <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
-      <div class="profile-name">${esc(p.name)}</div>
+      <div class="profile-name">${nameHTML(p)}</div>
       <div class="muted">@${esc(p.username)}${p.banned ? ` · <span class="banned-tag">${t("Restricted")}</span>` : ""}</div>
       ${p.about ? `<p style="margin-top:8px"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
       ${p.bio ? `<p style="margin-top:4px">${esc(p.bio)}</p>` : ""}
@@ -776,6 +777,101 @@ async function renderStorage(body) {
       cache.storage = null;
       renderStorage(body);
     };
+  } catch (err) {
+    if (body.isConnected) {
+      body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    }
+  }
+}
+
+// ---------- Blue tick requests ----------
+// User Profile se request bhejta hai (verificationRequests/{uid}).
+// Approve par users/{uid}.verified = true — naam ke saath neela
+// tick har jagah dikhega. Reject par status rejected; user kuch
+// din baad dobara bhej sakta hai (js/verification.js). Admin ka
+// apna tick bhi aam user jaisa hi dikhta hai — pehchan leak nahi.
+async function renderVerify(body) {
+  body.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
+  try {
+    if (!cache.verify) {
+      const snap = await getDocs(query(collection(db, "verificationRequests"), limit(200)));
+      cache.verify = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const rank = (r) => (r.status === "pending" ? 0 : r.status === "approved" ? 1 : 2);
+          return rank(a) - rank(b) || toMillis(b.createdAt) - toMillis(a.createdAt);
+        });
+    }
+    if (!body.isConnected) return;
+    const list = cache.verify;
+    const statusTag = (r) => r.status === "pending"
+      ? `<span class="banned-tag">${t("Pending")}</span>`
+      : r.status === "approved"
+        ? `<span class="admin-tag">${t("Approved")}</span>`
+        : `<span class="banned-tag">${t("Rejected")}</span>`;
+    body.innerHTML = list.length ? list.map((r) => {
+      const p = state.users.get(r.uid) || { name: r.name, username: r.username };
+      return `
+      <div class="card">
+        <div class="row">
+          ${avatarHTML(state.users.get(r.uid))}
+          <span class="grow" style="min-width:0">
+            <b class="ellipsis" style="display:block">${nameHTML(p)}</b>
+            <span class="muted small ellipsis" style="display:block">@${esc(p.username || r.username || "")} · ${esc(fmtAgo(r.createdAt))}</span>
+          </span>
+          ${statusTag(r)}
+        </div>
+        ${r.note ? `<div class="reply-quote" style="margin-top:10px">${esc(r.note)}</div>` : ""}
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          ${r.status !== "approved" ? `<button class="btn btn-primary btn-sm" data-verify-approve="${esc(r.uid)}">${t("Approve karo")}</button>` : ""}
+          ${r.status === "pending" ? `<button class="btn btn-danger btn-sm" data-verify-reject="${esc(r.uid)}">${t("Reject karo")}</button>` : ""}
+          ${r.status === "approved" ? `<button class="btn btn-danger btn-sm" data-verify-remove="${esc(r.uid)}">${t("Blue tick hatao")}</button>` : ""}
+          <button class="btn btn-ghost btn-sm" data-verify-user="${esc(r.uid)}">${t("User dekho")}</button>
+        </div>
+      </div>`;
+    }).join("")
+      : `<div class="empty"><b>${t("Koi blue tick request nahi hai.")}</b><br>${t("User Profile → Account → Blue tick se request bhejega, wo yahan dikhegi.")}</div>`;
+
+    const refresh = () => { cache.verify = null; renderVerify(body); };
+    $$("[data-verify-user]", body).forEach((b) => b.onclick = () =>
+      openAdminUser(b.dataset.verifyUser));
+    $$("[data-verify-approve]", body).forEach((b) => b.onclick = async () => {
+      const uid = b.dataset.verifyApprove;
+      b.disabled = true;
+      try {
+        await updateDoc(doc(db, "users", uid), { verified: true });
+        await updateDoc(doc(db, "verificationRequests", uid),
+          { status: "approved", reviewedAt: serverTimestamp() });
+        toast(t("Blue tick approve ho gaya!"));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+    });
+    $$("[data-verify-reject]", body).forEach((b) => b.onclick = async () => {
+      const uid = b.dataset.verifyReject;
+      if (!(await confirmModal(t("Request reject karo?"),
+        t("User ko blue tick nahi milega. Wo kuch din baad dobara request bhej sakega."),
+        t("Reject karo")))) return;
+      b.disabled = true;
+      try {
+        await updateDoc(doc(db, "verificationRequests", uid),
+          { status: "rejected", reviewedAt: serverTimestamp() });
+        toast(t("Request reject ho gayi."));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+    });
+    $$("[data-verify-remove]", body).forEach((b) => b.onclick = async () => {
+      const uid = b.dataset.verifyRemove;
+      if (!(await confirmModal(t("Blue tick hatao?"),
+        t("Is user ke naam se blue tick hat jayega."),
+        t("Hatao")))) return;
+      b.disabled = true;
+      try {
+        await updateDoc(doc(db, "users", uid), { verified: false });
+        await updateDoc(doc(db, "verificationRequests", uid),
+          { status: "rejected", reviewedAt: serverTimestamp() });
+        toast(t("Blue tick hat gaya."));
+        refresh();
+      } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+    });
   } catch (err) {
     if (body.isConnected) {
       body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;

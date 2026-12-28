@@ -250,6 +250,47 @@ export function userName(uid) {
   return p?.name || p?.username || t("Dost");
 }
 
+// ---------- Blue tick (verified badge) ----------
+// verified sirf admin approve karne par profile me lagta hai
+// (rules: user khud apna verified nahi badal sakta). Badge har
+// jagah naam ke saath dikhta hai — admin ka tick bhi aam user
+// jaisa hi, isse admin ki pehchan leak nahi hoti.
+export function verifiedBadge(profile) {
+  if (!profile || profile.verified !== true) return "";
+  return `<span class="verified-badge" role="img" title="${esc(t("Verified account"))}" aria-label="${esc(t("Verified account"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1d9bf0" d="M12 1.8l2.5 2 3.1-.5 1 3 3 1-.5 3.1 2 2.5-2 2.5.5 3.1-3 1-1 3-3.1-.5-2.5 2-2.5-2-3.1.5-1-3-3-1 .5-3.1-2-2.5 2-2.5-.5-3.1 3-1 1-3 3.1.5z"/><path fill="#fff" d="M10.6 15.6l-3-3 1.4-1.4 1.6 1.6 4.4-4.4 1.4 1.4z"/></svg></span>`;
+}
+// Naam + (ho to) blue tick, HTML me. Naam hamesha esc() se guzarta hai.
+export function nameHTML(profile, fallback = "") {
+  if (!profile) return esc(fallback || t("Dost"));
+  return esc(profile.name || profile.username || fallback || t("Dost"))
+    + verifiedBadge(profile);
+}
+export function nameHTMLByUid(uid, fallback = "") {
+  if (uid === state.user?.uid && state.profile) {
+    return esc(t("Aap")) + verifiedBadge(state.profile);
+  }
+  return nameHTML(state.users.get(uid), fallback);
+}
+
+// ---------- Auto-grow text box ----------
+// Textarea jaise-jaise lines badhein khud bada ho (max ~6 lines,
+// phir andar scroll). Bhejne ke baad value khaali karke dobara
+// fitAutoGrow() bulao to box wapas chhota ho jayega. Drag karke
+// bada karne ki zaroorat nahi (CSS me resize band hai).
+export function fitAutoGrow(el, maxPx = 168) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, maxPx) + "px";
+  el.style.overflowY = el.scrollHeight > maxPx ? "auto" : "hidden";
+}
+export function bindAutoGrow(el, maxPx = 168) {
+  if (!el || el.dataset.autoGrowBound) return;
+  el.dataset.autoGrowBound = "1";
+  el.classList.add("auto-grow");
+  el.addEventListener("input", () => fitAutoGrow(el, maxPx));
+  fitAutoGrow(el, maxPx);
+}
+
 export function toast(message, isError = false) {
   const root = $("#toast-root");
   const el = document.createElement("div");

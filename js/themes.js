@@ -1,4 +1,4 @@
-// YARI — themes (6: 4 dark + 2 light).
+// YARI — themes (8: 6 dark + 2 light, Glass + Flow bhi).
 // Theme CSS variables se lagta hai (css/styles.css me har theme ke
 // variables hain). Choice settings.js se save hoti hai (device +
 // account), taaki dusre phone par login karne par bhi wahi theme
@@ -23,6 +23,10 @@ export const THEMES = [
     swatch: ["#f5f7fa", "#6d28d9", "#06b6d4"] },
   { id: "rose", name: "Rose", hindi: "Gulabi halka", dark: false,
     swatch: ["#fdf2f5", "#db2777", "#f59e0b"] },
+  { id: "glass", name: "Glass", hindi: "Sheeshe jaisa saaf", dark: true,
+    swatch: ["#101827", "#38bdf8", "#a78bfa"] },
+  { id: "flow", name: "Flow", hindi: "Behte hue rang", dark: true,
+    swatch: ["#12081f", "#ec4899", "#22d3ee"] },
 ];
 
 const IDS = new Set(THEMES.map((t) => t.id));

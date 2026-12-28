@@ -14,7 +14,7 @@ import {
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
   icon, toMillis, fmtAgo, confirmModal, localCoverUrl, localPhotoUrl,
-  setLocalImageOverride, isOnline, fetchPostsByAuthor,
+  setLocalImageOverride, isOnline, fetchPostsByAuthor, nameHTML,
 } from "./core.js";
 import {
   listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
@@ -41,6 +41,7 @@ import {
   feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
 } from "./social.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
+import { openVerificationModal } from "./verification.js";
 import {
   SOCIAL_PLATFORMS, MAX_SOCIAL_LINKS, normalizeSocialLinks,
   cleanSocialUrl, detectPlatformFromUrl, platformIdFromName,
@@ -60,7 +61,7 @@ export function openThemePicker() {
   const { root, close } = openModal(`
     <div class="modal-title">${icon("palette")} ${t("Theme choose karo")}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:14px">
-      ${t("6 themes hain — 4 dark, 2 light. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
+      ${t("8 themes hain — 6 dark, 2 light. Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
     </p>
     <div class="theme-grid">
       ${THEMES.map((theme) => `
@@ -352,7 +353,7 @@ export function renderProfile(el) {
             </button>
           </div>
         </div>
-        <div class="profile-name">${esc(p.name)}</div>
+        <div class="profile-name">${nameHTML(p)}</div>
         <div class="profile-username">@${esc(p.username)}${p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
         <div class="profile-chips">
           <span class="profile-chip">${settings.privacy?.profileVisibility === "public"
@@ -375,7 +376,7 @@ export function renderProfile(el) {
       <button class="setting-row" data-language-picker>${icon("globe")}
         <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
       <button class="setting-row" data-theme-picker>${icon("palette")}
-        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 themes (4 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 8 themes (6 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
       <button class="setting-row" data-font-picker>${icon("edit")}
@@ -440,6 +441,10 @@ export function renderProfile(el) {
       ${state.isAdmin ? `
       <button class="setting-row" data-admin-panel>${icon("shield")}
         <span class="grow"><b>${t("Admin Panel")}</b><br><span class="muted small">${t("Saare users, reports, announcement aur content control")}</span></span></button>` : ""}
+      <button class="setting-row" data-blue-tick>${icon("shield")}
+        <span class="grow"><b>${t("Blue tick (verified badge)")}</b><br><span class="muted small">${p.verified === true
+          ? t("Aapke naam ke saath blue tick laga hai")
+          : t("Request bhejo — admin approve karega to naam ke saath neela tick lagega")}</span></span></button>
       <div class="setting-row">${icon("mail")}
         <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email ? esc(p.email) : t("Email nahi joda")}</span></span></div>
       <button class="setting-row" data-my-devices>${icon("phone")}
@@ -557,6 +562,7 @@ export function renderProfile(el) {
       if (input.dataset.setting === "chat.autoDownload") state.refresh();
     };
   });
+  $("[data-blue-tick]", el).onclick = openVerificationModal;
   $("[data-my-devices]", el).onclick = openMyDevices;
   $("[data-change-password]", el).onclick = openChangePassword;
   $("[data-blocked-list]", el).onclick = () => openBlockedList(blockedProfiles);

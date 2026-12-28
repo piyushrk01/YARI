@@ -10,7 +10,7 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
   icon, toMillis, openReportModal, fmtSize, isPublicPost, registerModalLayer,
-  canDownloadMedia,
+  canDownloadMedia, nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
 } from "./core.js";
 import {
   getSettings, updateSettings,
@@ -21,7 +21,7 @@ import {
   videoPreviewUrl, STORY_LIMITS,
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
-import { ensureDM, sendMessage, convTitle, fmtExactDateTime } from "./chat.js";
+import { ensureDM, sendMessage, convTitle, convTitleHTML, fmtExactDateTime } from "./chat.js";
 import { openUserProfile } from "./friends.js";
 import { t } from "./i18n.js";
 
@@ -564,7 +564,7 @@ function openStoryViewer(authorId) {
         <div class="modal-title">${icon("eye")} ${t("Story kisne dekhi ({count})", { count: viewers.length })}</div>
         ${viewers.length ? viewers.map((p) => `
           <div class="row" style="padding:8px 0">${avatarHTML(p, "sm")}
-            <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span></div>`).join("")
+            <span class="grow"><b>${nameHTML(p)}</b><br><span class="muted small">@${esc(p.username)}</span></span></div>`).join("")
           : `<div class="empty">${t("Abhi kisi ne nahi dekhi.")}</div>`}
         <button class="btn btn-ghost btn-block" data-sheet-close style="margin-top:14px">${t("Band karo")}</button>`);
     };
@@ -781,7 +781,7 @@ export function feedComposerHTML() {
   <div class="card composer">
     <div class="row" style="align-items:flex-start">
       ${avatarHTML(state.profile, "sm")}
-      <textarea class="input grow" data-post-text maxlength="1000"
+      <textarea class="input grow auto-grow" data-post-text rows="1" maxlength="1000"
         placeholder="${esc(t("Doston ke saath kuch share karo, {name}…", { name: state.profile.name.split(" ")[0] }))}">${esc(localStorage.getItem("yari-post-draft") || "")}</textarea>
     </div>
     <div data-post-preview></div>
@@ -818,6 +818,8 @@ export function bindFeedComposer(root) {
   composerFile = null;
   // Post draft refresh par bhi bache — likhte hi save, post hone par saaf.
   const postText = $("[data-post-text]", root);
+  // Box lines ke saath khud bada ho (max ~6 lines), draft bhi bache.
+  bindAutoGrow(postText, 180);
   if (postText) postText.addEventListener("input", () => {
     try { localStorage.setItem("yari-post-draft", postText.value); } catch (_) {}
   });
@@ -949,7 +951,7 @@ function postHTML(post) {
     <div class="post-head">
       <button class="post-author-btn" data-author="${esc(post.authorId)}" aria-label="${esc(author?.name || t("Dost"))}">${avatarHTML(author, "sm")}</button>
       <div class="grow">
-        <b>${esc(mine ? t("Aap") : author?.name || t("Dost"))}</b>
+        <b>${mine ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
         <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
           · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
@@ -1192,7 +1194,7 @@ function openSharePost(post) {
       ${friendProfiles.map((p) => `
         <button class="list-row" data-share-to="${esc(p.uid)}">
           ${avatarHTML(p, "sm")}
-          <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
+          <span class="grow"><b>${nameHTML(p)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
           <span class="muted">${t("Bhejo")}</span>
         </button>`).join("")}
     </div>
@@ -1239,9 +1241,18 @@ function toggleComments(postId, root) {
     <div class="comments" data-comments-list><div class="muted small">${t("Comments load ho rahe hain…")}</div></div>
     <form class="comment-form" data-comment-form>
       ${avatarHTML(state.profile, "sm")}
-      <input class="input grow" data-comment-input maxlength="500" placeholder="${esc(t("Comment likho…"))}" />
+      <textarea class="input grow auto-grow" data-comment-input rows="1" maxlength="500" placeholder="${esc(t("Comment likho…"))}" aria-label="${esc(t("Comment likho…"))}"></textarea>
       <button class="btn btn-primary btn-sm" type="submit">${t("Bhejo")}</button>
     </form>`;
+  const commentInput = holder.querySelector("[data-comment-input]");
+  bindAutoGrow(commentInput, 150);
+  // Enter = bhejo, Shift+Enter = nayi line (box khud bada hoga).
+  commentInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      holder.querySelector("[data-comment-form]")?.requestSubmit();
+    }
+  });
   const listEl = holder.querySelector("[data-comments-list]");
   const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"), limitToLast(200));
   const unsub = onSnapshot(q, (snap) => {
@@ -1255,7 +1266,7 @@ function toggleComments(postId, root) {
       <div class="comment" style="${isReply ? "margin-left:44px" : ""}">
         ${avatarHTML(author, "sm")}
         <div class="bubble-c grow">
-          <b>${esc(c.authorId === state.user.uid ? t("Aap") : author?.name || t("Dost"))}</b>
+          <b>${c.authorId === state.user.uid ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
           <span class="muted small"> · ${esc(fmtAgo(c.createdAt))}</span>
           <div>${esc(c.text)}</div>
           <div style="margin-top:4px;display:flex;gap:12px">
@@ -1300,6 +1311,7 @@ function toggleComments(postId, root) {
         authorId: state.user.uid, text, parentId, createdAt: serverTimestamp(),
       });
       input.value = "";
+      fitAutoGrow(input, 150);
       delete input.dataset.parentId;
       input.placeholder = t("Comment likho…");
       const post = state.posts.find((p) => p.id === postId);
@@ -1356,7 +1368,7 @@ export function renderHome(el) {
               ? (c.photoURL ? `<img class="avatar" src="${esc(c.photoURL)}" alt="" />` : `<div class="avatar">${esc((c.name || "G")[0].toUpperCase())}</div>`)
               : avatarHTML(state.users.get(c.members.find((m) => m !== me)))}
             <span class="grow">
-              <span class="list-name ellipsis" style="display:block">${esc(convTitle(c))}</span>
+              <span class="list-name ellipsis" style="display:block">${convTitleHTML(c)}</span>
               <span class="list-sub ellipsis" style="display:block">${esc(c.lastMessage || t("Chat shuru karo"))}</span>
             </span>
             ${(c.unread?.[me] || 0) ? `<span class="unread-pill">${c.unread[me]}</span>` : `<span class="time-label">${esc(fmtTime(c.lastMessageAt))}</span>`}

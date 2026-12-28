@@ -12,6 +12,7 @@ import {
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
   toggleStar, openReportModal, registerModalLayer, normalizeMessage,
+  nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
@@ -33,6 +34,12 @@ export function convTitle(conv) {
   if (conv.type === "group") return conv.name || t("Group");
   const p = state.users.get(convOtherUid(conv));
   return p?.name || t("Dost");
+}
+// Chat list / header ke liye: DM me dost ke naam ke saath blue
+// tick bhi (group ke naam par tick nahi lagta).
+export function convTitleHTML(conv) {
+  if (conv.type === "group") return esc(conv.name || t("Group"));
+  return nameHTML(state.users.get(convOtherUid(conv)));
 }
 export function convSubtitle(conv) {
   if (conv.type === "group") return t("{count} members", { count: conv.members.length });
@@ -260,7 +267,7 @@ function convRow(conv) {
     <button class="list-row grow" data-open-chat="${esc(conv.id)}">
       ${convAvatar(conv)}
       <span class="grow">
-        <span class="list-name ellipsis" style="display:block">${pref.pinned ? `<span class="pin-mark">${icon("pinChat")}</span>` : ""}${esc(convTitle(conv))}${muted ? ` <span class="muted small">${icon("mute")}</span>` : ""}</span>
+        <span class="list-name ellipsis" style="display:block">${pref.pinned ? `<span class="pin-mark">${icon("pinChat")}</span>` : ""}${convTitleHTML(conv)}${muted ? ` <span class="muted small">${icon("mute")}</span>` : ""}</span>
         <span class="list-sub ellipsis" style="display:block">${esc(prefix + (localizedLastMessage(conv) || t("Chat shuru karo")))}</span>
       </span>
       <span style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
@@ -491,7 +498,7 @@ export function openCreateGroup() {
         ${friendProfiles.map((p) => `
           <button type="button" class="member-check" data-member="${esc(p.uid)}">
             <span class="checkbox"></span>${avatarHTML(p, "sm")}
-            <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
+            <span class="grow"><b>${nameHTML(p)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
           </button>`).join("")}
       </div>
     </div>
@@ -679,7 +686,7 @@ function drawRoomShell() {
       <button class="row grow" data-info style="text-align:left;min-width:0">
         ${convAvatar(conv, "sm")}
         <span class="grow">
-          <span class="list-name ellipsis" style="display:block">${esc(convTitle(conv))}</span>
+          <span class="list-name ellipsis" style="display:block">${convTitleHTML(conv)}</span>
           <span class="list-sub ellipsis" data-subtitle style="display:block">${esc(convSubtitle(conv))}</span>
         </span>
       </button>
@@ -700,7 +707,7 @@ function drawRoomShell() {
     <div class="composer-bar" data-composer>
       <button class="icon-btn attach-btn" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("plus")}</button>
       <button class="icon-btn attach-btn" data-emoji aria-label="${esc(t("Emoji"))}">${icon("smile")}</button>
-      <textarea data-input rows="1" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
+      <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
       <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
       <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
     </div>`;
@@ -730,7 +737,7 @@ function drawRoomShell() {
   $("[data-emoji]", el).onclick = openEmojiPicker;
 
   const input = $("[data-input]", el);
-  const autoGrow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 120) + "px"; };
+  const autoGrow = () => fitAutoGrow(input, 168);
   const syncSendMic = () => {
     const hasText = !!input.value.trim() || !!room.editingId;
     $("[data-send]", el)?.classList.toggle("hidden", !hasText);
@@ -912,7 +919,7 @@ export function refreshRoomHeader() {
   const el = $("#chat-room");
   const nameEl = el.querySelector(".chat-head .list-name");
   const subEl = el.querySelector("[data-subtitle]");
-  if (nameEl) nameEl.textContent = convTitle(conv);
+  if (nameEl) nameEl.innerHTML = convTitleHTML(conv);
   if (subEl) subEl.textContent = convSubtitle(conv);
   renderPinned();
   updateComposerState();
@@ -1435,6 +1442,7 @@ async function handleMessageAction(action, id, emoji) {
       room.actionId = null;
       const input = $("[data-input]", $("#chat-room"));
       input.value = m.text || "";
+      fitAutoGrow(input, 168);
       room.syncSendMic?.();
       input.focus();
       drawContextBar();
@@ -1471,7 +1479,7 @@ function drawContextBar() {
     room.replyTo = null;
     room.editingId = null;
     const input = $("[data-input]", $("#chat-room"));
-    if (input) input.value = localStorage.getItem(`yari-draft-${room.convId}`) || "";
+    if (input) { input.value = localStorage.getItem(`yari-draft-${room.convId}`) || ""; fitAutoGrow(input, 168); room.syncSendMic?.(); }
     drawContextBar();
   };
 }
@@ -1492,7 +1500,7 @@ async function handleSend() {
   const editingId = room.editingId;
   const replyTo = room.replyTo;
   input.value = "";
-  input.style.height = "auto";
+  fitAutoGrow(input, 168);
   room.syncSendMic?.();
   try {
     if (editingId) {
@@ -2195,7 +2203,7 @@ function openChatInfo() {
     <div style="padding:9px 0;border-bottom:1px solid var(--border)">
       <div class="row">
         ${avatarHTML(p, "sm")}
-        <span class="grow" style="min-width:0"><b class="ellipsis" style="display:block">${esc(uid === me ? t("Aap") : p?.name || t("Dost"))}</b>
+        <span class="grow" style="min-width:0"><b class="ellipsis" style="display:block">${uid === me ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(p)}</b>
           <span class="muted small ellipsis" style="display:block">@${esc(p?.username || "")}${admin ? esc(t(" · Admin")) : ""}</span></span>
       </div>
       ${isAdmin && uid !== me ? `<div class="row" style="gap:8px;margin-top:8px;padding-left:52px">
@@ -2361,7 +2369,7 @@ function openAddMembers(conv) {
     ${candidates.map((p) => `
       <button type="button" class="member-check" data-member="${esc(p.uid)}">
         <span class="checkbox"></span>${avatarHTML(p, "sm")}
-        <span class="grow"><b>${esc(p.name)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
+        <span class="grow"><b>${nameHTML(p)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
       </button>`).join("")}
     <button class="btn btn-primary btn-block" data-add style="margin-top:14px">${esc(t("Selected dost add karo"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
