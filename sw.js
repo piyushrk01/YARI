@@ -8,7 +8,7 @@
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
 
-const SHELL_CACHE = "yari-shell-v22";
+const SHELL_CACHE = "yari-shell-v23";
 const SDK_CACHE = "yari-sdk-v1";
 const MEDIA_CACHE = "yari-media-v1";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];

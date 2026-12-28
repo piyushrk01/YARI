@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.4.0
+- **Current version:** 1.4.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -792,6 +792,16 @@ appears, with one automatic reload at boot (loop-protected).
   deep-links to posts, group invite-code regeneration/disable, and
   fixes for view-once forwarding, blocked-user sending, duplicate
   sends, and poll/reaction races.
+
+## Version 1.4.1 notes
+
+- Chat photos and videos now show as small thumbnails (about
+  240px wide) in the chat and in the before-sending preview;
+  tapping one opens it full-screen with double-tap/pinch zoom,
+  drag to pan, swipe down or the close button to close, and the
+  original-download button where download is allowed. Feed/post
+  and story media sizes are unchanged, and view-once behaviour
+  is unchanged.
 
 ## Roadmap ideas
 
