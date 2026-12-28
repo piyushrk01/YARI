@@ -468,6 +468,34 @@ button.setting-row:active { background: var(--surface-2); border-radius: 12px; }
 .post-actions button svg { width: 20px; height: 20px; }
 .post-actions button:active { background: var(--surface-2); }
 .post-actions button.liked { color: #f43f5e; }
+/* Post visibility: Public / Sirf dost */
+.visibility-picker {
+  display: flex; gap: 8px; margin-top: 12px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px;
+}
+.visibility-picker button {
+  flex: 1; min-height: 44px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  font-weight: 800; font-size: 14px; color: var(--muted);
+}
+.visibility-picker button svg { width: 18px; height: 18px; }
+.visibility-picker button.on { background: var(--grad); color: #fff; }
+.vis-tag { display: inline-flex; align-items: center; gap: 3px; font-weight: 750; }
+.vis-tag svg { width: 13px; height: 13px; vertical-align: -2px; }
+.profile-cover { height: 120px; border-radius: 18px; margin-bottom: -44px; }
+.locked-profile {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  margin: 16px 0; padding: 18px 16px; border-radius: 18px;
+  background: var(--surface-2); border: 1px solid var(--border); line-height: 1.55;
+}
+.locked-profile svg { width: 28px; height: 28px; color: var(--accent-2); }
+.profile-post {
+  padding: 12px 0; border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.profile-post:last-child { border-bottom: none; }
+.profile-post .post-media { margin-top: 8px; margin-bottom: 0; }
 .post-actions button.liked svg { fill: #f43f5e; }
 .orig-download {
   display: inline-flex; align-items: center; gap: 7px;
