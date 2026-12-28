@@ -69,6 +69,10 @@
           typewriter: ["Space+Mono:wght@400;700", '"Space Mono", ui-monospace, monospace, "Noto Sans Devanagari", sans-serif'],
           display: ["Baloo+2:wght@500;700;800", '"Baloo 2", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif']
         };
+        var fontSize = Number(appearance.fontSize || localStorage.getItem("yari-font-size"));
+        if ([0.9, 1, 1.15, 1.3].indexOf(fontSize) < 0) fontSize = 1;
+        document.documentElement.style.setProperty("--font-scale", String(fontSize));
+        document.documentElement.dataset.fontSize = String(fontSize);
         var fontId = appearance.font || localStorage.getItem("yari-font") || "simple";
         document.documentElement.dataset.font = FONTS[fontId] ? fontId : "simple";
         if (FONTS[fontId]) {

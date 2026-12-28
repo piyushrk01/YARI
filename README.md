@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.3.2
+- **Current version:** 1.4.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -146,6 +146,8 @@ account.
   Bold display (Baloo 2). Settings → **Font**, with previews; the whole
   app and chat messages use it. Only the chosen font loads from Google
   Fonts, always with a Devanagari fallback.
+- **Font size:** 0.9x / 1x / 1.15x / 1.3x in Settings → **Font**,
+  applied across the whole app and persisted like other settings.
 - Wallpaper and font preferences persist with the rest of your settings,
   on device and account.
 
@@ -297,6 +299,8 @@ fill up quickly.
 ### Notifications
 
 - In-app notifications for messages, friend requests, likes, and comments.
+  Like/comment notifications open the exact post (comments open for
+  comment notifications).
 - The admin's **announcement** appears as a banner for everyone.
 
 ### Local-first data
@@ -323,7 +327,10 @@ from the Firestore security rules, not from hiding UI.
 
 The admin can:
 
-- **Stats:** total users, chats/groups, posts, stories, open reports.
+- **Stats:** compact, tappable counts for users, chats/groups, posts,
+  stories, and open reports — tapping one opens that section. The
+  section tab strip keeps its scroll position, so the selected tab
+  stays in view.
 - **Storage dashboard:** the panel's **Storage** tab estimates backend
   usage — media (Cloudinary free, ~25 GB) and database (Firestore free,
   1 GB): how much is used, how much remains, with percentage bars; counts
@@ -659,8 +666,9 @@ and media shows a setup-pending message.
   the chat (there is no server job); until then they are invisible.
 - **Story media files** do not remove themselves from Cloudinary after
   24 hours.
-- A chat loads the **latest 150 messages** at a time (older messages stay
-  on the server; scroll-back pagination is not implemented yet).
+- A chat loads the **latest 150 messages** first; **Load older
+  messages** at the top fetches earlier ones in batches. PDF export
+  includes the messages loaded so far.
 - This is built for a small friends circle — at thousands of users the
   free quotas (Firestore reads, Cloudinary bandwidth) would run out fast.
 
@@ -771,10 +779,23 @@ appears, with one automatic reload at boot (loop-protected).
 - To remove a field, first stop writing it in one release, then stop
   reading it in the next — never both at once.
 
+## Version 1.4.0 notes
+
+- Profile Friends/Posts stats sit fully below the cover photo.
+- Font size choices (0.9x–1.3x) in Settings → Font.
+- Admin stats are compact and clickable; admin tabs keep their scroll
+  position; admin lists are searchable; storage figures are labelled
+  as estimates.
+- A full-app refinement pass: loading vs empty states, larger tap
+  targets, group search and archived groups, older-message loading,
+  post editing and visibility changes after posting, notification
+  deep-links to posts, group invite-code regeneration/disable, and
+  fixes for view-once forwarding, blocked-user sending, duplicate
+  sends, and poll/reaction races.
+
 ## Roadmap ideas
 
 - Background push (Firebase Cloud Messaging)
-- Scroll-back loading of older messages (pagination)
 - Voice/video calling (with a TURN server)
 - Server-side auto-delete of story/disappearing media
 
