@@ -491,10 +491,6 @@ button.setting-row:active { background: var(--surface-2); border-radius: 12px; }
   position: fixed; inset: 0; z-index: 80;
   display: flex; flex-direction: column;
   height: var(--vvh, 100dvh);
-  background:
-    radial-gradient(700px 420px at 100% 0%, var(--glow-2), transparent 55%),
-    radial-gradient(650px 420px at 0% 100%, var(--glow), transparent 55%),
-    var(--bg-2);
   animation: fadeUp .25s ease;
 }
 .chat-head {
@@ -900,3 +896,113 @@ html[lang="hi"] .btn, html[lang="hi"] .chip-btn { line-height: 1.35; }
 .hint.bad { color: #f87171; font-weight: 700; }
 html[data-theme="pearl"] .hint.bad, html[data-theme="rose"] .hint.bad { color: #b91c1c; }
 html[data-theme="pearl"] .hint.ok, html[data-theme="rose"] .hint.ok { color: #15803d; }
+
+/* ---------- Chat wallpapers + fonts + gallery crop ---------- */
+/* Scrim: wallpaper ke upar halki parat, taaki messages har theme me
+   saaf padhe jayein. Light themes me safed, dark me kaali parat. */
+:root { --wp-scrim: rgba(5,5,14,.42); }
+html[data-theme="pearl"], html[data-theme="rose"] { --wp-scrim: rgba(255,255,255,.5); }
+
+:is(html, .wallpaper-thumb)[data-wallpaper="midnight"] {
+  --wp-bg: radial-gradient(120% 90% at 85% 0%, rgba(6,182,212,.55), transparent 55%),
+    radial-gradient(110% 90% at 0% 100%, rgba(124,58,237,.65), transparent 55%),
+    linear-gradient(160deg, #17122b, #0d0d18 70%);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="ocean"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='80' viewBox='0 0 160 80'%3E%3Cpath d='M0 30 Q40 5 80 30 T160 30 V80 H0 Z' fill='%2322d3ee' fill-opacity='.18'/%3E%3Cpath d='M0 50 Q40 28 80 50 T160 50 V80 H0 Z' fill='%230ea5e9' fill-opacity='.22'/%3E%3C/svg%3E") 0 0/220px 110px repeat,
+    linear-gradient(170deg, #08314d, #041824 75%);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="sunset"] {
+  --wp-bg: radial-gradient(90% 55% at 50% 108%, rgba(245,158,11,.85), transparent 60%),
+    radial-gradient(80% 50% at 85% 0%, rgba(219,39,119,.55), transparent 60%),
+    linear-gradient(180deg, #2b1024, #571c3a 55%, #93335a);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="forest"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='90' viewBox='0 0 90 90'%3E%3Cpath d='M45 8 L66 44 H54 L72 74 H18 L36 44 H24 Z' fill='%2322c55e' fill-opacity='.16'/%3E%3C/svg%3E") 0 0/110px 110px repeat,
+    linear-gradient(170deg, #0e2a17, #06150c 78%);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="galaxy"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cg fill='%23ffffff'%3E%3Ccircle cx='18' cy='26' r='1.8'/%3E%3Ccircle cx='74' cy='12' r='1.2'/%3E%3Ccircle cx='132' cy='38' r='2'/%3E%3Ccircle cx='164' cy='92' r='1.3'/%3E%3Ccircle cx='46' cy='86' r='1.5'/%3E%3Ccircle cx='102' cy='118' r='1.9'/%3E%3Ccircle cx='24' cy='150' r='1.2'/%3E%3Ccircle cx='150' cy='162' r='1.6'/%3E%3Cpath d='M120 66 l2.2 5.4 5.4 2.2-5.4 2.2-2.2 5.4-2.2-5.4-5.4-2.2 5.4-2.2z'/%3E%3C/g%3E%3C/svg%3E") 0 0/210px 210px repeat,
+    radial-gradient(90% 70% at 80% 10%, rgba(124,58,237,.5), transparent 60%),
+    linear-gradient(180deg, #050816, #101036 70%, #050510);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="geometric"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%238b5cf6' stroke-opacity='.4' stroke-width='2'%3E%3Cpath d='M48 6 L90 48 L48 90 L6 48 Z'/%3E%3Ccircle cx='48' cy='48' r='17' stroke='%2306b6d4'/%3E%3C/g%3E%3C/svg%3E") 0 0/96px 96px repeat,
+    linear-gradient(160deg, #191430, #0d0d1c);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="dots"] {
+  --wp-bg: radial-gradient(circle, rgba(148,163,255,.5) 2.2px, transparent 2.8px) 0 0/26px 26px repeat,
+    linear-gradient(165deg, #20202e, #12121c);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="paper"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='70' height='70' viewBox='0 0 70 70'%3E%3Cpath d='M0 34 H70' stroke='%23b8a888' stroke-opacity='.35'/%3E%3C/svg%3E") 0 0/70px 70px repeat,
+    linear-gradient(170deg, #f7f1e3, #eadfc8);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="neon"] {
+  --wp-bg: linear-gradient(rgba(34,211,238,.28) 1.5px, transparent 1.5px) 0 0/100% 34px repeat,
+    linear-gradient(90deg, rgba(236,72,153,.3) 1.5px, transparent 1.5px) 0 0/34px 100% repeat,
+    radial-gradient(90% 60% at 50% 110%, rgba(124,58,237,.65), transparent 62%),
+    linear-gradient(180deg, #07031a, #12042e);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="floral"] {
+  --wp-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='110' height='110' viewBox='0 0 110 110'%3E%3Cg fill='%23f472b6' fill-opacity='.3'%3E%3Ccircle cx='30' cy='22' r='9'/%3E%3Ccircle cx='44' cy='32' r='9'/%3E%3Ccircle cx='30' cy='44' r='9'/%3E%3Ccircle cx='16' cy='32' r='9'/%3E%3C/g%3E%3Ccircle cx='30' cy='33' r='6' fill='%23f59e0b' fill-opacity='.55'/%3E%3Cpath d='M78 78 q16-20 26-8 q-8 18-26 8z' fill='%2322c55e' fill-opacity='.3'/%3E%3C/svg%3E") 0 0/130px 130px repeat,
+    linear-gradient(165deg, #2a1220, #160a18);
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="custom"] {
+  --wp-bg: var(--chat-wallpaper-image, linear-gradient(150deg, #334155, #0f172a)) center/cover no-repeat;
+}
+:is(html, .wallpaper-thumb)[data-wallpaper="none"] {
+  --wp-bg: radial-gradient(700px 420px at 100% 0%, var(--glow-2), transparent 55%),
+    radial-gradient(650px 420px at 0% 100%, var(--glow), transparent 55%);
+}
+
+/* Wallpaper chat room ke peeche; header/composer glass jaise rehte hain. */
+.chat-room {
+  background:
+    linear-gradient(var(--wp-scrim), var(--wp-scrim)),
+    var(--wp-bg),
+    var(--bg-2);
+}
+html[data-wallpaper="none"] .chat-room { background: var(--wp-bg), var(--bg-2); }
+/* Paper wallpaper halka hai: scrim safed rakho taaki text saaf rahe. */
+html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
+
+/* Wallpaper picker */
+.wallpaper-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; }
+.wallpaper-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 5px;
+  padding: 9px; border-radius: 17px; text-align: left; font-size: 13px;
+  background: var(--surface-2); border: 2px solid var(--border);
+  min-height: 44px; transition: transform .15s, border-color .2s;
+}
+.wallpaper-card:active { transform: scale(.97); }
+.wallpaper-card.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
+.wallpaper-thumb {
+  position: relative; display: block; width: 100%; aspect-ratio: 9 / 13;
+  border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
+  background: linear-gradient(var(--wp-scrim), var(--wp-scrim)), var(--wp-bg), var(--bg-2);
+}
+.wp-bubble {
+  position: absolute; display: block; width: 58%; height: 15%;
+  border-radius: 9px; box-shadow: 0 3px 8px rgba(0,0,0,.25);
+}
+.wp-bubble.them { left: 8%; top: 16%; background: var(--bubble-them); }
+.wp-bubble.me { right: 8%; top: 44%; background: var(--bubble-me); }
+.font-preview { display: block; margin-top: 3px; font-size: 18px; line-height: 1.45; color: var(--muted); }
+
+/* Gallery photo crop */
+.crop-frame {
+  position: relative; width: 100%; max-height: 52dvh; margin: 0 auto;
+  overflow: hidden; border-radius: 18px; border: 2px solid var(--border);
+  background: #000; touch-action: none; cursor: grab;
+}
+.crop-frame.round { border-radius: 50%; max-width: 300px; }
+.crop-frame img {
+  position: absolute; left: 0; top: 0; max-width: none;
+  user-select: none; -webkit-user-drag: none; pointer-events: none;
+}
+.profile-photo-actions { display: flex; gap: 9px; flex-wrap: wrap; margin-top: 8px; }
+.profile-photo-actions .btn { min-height: 44px; }
+@media (max-width: 380px) {
+  .wallpaper-grid { grid-template-columns: repeat(2, 1fr); }
+}
