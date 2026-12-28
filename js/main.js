@@ -22,7 +22,9 @@ import {
 import { renderHome, sweepExpiredStories } from "./social.js";
 import { renderNotifications, unreadNotifCount } from "./notifications.js";
 import { renderProfile, openThemePicker } from "./profile.js";
-import { renderAdmin } from "./admin.js";
+// admin.js yahan static import NAHI hai — wo sirf admin login par
+// dynamic import hota hai (neeche loadAdminModule), taaki normal
+// user ke phone par admin panel ka code download hi na ho.
 import { t, onLanguageChange } from "./i18n.js";
 import { initSettings, reconcileSettings, getSettings } from "./settings.js";
 import { openJoinGroup } from "./chat.js";
@@ -33,6 +35,30 @@ import {
 } from "./devices.js";
 import { installBannerHTML, bindInstall } from "./install.js";
 import { loadLocalProfileImages } from "./appearance.js";
+import {
+  loadAndMigratePrivateState, privateStateRef, savePrivateState,
+} from "./private-state.js";
+
+// Admin Panel lazy-load: module ek baar load hokar yaad rehta hai.
+// Sirf admin ke login par (ya panel khulne par) import hota hai.
+let adminModule = null;
+function loadAdminModule() {
+  if (!adminModule) {
+    adminModule = import("./admin.js").catch((err) => {
+      adminModule = null; // offline fail ho to dobara koshish ho sake
+      throw err;
+    });
+  }
+  return adminModule;
+}
+function renderAdminView(el) {
+  el.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
+  loadAdminModule()
+    .then((m) => { if (state.view === "admin") m.renderAdmin(el); })
+    .catch((err) => {
+      el.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    });
+}
 
 const VIEWS = {
   home: renderHome,
@@ -41,7 +67,7 @@ const VIEWS = {
   groups: renderGroups,
   profile: renderProfile,
   notifications: renderNotifications,
-  admin: renderAdmin,
+  admin: renderAdminView,
 };
 
 const NAV = [
@@ -60,6 +86,7 @@ let addEmailPending = false; // profile hai, lekin email nahi (purana user)
 let deviceLimitPending = false; // 3 devices pehle se active, entry block
 let deviceLimitDevices = [];
 let profileSetupTimer = null;
+let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings)
 let prevUid = null;        // logout pehchanne ke liye (route clear)
 let routeRestoredFor = null; // kis uid ke liye refresh-restore ho gaya
 
@@ -295,6 +322,7 @@ function teardownSubscriptions() {
   state.posts = [];
   state.stories = [];
   state.notifications = [];
+  ownPrivate = {};
 }
 
 
@@ -370,14 +398,36 @@ function subscribeAll(uid) {
       if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
       profileSetupPending = false;
       const prev = state.profile;
-      state.profile = { id: snap.id, ...snap.data() };
+      // Private fields (blocked/starred/chatPrefs/settings) profile
+      // doc me nahi hote — apne liye memory me mirror rakho taaki
+      // baaki UI waisa hi chale. Dusre users ke profile me ye kabhi
+      // nahi aate.
+      state.profile = {
+        id: snap.id, ...snap.data(),
+        blocked: ownPrivate.blocked || snap.data().blocked || [],
+        starredMessages: ownPrivate.starredMessages
+          || snap.data().starredMessages || [],
+        chatPrefs: ownPrivate.chatPrefs || snap.data().chatPrefs || {},
+      };
       state.users.set(uid, state.profile);
       if (!profileLoaded) {
         profileLoaded = true;
         // Account vs device settings: jo nayi ho wahi lagegi (language/
         // theme kabhi reset nahi hote). App dikhane se pehle kar lo taaki
         // pehli screen hi sahi language/theme me aaye.
-        try { await reconcileSettings(uid, state.profile); } catch (_) { /* device wali chalegi */ }
+        // Private state load + purane profile fields migrate/scrub
+        // (settings/blocked/starred/chatPrefs ab dusre users ko
+        // raw profile doc se nahi milenge).
+        try {
+          const priv = await loadAndMigratePrivateState(uid, snap.data());
+          ownPrivate = { ...ownPrivate, ...priv.data };
+          state.profile.blocked = ownPrivate.blocked || [];
+          state.profile.starredMessages = ownPrivate.starredMessages || [];
+          state.profile.chatPrefs = ownPrivate.chatPrefs || {};
+        } catch (_) { /* legacy fields se chalega */ }
+        try {
+          await reconcileSettings(uid, state.profile, ownPrivate.settings);
+        } catch (_) { /* device wali chalegi */ }
         // Is device par save profile photo/cover (Cloudinary na ho tab).
         loadLocalProfileImages(uid).then(() => rerender()).catch(() => {});
         // Device limit (admin exempt): 3 se zyada devices par entry nahi.
@@ -421,9 +471,11 @@ function subscribeAll(uid) {
           showAddEmail();
           return;
         }
-        const remoteAt = state.profile.settings?.updatedAt || 0;
+        const remoteAt = ownPrivate.settings?.updatedAt
+          || state.profile.settings?.updatedAt || 0;
         if (remoteAt > (getSettings().updatedAt || 0)) {
-          reconcileSettings(uid, state.profile).catch(() => {});
+          reconcileSettings(uid, state.profile, ownPrivate.settings)
+            .catch(() => {});
         }
         if (profileSignature(prev) !== profileSignature(state.profile)) {
           // Sirf lastSeen badla ho (heartbeat) to poora view dobara mat banao.
@@ -526,10 +578,38 @@ function subscribeAll(uid) {
       rerender();
     });
 
+    // Mera private state live: dusre device se blocked/starred/
+    // settings badle to yahan bhi aa jaye. Rules publish pending
+    // hon to permission-denied aayega — silent retry, toast nahi.
+    sub(privateStateRef(uid), (snap) => {
+      if (!snap.exists()) return;
+      ownPrivate = { ...ownPrivate, ...snap.data() };
+      if (state.profile) {
+        state.profile.blocked = ownPrivate.blocked || [];
+        state.profile.starredMessages = ownPrivate.starredMessages || [];
+        state.profile.chatPrefs = ownPrivate.chatPrefs || {};
+      }
+      const remoteAt = ownPrivate.settings?.updatedAt || 0;
+      if (remoteAt > (getSettings().updatedAt || 0) && state.profile) {
+        reconcileSettings(uid, state.profile, ownPrivate.settings)
+          .catch(() => {});
+      }
+      rerender();
+    }, { silent: true });
+
     // Main admin hoon ya nahi (admins/{uid} doc hai to haan).
+    // Ye doc sirf khud/admin padh sakta hai — dusre user ko kabhi
+    // pata nahi chalta admin kaun hai.
     sub(doc(db, "admins", uid), (snap) => {
       const was = state.isAdmin;
       state.isAdmin = snap.exists();
+      if (state.isAdmin && !was) {
+        // Sirf admin ke phone par admin code load karo; saath me
+        // purane announcements se createdBy scrub (pehchan leak).
+        loadAdminModule()
+          .then((m) => m.scrubAnnouncementAuthors())
+          .catch(() => {});
+      }
       if (was !== state.isAdmin && state.profile) rerender();
     });
 
@@ -552,8 +632,15 @@ function subscribeAll(uid) {
       const beforeStories = state.stories.length;
       state.stories = sweepExpiredStories(state.stories);
       if (state.stories.length !== beforeStories) rerender();
-      updateDoc(doc(db, "users", uid),
-        { lastSeen: serverTimestamp() }).catch(() => {});
+      // Last seen band ho to public profile me heartbeat mat likho
+      // (raw doc se leak hota) — private state me jayega.
+      if (getSettings().privacy?.showLastSeen === false) {
+        savePrivateState(uid, { lastSeen: serverTimestamp() }, null)
+          .catch(() => {});
+      } else {
+        updateDoc(doc(db, "users", uid),
+          { lastSeen: serverTimestamp() }).catch(() => {});
+      }
     };
     ping();
     heartbeat = setInterval(ping, 5 * 60 * 1000);
@@ -606,7 +693,6 @@ function renderShell() {
     <div class="brand"><img src="icons/icon-192.png" alt="" /><span>YARI</span></div>
     <div class="header-spacer"></div>
     <button class="icon-btn" data-header-search aria-label="${t("Dost search karo")}">${icon("search")}</button>
-    ${state.isAdmin ? `<button class="icon-btn" data-header-admin aria-label="${t("Admin Panel")}">${icon("shield")}</button>` : ""}
     <button class="icon-btn" data-header-theme aria-label="${t("Theme badlo")}">${icon("palette")}</button>
     <button class="icon-btn" data-header-notifs aria-label="${t("Notifications")}">
       ${icon("bell")}${notifCount ? `<span class="badge">${notifCount > 99 ? "99+" : notifCount}</span>` : ""}
@@ -614,8 +700,9 @@ function renderShell() {
     <button class="icon-btn" data-header-profile aria-label="${t("Meri profile")}">${avatarHTML(state.profile, "sm")}</button>`;
   $("[data-header-search]").onclick = () => navigate("friends");
   $("[data-header-theme]").onclick = openThemePicker;
-  const adminBtn = $("[data-header-admin]");
-  if (adminBtn) adminBtn.onclick = () => navigate("admin");
+  // Header me Admin Panel ka button jaan-bujh kar NAHI hai — screen
+  // share/screenshot me admin pehchan leak hoti. Panel ka raasta
+  // sirf Profile -> Account ke andar hai (profile.js).
   $("[data-header-notifs]").onclick = () => navigate("notifications");
   $("[data-header-profile]").onclick = () => navigate("profile");
 

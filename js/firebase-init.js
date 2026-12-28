@@ -24,6 +24,7 @@ import {
   deleteDoc, query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp,
   Timestamp, arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
   terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,
+  deleteField,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import { firebaseConfig } from "./firebase-config.js";
@@ -82,4 +83,5 @@ export {
   query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp, Timestamp,
   arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
   terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,
+  deleteField,
 };

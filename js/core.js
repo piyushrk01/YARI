@@ -1,11 +1,12 @@
 // YARI — shared state, utilities, icons, toast/modal helpers.
 
 import {
-  db, collection, doc, addDoc, updateDoc, serverTimestamp,
+  db, collection, doc, addDoc, serverTimestamp,
 } from "./firebase-init.js";
 import { avatarUrl, originalDownloadUrl } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
 import { pushHistory, syncPopHistory } from "./history.js";
+import { savePrivateState } from "./private-state.js";
 
 export const state = {
   user: null,            // Firebase Auth user
@@ -74,18 +75,20 @@ export function avatarHTML(profile, size = "") {
 // dikhata hai, chahe profile private ho ya dekhne wala dost na ho.
 export function profileVisibility(profile) {
   return profile?.privacy?.profileVisibility === "public"
-    || profile?.settings?.privacy?.profileVisibility === "public"
     ? "public" : "private";
 }
 export function isPublicProfile(profile) {
   return profileVisibility(profile) === "public";
 }
-// Cover/about/posts dekh sakta hai ya nahi: khud, dost, admin, ya
-// profile public ho to koi bhi logged-in user.
+// Cover/about/posts dekh sakta hai ya nahi: khud, dost, ya profile
+// public ho to koi bhi logged-in user. Admin ko normal UI me koi
+// khaas chhoot NAHI hai — admin bilkul normal user jaisa dikhta
+// hai, taaki kisi ko pata na chale admin kaun hai. Admin ki asal
+// power sirf Admin Panel me hai (wahan sab data/download milta hai).
 export function canViewFullProfile(profile) {
   if (!profile) return false;
   const me = state.user?.uid;
-  return profile.uid === me || state.isAdmin
+  return profile.uid === me
     || state.friends.has(profile.uid) || isPublicProfile(profile);
 }
 // Post public hai? Purani posts me visibility field nahi — wo
@@ -223,15 +226,18 @@ export function confirmModal(title, body, confirmLabel) {
 }
 
 // Post/story media original download kar sakte hain ya nahi.
-// Author aur ADMIN hamesha kar sakte hain (permission kuch bhi ho).
-// "public" = koi bhi signed-in, "none" = sirf author/admin,
+// Sirf AUTHOR hamesha kar sakta hai (permission kuch bhi ho).
+// "public" = koi bhi signed-in, "none" = sirf author,
 // "friends"/purana bina field = dost (audience me ho ya author dost ho).
+// Admin ko normal UI me khaas download button NAHI milta (admin
+// pehchan chhupi rahe) — admin sab kuch Admin Panel se download
+// karta hai, wahan har media par original link hai.
 // Ye app-level rok hai: direct Cloudinary link jiske paas ho wo
 // file khol sakta hai (README me saaf likha hai).
 export function canDownloadMedia(item) {
   if (!item?.mediaUrl) return false;
   const me = state.user?.uid;
-  if (item.authorId === me || state.isAdmin) return true;
+  if (item.authorId === me) return true;
   const dl = ["public", "none"].includes(item.download) ? item.download : "friends";
   if (dl === "public") return true;
   if (dl === "none") return false;
@@ -261,10 +267,10 @@ export function openMediaViewer(url, type, title = "", fileName = "", opts = {})
 // In-app notification banata hai (dusre user ke liye).
 export async function notify(toUid, type, title, body, refId = "") {
   if (!toUid || toUid === state.user?.uid) return;
-  // Recipient ne is type ki notifications band ki hain to mat banao.
-  const prefs = state.users.get(toUid)?.settings?.notifications;
-  const prefKey = (type === "message" || type === "group") ? "messages" : "social";
-  if (prefs?.[prefKey] === false) return;
+  // Recipient ki notification pasand uske private state me hai —
+  // bhejne wala use padh nahi sakta (aur padhna chahiye bhi nahi).
+  // Notification hamesha banta hai; band type wali notifications
+  // recipient ko app me dikhti hi nahi (notifications.js filter).
   try {
     await addDoc(collection(db, "notifications"), {
       to: toUid, actorId: state.user.uid, type, title, body, refId,
@@ -367,7 +373,8 @@ export function icon(name) {
 }
 
 // ---------- Chat prefs (pin/archive/clear/mark-unread) ----------
-// Ye pasand profile doc ke chatPrefs map me rehti hai:
+// Ye pasand private state (users/{uid}/private/state) ke chatPrefs
+// map me rehti hai — profile doc me nahi, taaki dusre users na padh sakein:
 // chatPrefs[convId] = { pinned, archived, markedUnread, clearedAt,
 //                       deletedAt }  (clearedAt/deletedAt = ms number)
 // Isse har chat ke liye alag document nahi banana padta (free plan).
@@ -380,13 +387,13 @@ export async function setChatPref(convId, patch) {
   if (state.profile) {
     state.profile.chatPrefs = { ...(state.profile.chatPrefs || {}), [convId]: next };
   }
-  await updateDoc(doc(db, "users", state.user.uid), {
-    [`chatPrefs.${convId}`]: next,
-  });
+  await savePrivateState(state.user.uid,
+    { chatPrefs: { [convId]: next } },
+    { [`chatPrefs.${convId}`]: next });
 }
 
 // ---------- Starred messages ----------
-// profile.starredMessages = [{ convId, messageId, text, senderId, at }]
+// private state starredMessages = [{ convId, messageId, text, senderId, at }]
 // (zyada se zyada 200, sabse naye pehle)
 
 export const isStarred = (messageId) =>
@@ -409,7 +416,8 @@ export async function toggleStar(convId, message) {
   }
   const trimmed = list.slice(0, 200);
   if (state.profile) state.profile.starredMessages = trimmed;
-  await updateDoc(doc(db, "users", state.user.uid), { starredMessages: trimmed });
+  await savePrivateState(state.user.uid,
+    { starredMessages: trimmed }, { starredMessages: trimmed });
   return idx < 0;
 }
 

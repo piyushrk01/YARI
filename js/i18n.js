@@ -7,7 +7,7 @@
 //    Hinglish me key khud hi dikhti hai (fallback).
 //  - Default language ENGLISH hai. User Settings ya login screen se
 //    badal sakta hai; choice device par (localStorage) aur account
-//    me (users/{uid}.settings, js/settings.js) dono jagah save hoti
+//    me (users/{uid}/private/state, js/settings.js) dono jagah save hoti
 //    hai, isliye logout/login ke baad bhi wahi language rehti hai.
 //  - {name} jaise placeholders t(key, { name }) se bharte hain.
 

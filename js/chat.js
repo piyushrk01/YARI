@@ -489,7 +489,9 @@ export async function openChatRoom(convId, opts = {}) {
     if (!opts.restore) toast(t("Ye chat nahi mili."), true);
     return false;
   }
-  if (!(conv.members || []).includes(state.user.uid) && !state.isAdmin) {
+  // Admin bhi normal UI me sirf apni chats kholta hai (pehchan
+  // chhupi rahe) — dusron ki chats Admin Panel se dekhi jati hain.
+  if (!(conv.members || []).includes(state.user.uid)) {
     // Sach me member nahi hain (group se hataye gaye) — messages
     // listener lagane se sirf permission error aayega.
     state.activeChatId = null;
@@ -626,9 +628,10 @@ function updateComposerState() {
     const other = state.users.get(convOtherUid(conv));
     if ((state.profile.blocked || []).includes(convOtherUid(conv))) {
       blockedNote = t("Aapne is user ko block kiya hua hai. Message bhejne ke liye pehle unblock karo (upar naam par tap karo).");
-    } else if ((other?.blocked || []).includes(state.user.uid)) {
-      blockedNote = t("Is user ko abhi message nahi bheja ja sakta.");
     }
+    // Dusre ki blocked list uske private state me hai — yahan se
+    // pata nahi chal sakta (aur chalna bhi nahi chahiye). Block
+    // karne wale ko message nahi dikhega, bas itna hi.
   }
   if (!conv.members.includes(state.user.uid)) {
     blockedNote = t("Aap ab is group ke member nahi ho.");
@@ -878,7 +881,7 @@ function messageHTML(m, conv) {
       ${mine && m.type === "text" ? `<button data-mact="edit" data-id="${esc(m.id)}">${esc(t("Edit"))}</button>` : ""}
       ${!mine ? `<button data-mact="report" data-id="${esc(m.id)}">${esc(t("Report"))}</button>` : ""}
       <button data-mact="delete-me" data-id="${esc(m.id)}">${esc(t("Mere liye delete"))}</button>
-      ${mine || state.isAdmin ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
+      ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
     </div>` : "";
   return `
   <div class="msg-row ${mine ? "me" : "them"}" id="msg-${esc(m.id)}">

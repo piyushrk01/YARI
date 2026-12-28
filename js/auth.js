@@ -33,7 +33,10 @@ import {
 } from "./firebase-init.js";
 import { $, esc, toast, friendlyError, state } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
-import { getSettings, updateSettings, settingsForNewProfile } from "./settings.js";
+import {
+  getSettings, updateSettings, settingsForNewProfile, publicPrivacyMirror,
+} from "./settings.js";
+import { privateStateRef, savePrivateState } from "./private-state.js";
 import { removeOwnDeviceSession } from "./devices.js";
 import { installBannerHTML, bindInstall } from "./install.js";
 
@@ -73,17 +76,25 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
   const lower = cleanUsername.toLowerCase();
   const cleanEmail = validateEmail(email);
   const emailLower = cleanEmail.toLowerCase();
+  // Profile doc me sirf public cheezein. Settings/blocked/starred/
+  // chatPrefs private state me jate hain (dusre users na padh sakein);
+  // privacy mirror sirf 3 fields ka hai jo dusron ko chahiye.
   const profile = {
     uid, name: cleanName, username: cleanUsername, usernameLower: lower,
     bio: (bio || "").trim(), about: "", photoURL: photoURL || "", coverURL: "",
     email: cleanEmail, emailLower, authProvider: authProvider || "username",
-    blocked: [], banned: false, chatPrefs: {}, starredMessages: [],
-    settings: settingsForNewProfile(),
-    theme: getSettings().theme,
-    privacy: { ...getSettings().privacy },
-    createdAt: serverTimestamp(), lastSeen: serverTimestamp(),
+    banned: false,
+    privacy: publicPrivacyMirror(getSettings().privacy),
+    createdAt: serverTimestamp(),
+    ...(getSettings().privacy?.showLastSeen === false
+      ? {} : { lastSeen: serverTimestamp() }),
   };
-  const run = (withEmailReservation) => runTransaction(db, async (tx) => {
+  const privateState = {
+    settings: settingsForNewProfile(),
+    blocked: [], chatPrefs: {}, starredMessages: [],
+  };
+  const run = (withEmailReservation, withPrivate = true) =>
+    runTransaction(db, async (tx) => {
     const usernameRef = doc(db, "usernames", lower);
     const snap = await tx.get(usernameRef);
     if (snap.exists()) throw new Error("USERNAME_TAKEN");
@@ -96,17 +107,31 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
       tx.set(emailRef, { uid, email: cleanEmail, createdAt: serverTimestamp() });
     }
     tx.set(usernameRef, { uid, username: cleanUsername, createdAt: serverTimestamp() });
-    tx.set(doc(db, "users", uid), profile);
+    if (withPrivate) {
+      tx.set(doc(db, "users", uid), profile);
+      tx.set(privateStateRef(uid), privateState);
+    } else {
+      // Private-state rules publish pending hon to purane tareeke se
+      // profile banao — login par migration private me le jayegi.
+      tx.set(doc(db, "users", uid), {
+        ...profile, ...privateState, theme: getSettings().theme,
+        privacy: { ...getSettings().privacy },
+      });
+    }
   });
   try {
     await run(true);
   } catch (err) {
-    // Nayi rules (emails collection) publish hone se pehle ke kuch
-    // samay ke liye: reservation par permission-denied aaye to bina
-    // reservation ke profile bana do, email phir bhi save hoga.
-    // Rules publish hote hi reservation apne aap lagne lagega.
-    if (err?.code === "permission-denied") await run(false);
-    else throw err;
+    // Nayi rules publish hone se pehle ke kuch samay ke liye:
+    // permission-denied aaye to pehle bina private-state ke, phir
+    // bina email reservation ke profile bana do — email phir bhi
+    // save hoga. Rules publish hote hi sab apne aap lagne lagega.
+    if (err?.code !== "permission-denied") throw err;
+    try { await run(true, false); }
+    catch (err2) {
+      if (err2?.code === "permission-denied") await run(false, false);
+      else throw err2;
+    }
   }
 }
 
@@ -366,7 +391,15 @@ export async function isUsernameAvailable(username) {
 export async function logout() {
   try {
     if (state.user) {
-      await updateDoc(doc(db, "users", state.user.uid), { lastSeen: serverTimestamp() });
+      // Last seen band ho to public profile me mat likho — private
+      // state me jayega, dusre users ko dikhega hi nahi.
+      if (getSettings().privacy?.showLastSeen === false) {
+        await savePrivateState(state.user.uid,
+          { lastSeen: serverTimestamp() }, null);
+      } else {
+        await updateDoc(doc(db, "users", state.user.uid),
+          { lastSeen: serverTimestamp() });
+      }
       // Device session hatao taaki 3-device slot free ho jaye.
       await removeOwnDeviceSession(state.user.uid);
     }

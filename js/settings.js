@@ -8,18 +8,21 @@
 //  1. Is device par: localStorage "yari-settings" (+ purane
 //     "yari-language"/"yari-theme" keys, taaki login screen aur
 //     page khulte hi sahi language/theme lage, flash na aaye).
-//  2. Account me: Firestore users/{uid}.settings — dusre phone par
-//     login karne par wahi settings milti hain.
+//  2. Account me: Firestore users/{uid}/private/state.settings —
+//     dusre phone par login karne par wahi settings milti hain.
+//     Private subdoc hai, isliye dusre users settings padh nahi sakte.
 // Dono me updatedAt (ms) rehta hai; login par jo zyada naya ho wahi
 // jeet-ta hai aur dusri jagah bhi likh diya jata hai.
 // Logout par kuch bhi saaf nahi hota. "Device data saaf karo" bhi
 // language/theme pasand rakhta hai (local-data.js dekho).
 //
-// profile.theme aur profile.privacy purane top-level fields hain;
-// dusre users ki privacy (last seen/search) wahi se padhi jati hai,
-// isliye settings likhte waqt wo dono mirror bhi update hote hain.
+// profile.privacy ek chhota public mirror hai — sirf wahi 3 fields
+// jo dusre users ko chahiye (profileVisibility / showLastSeen /
+// discoverable). Baaki settings (language, theme, story/post
+// download pasand, notifications…) sirf private state me rehti hain.
 
-import { db, doc, updateDoc } from "./firebase-init.js";
+import { db, doc, updateDoc, deleteField } from "./firebase-init.js";
+import { savePrivateState } from "./private-state.js";
 import { applyLanguage, normalizeLanguage } from "./i18n.js";
 import { applyTheme, normalizeTheme } from "./themes.js";
 import {
@@ -42,7 +45,7 @@ export const DEFAULT_SETTINGS = {
     storyVisibility: "friends", storyDownload: "friends",
     // postDownload: post ki photo/video original download kaun kar
     // sakta hai — "friends" (default), "public", "none" (sirf khud;
-    // admin hamesha download kar sakta hai).
+    // admin Admin Panel se download karta hai, normal UI me nahi).
     postDownload: "friends",
   },
   notifications: { messages: true, social: true },
@@ -120,12 +123,27 @@ export function initSettings() {
   return applySettings(current);
 }
 
+// Dusre users ko sirf ye 3 privacy fields chahiye — mirror utna hi.
+export const publicPrivacyMirror = (privacy) => ({
+  profileVisibility: privacy?.profileVisibility === "public" ? "public" : "private",
+  showLastSeen: privacy?.showLastSeen !== false,
+  discoverable: privacy?.discoverable !== false,
+});
+
 async function writeProfile(uid, settings) {
-  await updateDoc(doc(db, "users", uid), {
-    settings,
-    theme: settings.theme,          // purana mirror
-    privacy: settings.privacy,      // purana mirror (dusre padhte hain)
-  });
+  const mirror = {
+    privacy: publicPrivacyMirror(settings.privacy),
+    // Last seen band ho to purana public lastSeen bhi hata do,
+    // warna raw profile doc se wo phir bhi padha ja sakta tha.
+    ...(settings.privacy?.showLastSeen === false
+      ? { lastSeen: deleteField() } : {}),
+  };
+  // Asli settings private state me. Rules publish pending hon to
+  // savePrivateState purane profile field me likh deta hai (feature
+  // chalta rahe); migration baad me scrub kar degi.
+  const ok = await savePrivateState(uid, { settings },
+    { settings, theme: settings.theme, privacy: settings.privacy });
+  if (ok) await updateDoc(doc(db, "users", uid), mirror);
 }
 
 // Ek ya zyada settings badlo: device + account dono me turant save.
@@ -146,11 +164,15 @@ export async function updateSettings(uid, patch) {
 // jo nayi ho wahi rakho, aur haari hui jagah ko bhi update kar do.
 // Purane account jinke paas settings field nahi hai, unke theme/
 // privacy top-level fields se settings ban jati hai.
-export async function reconcileSettings(uid, profile) {
+export async function reconcileSettings(uid, profile, privateSettings = null) {
   const device = current;
   let account = null;
-  if (profile?.settings && typeof profile.settings === "object") {
-    account = mergeSettings(DEFAULT_SETTINGS, profile.settings);
+  const stored = (privateSettings && typeof privateSettings === "object")
+    ? privateSettings
+    : (profile?.settings && typeof profile.settings === "object"
+      ? profile.settings : null);
+  if (stored) {
+    account = mergeSettings(DEFAULT_SETTINGS, stored);
   } else if (profile && (profile.theme || profile.privacy)) {
     account = mergeSettings(DEFAULT_SETTINGS, {
       theme: profile.theme || device.theme,

@@ -11,6 +11,7 @@
 import {
   db, collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query,
   where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
+  deleteField, writeBatch,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, toast, openModal,
@@ -21,12 +22,34 @@ import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 import { sweepExpiredStories, isStoryExpired } from "./social.js";
 import { originalDownloadUrl } from "./media.js";
 
-// Admin sab kuch download kar sakta hai — post/story/message media
-// par original download link hamesha, user ki download permission
-// kuch bhi ho.
+// Admin sab kuch download kar sakta hai — lekin SIRF is panel se.
+// Normal UI (feed/story/chat) me admin ko koi khaas button nahi
+// milta, taaki kisi ko pata na chale admin kaun hai. Panel me
+// post/story/message media par original download link hamesha hai,
+// user ki download permission kuch bhi ho.
 const adminDownloadLink = (item) => item.mediaUrl
   ? `<div><a href="${esc(originalDownloadUrl(item.mediaUrl, item.fileName))}" target="_blank" rel="noopener" download class="small">${icon("download")} ${t("Original download karo")}</a></div>`
   : "";
+
+// Purane announcements me createdBy (admin ka uid) save hota tha —
+// announcement har user padhta hai, matlab admin ki pehchan leak
+// hoti thi. Admin login par ek baar scrub karo: field hi delete.
+// Naye announcements me createdBy likha hi nahi jata (rules bhi
+// sirf text + createdAt allow karte hain).
+let announcementsScrubbed = false;
+export async function scrubAnnouncementAuthors() {
+  if (announcementsScrubbed) return;
+  announcementsScrubbed = true;
+  try {
+    const snap = await getDocs(query(collection(db, "announcements"), limit(100)));
+    const dirty = snap.docs.filter((d) => d.data().createdBy !== undefined);
+    if (!dirty.length) return;
+    const batch = writeBatch(db);
+    dirty.forEach((d) => batch.update(d.ref, { createdBy: deleteField() }));
+    await batch.commit();
+    cache.announcements = null;
+  } catch (_) { /* agle login par phir koshish hogi */ }
+}
 
 let tab = "users";
 let userSearch = "";
@@ -209,6 +232,7 @@ function openAdminUser(uid) {
       t("Delete karo")))) return;
     try {
       await deleteDoc(doc(db, "users", uid));
+      await deleteDoc(doc(db, "users", uid, "private", "state")).catch(() => {});
       if (p.usernameLower) {
         await deleteDoc(doc(db, "usernames", p.usernameLower)).catch(() => {});
       }
@@ -376,8 +400,10 @@ async function renderAnnounce(body) {
       if (!text) { toast(t("Announcement likho pehle."), true); return; }
       e.target.disabled = true;
       try {
+        // createdBy NAHI likhte — announcement sab padhte hain,
+        // admin ka uid usme hoga to pehchan leak ho jayegi.
         await addDoc(collection(db, "announcements"), {
-          text, createdBy: state.user.uid, createdAt: serverTimestamp(),
+          text, createdAt: serverTimestamp(),
         });
         bust("announcements");
         toast(t("Announcement sabko bhej diya!"));

@@ -1,7 +1,7 @@
 // YARI — dost search, friend requests, friends list, block/unblock.
 
 import {
-  db, doc, setDoc, deleteDoc, updateDoc, writeBatch,
+  db, doc, setDoc, deleteDoc, writeBatch,
   serverTimestamp, arrayUnion, arrayRemove,
 } from "./firebase-init.js";
 import {
@@ -12,6 +12,7 @@ import {
 import { previewUrl, videoPosterUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { saveRoute, getCurrentRoute } from "./history.js";
+import { savePrivateState } from "./private-state.js";
 import { t } from "./i18n.js";
 
 export const isBlocked = (uid) => (state.profile?.blocked || []).includes(uid);
@@ -70,7 +71,12 @@ export async function removeFriend(uid) {
 }
 
 export async function blockUser(uid) {
-  await updateDoc(doc(db, "users", state.user.uid), { blocked: arrayUnion(uid) });
+  // Blocked list private state me — dusre users use padh nahi sakte.
+  if (state.profile) {
+    state.profile.blocked = [...new Set([...(state.profile.blocked || []), uid])];
+  }
+  await savePrivateState(state.user.uid,
+    { blocked: arrayUnion(uid) }, { blocked: arrayUnion(uid) });
   if (state.friends.has(uid)) {
     try { await deleteDoc(doc(db, "friendships", pairId(state.user.uid, uid))); } catch (_) {}
   }
@@ -78,7 +84,11 @@ export async function blockUser(uid) {
 }
 
 export async function unblockUser(uid) {
-  await updateDoc(doc(db, "users", state.user.uid), { blocked: arrayRemove(uid) });
+  if (state.profile) {
+    state.profile.blocked = (state.profile.blocked || []).filter((u) => u !== uid);
+  }
+  await savePrivateState(state.user.uid,
+    { blocked: arrayRemove(uid) }, { blocked: arrayRemove(uid) });
   toast(t("Unblock kar diya."));
 }
 
@@ -132,11 +142,12 @@ export function openUserProfile(uid) {
 
   // Profile photo SABKO dikhti hai (dost ho ya na ho, profile
   // private ho ya public). Cover/about/posts sirf tab, jab profile
-  // public ho ya dekhne wala dost/khud/admin ho.
+  // public ho ya dekhne wala dost/khud ho. Admin ko bhi yahan koi
+  // khaas chhoot nahi — uski power sirf Admin Panel me hai.
   const full = canViewFullProfile(p);
   const theirPosts = full
     ? state.posts.filter((post) => post.authorId === uid
-        && (isFriend || uid === state.user.uid || state.isAdmin || isPublicPost(post)))
+        && (isFriend || uid === state.user.uid || isPublicPost(post)))
     : [];
   const postRows = theirPosts.map((post) => `
       <div class="profile-post">

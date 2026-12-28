@@ -9,6 +9,7 @@ import {
   state, $, $$, esc, avatarHTML, fmtAgo, toast, friendlyError, icon,
 } from "./core.js";
 import { t } from "./i18n.js";
+import { getSettings } from "./settings.js";
 
 // Notification ka title/body type + actor ke naam se current language me
 // banao. Stored title/body purane (Hinglish) hain — unknown type ya actor
@@ -41,8 +42,20 @@ function localizedNotif(n) {
   }
 }
 
+// Band ki hui type ki notifications dikhti hi nahi. Pasand private
+// state me hai, isliye bhejne wala use padh nahi sakta — filter
+// yahan, paane wale ke device par lagta hai.
+function visibleNotifications() {
+  const prefs = getSettings().notifications || {};
+  return state.notifications.filter((n) => {
+    const key = (n.type === "message" || n.type === "group")
+      ? "messages" : "social";
+    return prefs[key] !== false;
+  });
+}
+
 export const unreadNotifCount = () =>
-  state.notifications.filter((n) => !n.read).length;
+  visibleNotifications().filter((n) => !n.read).length;
 
 export async function markAllNotificationsRead() {
   const unread = state.notifications.filter((n) => !n.read);
@@ -54,7 +67,7 @@ export async function markAllNotificationsRead() {
 }
 
 export function renderNotifications(el) {
-  const list = state.notifications;
+  const list = visibleNotifications();
   el.innerHTML = `
     <div class="row">
       <div class="grow">

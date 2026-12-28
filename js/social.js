@@ -61,7 +61,9 @@ export const storyDownloadOf = (s) => normalizeStoryDownload(s?.download);
 export function canViewStory(s) {
   if (!s) return false;
   const me = state.user?.uid;
-  if (s.authorId === me || state.isAdmin) return true;
+  // Admin ko normal UI me khaas chhoot nahi (pehchan chhupi rahe);
+  // admin sab stories Admin Panel se dekhta/download karta hai.
+  if (s.authorId === me) return true;
   const vis = storyVisibilityOf(s);
   if (vis === "public") return true;
   if (vis === "private") return false;
@@ -77,8 +79,8 @@ export function canDownloadStory(s) {
 }
 
 // Post ki photo/video original download kaun kar sakta hai (doc ka
-// download field; purani post me field nahi = sirf dost). Author aur
-// admin hamesha download kar sakte hain.
+// download field; purani post me field nahi = sirf dost). Sirf author
+// hamesha download kar sakta hai; admin panel se download karta hai.
 export const postDownloadOf = (p) => normalizePostDownload(p?.download);
 export function canDownloadPost(p) {
   return canDownloadMedia(p);
@@ -871,7 +873,6 @@ function postHTML(post) {
           · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
       ${mine ? `<button class="icon-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>` : ""}
-      ${!mine && state.isAdmin ? `<button class="icon-btn" data-post-delete="${esc(post.id)}" aria-label="${esc(t("Post delete karo"))}">${icon("trash")}</button>` : ""}
       ${!mine ? `<button class="icon-btn" data-post-report="${esc(post.id)}" aria-label="${esc(t("Post report karo"))}">${icon("flag")}</button>` : ""}
     </div>
     ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : ""}
