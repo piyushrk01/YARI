@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.7.0
+- **Current version:** 1.8.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -871,6 +871,39 @@ appears, with one automatic reload at boot (loop-protected).
   kept in the service-worker cache, and admin chat deletion also
   removing its messages. **Firestore rules must be republished**
   for the rules fixes to take effect.
+
+## Version 1.8.0 notes
+
+- Fixed the stuck screen after changing a setting or posting:
+  the render guard no longer defers refreshes indefinitely while
+  an input is focused or a post photo is chosen, explicit
+  refreshes render immediately, settings apply on the device
+  instantly with account sync in the background, and a slow
+  post acknowledgement no longer blocks the composer.
+- Opening another user's profile (from Friends search, the feed
+  or anywhere else) now opens a full-screen profile page with a
+  back button instead of a card/modal; refresh restores it.
+- Posts can hide their like/comment counts: choose Public or
+  Hide in the composer (or later from the post's menu). Hidden
+  counts are not shown to other users; the author still sees
+  them and the Admin Panel always shows them. Old posts default
+  to public counts. **Firestore rules must be republished** for
+  the new `hideCounts` field.
+- Card-free feed: posts are a divider-separated list with
+  full-width photos; lists, empty states and admin items are
+  flat in every theme too.
+- All 9 themes checked for compatibility (contrast, header/nav,
+  inputs, bubbles, modals); **AMOLED Black is now the default
+  theme** for new users and the login screen. A saved theme
+  choice is kept.
+- Faster startup: the app shell is served cache-first with
+  background revalidation, the first screen renders as soon as
+  the profile arrives (private state, settings reconcile and
+  the device check run in parallel in the background), and all
+  16 fonts are recognised by the anti-flash script.
+- Header icons are uniformly sized and aligned, and the YARI
+  logo mark is transparent so it blends into every theme (the
+  app icon itself is unchanged).
 
 ## Roadmap ideas
 

@@ -464,6 +464,9 @@ service cloud.firestore {
              in ['public', 'friends']
         && request.resource.data.get('download', 'friends')
              in ['public', 'friends', 'none']
+        // hideCounts: like/comment ginti dusro se chhupana
+        // (app-level dikhna; author/admin hamesha dekhte hain).
+        && request.resource.data.get('hideCounts', false) is bool
         && strMax(request.resource.data.get('text', ''), 2000)
         && mediaUrlOk(request.resource.data.get('mediaUrl', ''))
         && request.resource.data.get('mediaType', 'text')
@@ -499,7 +502,8 @@ service cloud.firestore {
             && request.resource.data.get('visibility', 'friends')
                  in ['public', 'friends']
             && request.resource.data.get('download', 'friends')
-                 in ['public', 'friends', 'none'])
+                 in ['public', 'friends', 'none']
+            && request.resource.data.get('hideCounts', false) is bool)
         || (postReadable(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['likes', 'commentCount'])

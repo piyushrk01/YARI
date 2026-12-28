@@ -15,7 +15,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v28";
+const SHELL_CACHE = "yari-shell-v29";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -65,6 +65,7 @@ const SHELL = [
   "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png",
   "./icons/favicon.svg",
+  "./icons/logo-mark.svg",
 ];
 
 // Install: naya shell download karo lekin khud activate MAT ho.
@@ -191,31 +192,29 @@ self.addEventListener("fetch", (event) => {
   // taaza file se ho.
   if (url.pathname.endsWith("/version.json")) return;
 
-  // Page navigation: pehle network (naya version mile), fail ho to cache.
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put("./index.html", copy));
-          return res;
-        })
-        .catch(() => caches.match("./index.html", { cacheName: SHELL_CACHE }))
-    );
-    return;
-  }
-
-  // Apni static files: pehle network (taaki naya deploy / nayi Firebase
-  // config turant mile), internet na ho to cache se chalao.
-  event.respondWith(
-    fetch(request)
+  // FAST STARTUP (v1.8.0): cache-first + background revalidate.
+  // Pehle navigation aur har static file network-first thi —
+  // app khulte waqt har JS/CSS file server ka intezaar karti thi,
+  // isliye khulne me secondon lagte the. Ab shell cache se turant
+  // khulta hai; naya version update flow (version.json check +
+  // banner + naya SW cache) se aata hai, aadha update kabhi nahi.
+  // Background fetch cache ko taaza rakhta hai taaki agli baar
+  // aur bhi pakka mile. version.json upar hi cache se bahar hai.
+  event.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    const key = request.mode === "navigate" ? "./index.html" : request;
+    const cached = await cache.match(key, { ignoreSearch: true });
+    const network = fetch(request)
       .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
-        }
+        if (res.ok) cache.put(key, res.clone()).catch(() => {});
         return res;
       })
-      .catch(() => caches.match(request, { cacheName: SHELL_CACHE }))
-  );
+      .catch(() => null);
+    if (cached) {
+      event.waitUntil(network); // peeche se taaza karo
+      return cached;
+    }
+    const res = await network;
+    return res || cache.match("./index.html");
+  })());
 });

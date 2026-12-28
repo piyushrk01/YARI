@@ -7,7 +7,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://res.cloudinary.com https://lh3.googleusercontent.com; media-src 'self' blob: https://res.cloudinary.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://www.gstatic.com https://api.cloudinary.com https://res.cloudinary.com wss://*.firebaseio.com; frame-src https://*.firebaseapp.com https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'" />
   <meta name="referrer" content="no-referrer" />
   <meta name="description" content="YARI: private chat, photos, videos, groups, feed and stories for friends. Open in Chrome and add it to your home screen." />
-  <meta name="theme-color" content="#0d0d1a" />
+  <meta name="theme-color" content="#000000" />
   <link rel="manifest" href="manifest.webmanifest" />
   <script>
     // One-click install: beforeinstallprompt sabse pehle yahin pakdo,
@@ -33,7 +33,7 @@
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
-  <link rel="preload" as="image" href="icons/icon-192.png" />
+  <link rel="preload" as="image" href="icons/logo-mark.svg" />
   <link rel="modulepreload" href="js/app.js" />
   <link rel="modulepreload" href="js/main.js" />
   <link rel="modulepreload" href="js/core.js" />
@@ -45,8 +45,8 @@
   <style>
     /* Critical splash CSS inline: CSS file aane se pehle hi splash
        sahi dikhe (blank/flash nahi). Baaki design styles.css me hai. */
-    body{margin:0;background:#0d0d1a;font-family:system-ui,sans-serif}
-    .splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#0d0d1a;color:#fff;z-index:99}
+    body{margin:0;background:#000;font-family:system-ui,sans-serif}
+    .splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#000;color:#fff;z-index:99}
     .splash-logo{width:96px;height:96px;border-radius:24px}
     .splash-name{font-size:34px;font-weight:800;letter-spacing:4px}
     .splash-tag{opacity:.7;font-size:14px}
@@ -62,9 +62,8 @@
         var t = localStorage.getItem("yari-theme");
         if (t === "dark") t = "midnight";
         if (t === "light") t = "pearl";
-        if (THEMES.indexOf(t) < 0) {
-          t = window.matchMedia("(prefers-color-scheme: light)").matches ? "pearl" : "midnight";
-        }
+        // Default theme AMOLED Black hai (saved pasand na ho to).
+        if (THEMES.indexOf(t) < 0) t = "amoled";
         document.documentElement.dataset.theme = t;
         var lang = localStorage.getItem("yari-language");
         if (["en", "hi", "hinglish"].indexOf(lang) < 0) {
@@ -95,7 +94,17 @@
           serif: ["Playfair+Display:wght@500;700;800", '"Playfair Display", Georgia, "Noto Sans Devanagari", serif'],
           handwritten: ["Caveat:wght@500;700", '"Caveat", cursive, "Noto Sans Devanagari", sans-serif'],
           typewriter: ["Space+Mono:wght@400;700", '"Space Mono", ui-monospace, monospace, "Noto Sans Devanagari", sans-serif'],
-          display: ["Baloo+2:wght@500;700;800", '"Baloo 2", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif']
+          display: ["Baloo+2:wght@500;700;800", '"Baloo 2", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          poppins: ["Poppins:wght@400;600;700", '"Poppins", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          inter: ["Inter:wght@400;600;700", '"Inter", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          lora: ["Lora:wght@400;600;700", '"Lora", Georgia, "Noto Sans Devanagari", serif'],
+          "dancing-script": ["Dancing+Script:wght@500;700", '"Dancing Script", cursive, "Noto Sans Devanagari", sans-serif'],
+          oswald: ["Oswald:wght@400;500;700", '"Oswald", "Arial Narrow", system-ui, "Noto Sans Devanagari", sans-serif'],
+          rubik: ["Rubik:wght@400;500;700", '"Rubik", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          merriweather: ["Merriweather:wght@400;700;900", '"Merriweather", Georgia, "Noto Sans Devanagari", serif'],
+          pacifico: ["Pacifico", '"Pacifico", cursive, "Noto Sans Devanagari", sans-serif'],
+          quicksand: ["Quicksand:wght@400;500;700", '"Quicksand", "Segoe UI", system-ui, "Noto Sans Devanagari", sans-serif'],
+          "jetbrains-mono": ["JetBrains+Mono:wght@400;700", '"JetBrains Mono", ui-monospace, monospace, "Noto Sans Devanagari", sans-serif']
         };
         var fontSize = Number(appearance.fontSize || localStorage.getItem("yari-font-size"));
         if ([0.9, 1, 1.15, 1.3].indexOf(fontSize) < 0) fontSize = 1;
@@ -110,14 +119,14 @@
           link.href = "https://fonts.googleapis.com/css2?family=" + FONTS[fontId][0] + "&display=swap";
           document.head.appendChild(link);
         }
-      } catch (e) { document.documentElement.dataset.theme = "midnight"; }
+      } catch (e) { document.documentElement.dataset.theme = "amoled"; }
     })();
   </script>
 </head>
 <body>
   <!-- Splash -->
   <div id="splash" class="splash" aria-hidden="true">
-    <img src="icons/icon-192.png" alt="" class="splash-logo" />
+    <img src="icons/logo-mark.svg" alt="" class="splash-logo" />
     <div class="splash-name">YARI</div>
     <div class="splash-tag" id="splash-tag">For friends, with friends</div>
     <div class="spinner" role="status" aria-label="Loading"></div>
