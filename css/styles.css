@@ -1,6 +1,6 @@
 /* ============================================================
    YARI — naya UI (phone-first)
-   6 themes: Midnight / Ocean / Sunset / Forest (dark),
+   8 themes: Midnight / Ocean / Sunset / Forest / Glass / Flow (dark),
              Pearl / Rose (light)
    Har theme sirf CSS variables badalta hai; baaki design ek hai.
    ============================================================ */
@@ -82,6 +82,36 @@ html[data-theme="rose"] {
   --shadow: 0 12px 30px rgba(140,40,70,.14);
   --glow: rgba(219,39,119,.26); --glow-2: rgba(245,158,11,.22);
   color-scheme: light;
+}
+
+/* Glass: rang-birange gradient ke upar frosted sheesha. Surface
+   aadhe-pardarshi hain, asal blur neeche wale Glass section me sirf
+   bade hisso (header/nav/card/bubble) par lagta hai — har chhoti
+   cheez par blur phone ko dheema kar dega. */
+html[data-theme="glass"] {
+  --bg: #0c1220; --bg-2: #101827;
+  --surface: rgba(255,255,255,.08); --surface-2: rgba(255,255,255,.13);
+  --text: #f2f7ff; --muted: #a9bdd6; --border: rgba(255,255,255,.18);
+  --accent: #38bdf8; --accent-2: #a78bfa;
+  --grad: linear-gradient(135deg, #0ea5e9 0%, #6366f1 55%, #a855f7 100%);
+  --bubble-me: linear-gradient(135deg, rgba(14,165,233,.85), rgba(99,102,241,.85));
+  --bubble-them: rgba(255,255,255,.12); --on-accent: #ffffff;
+  --shadow: 0 12px 32px rgba(2,8,23,.5);
+  --glow: rgba(56,189,248,.4); --glow-2: rgba(167,139,250,.32);
+  color-scheme: dark;
+}
+/* Flow: background aur accent ke rang dheere-dheere behte hain
+   (animation neeche Flow section me; reduced-motion par band). */
+html[data-theme="flow"] {
+  --bg: #12081f; --bg-2: #1a0e2e; --surface: #201233; --surface-2: #2b1a45;
+  --text: #f7f0ff; --muted: #bda8d9; --border: #3d2560;
+  --accent: #ec4899; --accent-2: #22d3ee;
+  --grad: linear-gradient(120deg, #ec4899, #8b5cf6, #06b6d4, #22c55e, #ec4899);
+  --bubble-me: linear-gradient(135deg, #db2777, #7c3aed);
+  --bubble-them: #2b1a45; --on-accent: #ffffff;
+  --shadow: 0 12px 32px rgba(10,2,24,.55);
+  --glow: rgba(236,72,153,.42); --glow-2: rgba(34,211,238,.3);
+  color-scheme: dark;
 }
 
 /* ---------- Base ---------- */
@@ -702,7 +732,7 @@ video.msg-media { max-height: 300px; background: #000; cursor: pointer; }
   border-top: 1px solid var(--border);
 }
 .composer-bar textarea {
-  flex: 1; min-width: 0; min-height: 50px; max-height: 120px;
+  flex: 1; min-width: 0; min-height: 50px; max-height: 168px;
   padding: 13px 17px; border-radius: 25px; resize: none;
   background: var(--surface-2); border: 1.5px solid var(--border);
   font-size: max(16px, calc(16px * var(--font-scale, 1))); line-height: 1.45; outline: none;
@@ -1529,3 +1559,104 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
   .send-btn { width: 50px; height: 50px; }
   .composer-bar { gap: 5px; padding-left: 8px; padding-right: 8px; }
 }
+
+/* ---------- Glass theme (frosted) ---------- */
+html[data-theme="glass"] body {
+  background:
+    radial-gradient(700px 480px at 90% -5%, rgba(56,189,248,.5), transparent 60%),
+    radial-gradient(650px 520px at -10% 25%, rgba(168,85,247,.45), transparent 60%),
+    radial-gradient(600px 460px at 60% 110%, rgba(34,211,238,.32), transparent 60%),
+    linear-gradient(160deg, #0b1226, #101827 55%, #0a1a24);
+  background-attachment: fixed;
+}
+/* Blur sirf bade hisso par — performance ke liye. */
+html[data-theme="glass"] .card,
+html[data-theme="glass"] .list,
+html[data-theme="glass"] .profile-hero,
+html[data-theme="glass"] .empty,
+html[data-theme="glass"] .modal-sheet,
+html[data-theme="glass"] .update-banner {
+  background: rgba(255,255,255,.08);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border-color: rgba(255,255,255,.18);
+}
+html[data-theme="glass"] .app-header,
+html[data-theme="glass"] .bottom-nav,
+html[data-theme="glass"] .chat-head,
+html[data-theme="glass"] .composer-bar {
+  background: rgba(16,24,39,.45);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+html[data-theme="glass"] .msg-row.them .bubble,
+html[data-theme="glass"] .bubble-c {
+  background: rgba(255,255,255,.12);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255,255,255,.14);
+}
+html[data-theme="glass"] .input,
+html[data-theme="glass"] .chip-btn,
+html[data-theme="glass"] .btn-ghost {
+  background: rgba(255,255,255,.1);
+  border-color: rgba(255,255,255,.2);
+}
+html[data-theme="glass"] .composer-bar textarea {
+  background: rgba(255,255,255,.1);
+  border-color: rgba(255,255,255,.22);
+}
+
+/* ---------- Flow theme (behte rang) ---------- */
+@keyframes flowBg {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+html[data-theme="flow"] body {
+  background: linear-gradient(120deg, #12081f, #2a0a3a, #0a1e3a, #062a2a, #12081f);
+  background-size: 300% 300%;
+  animation: flowBg 24s ease infinite;
+}
+html[data-theme="flow"] .btn-primary,
+html[data-theme="flow"] .nav-item.active,
+html[data-theme="flow"] .announce-banner {
+  background-size: 250% 250%;
+  animation: flowBg 9s ease infinite;
+}
+html[data-theme="flow"] .brand {
+  background: linear-gradient(90deg, #ec4899, #8b5cf6, #22d3ee, #22c55e, #ec4899);
+  background-size: 250% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  animation: flowBg 8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme="flow"] body,
+  html[data-theme="flow"] .btn-primary,
+  html[data-theme="flow"] .nav-item.active,
+  html[data-theme="flow"] .announce-banner,
+  html[data-theme="flow"] .brand { animation: none !important; }
+}
+
+/* ---------- Blue tick (verified badge) ---------- */
+.verified-badge {
+  display: inline-flex; vertical-align: -3px; margin-left: 5px;
+  width: 17px; height: 17px; flex: none;
+}
+.verified-badge svg { width: 17px; height: 17px; display: block; }
+.profile-name .verified-badge { width: 22px; height: 22px; vertical-align: -4px; }
+.profile-name .verified-badge svg { width: 22px; height: 22px; }
+.list-name .verified-badge svg { width: 16px; height: 16px; }
+
+/* ---------- Auto-grow text box ---------- */
+textarea.auto-grow {
+  resize: none; overflow-y: auto;
+  transition: height .12s ease;
+}
+.composer textarea.auto-grow { min-height: 52px; }
+.comment-form textarea.auto-grow {
+  min-height: 50px; padding: 12px 15px; line-height: 1.45;
+  border-radius: 15px;
+}
+.comment-form { align-items: flex-end; }
