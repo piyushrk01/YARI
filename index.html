@@ -57,7 +57,7 @@
     // Theme/language flash rokne ke liye: saved pasand pehle hi laga do.
     // Default language English hai; saved choice logout ke baad bhi rehti hai.
     (function () {
-      var THEMES = ["midnight", "ocean", "sunset", "forest", "pearl", "rose", "glass", "flow"];
+      var THEMES = ["midnight", "amoled", "ocean", "sunset", "forest", "pearl", "rose", "glass", "flow"];
       try {
         var t = localStorage.getItem("yari-theme");
         if (t === "dark") t = "midnight";
@@ -76,6 +76,13 @@
         // Saved wallpaper + font bhi pehle hi lagao (flash na aaye).
         var appearance = {};
         try { appearance = (JSON.parse(localStorage.getItem("yari-settings") || "{}") || {}).appearance || {}; } catch (e3) {}
+        // Glass pardarshita bhi pehle hi (20-90%, default 55):
+        // --glass-alpha opacity factor hai, styles.css Glass rules
+        // isi se guna karte hain. Galat value par default.
+        var glassAlpha = Math.round(Number(appearance.glassAlpha));
+        if (!(glassAlpha >= 20 && glassAlpha <= 90)) glassAlpha = 55;
+        document.documentElement.style.setProperty(
+          "--glass-alpha", String((100 - glassAlpha) / 100));
         var WALLPAPERS = ["none","midnight","ocean","sunset","forest","galaxy","geometric","dots","paper","neon","floral","custom"];
         document.documentElement.dataset.wallpaper =
           WALLPAPERS.indexOf(appearance.wallpaper) >= 0 ? appearance.wallpaper : "none";

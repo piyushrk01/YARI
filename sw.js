@@ -7,10 +7,19 @@
 //     zimmedari Firestore ke device cache ki hai, service worker ki nahi)
 //   - Video/audio (range requests hoti hain; cache karne se playback
 //     bigad sakta hai) — video hamesha network se chalega.
+//   - Chat ki photos (yari/chat folder): view-once photo ka URL
+//     aam chat photo jaisa hi hota hai — na query me nishan hai, na
+//     path me — isliye SW use alag pehchan hi nahi sakta. View-once
+//     photo device cache me bach jaye, isse bachne ka ek hi pakka
+//     raasta hai: poora chat folder cache se bahar rakho. Keemat
+//     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
+//     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v27";
+const SHELL_CACHE = "yari-shell-v28";
 const SDK_CACHE = "yari-sdk-v1";
-const MEDIA_CACHE = "yari-media-v1";
+// v2: purane v1 cache me view-once/chat photos bach sakti thi —
+// activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
+const MEDIA_CACHE = "yari-media-v2";
 const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
 const MEDIA_MAX_ENTRIES = 300; // isse zyada photos par sabse purani hat ti hai
 
@@ -109,8 +118,28 @@ self.addEventListener("fetch", (event) => {
   // Dekhi hui photos (Cloudinary se aayi images): device par cache
   // karo taaki offline bhi dikhein. Cache ki chaabi me query string
   // NAHI rakha jata — sirf file ka path rakha hai.
+  // View-once / chat photo pehchan: URL me view-once ka koi
+  // nishan nahi hota (chat.js sab chat media yari/chat folder me
+  // bhejta hai, preview sirf transformation badalta hai). Isliye
+  // yari/chat folder ki har image cache-skip hai. Aage kabhi URL
+  // me viewOnce query/path nishan aaye to wo bhi skip hoga.
+  const isViewOnceOrChatImage =
+    /(^|\/)yari\/chat(\/|$)/.test(url.pathname) ||
+    /(^|\/)view[-_]?once(\/|$)/i.test(url.pathname) ||
+    url.searchParams.has("viewOnce") ||
+    url.searchParams.has("view-once");
+  if (request.destination === "image" && isViewOnceOrChatImage &&
+      (url.hostname === "res.cloudinary.com" ||
+       url.hostname === "firebasestorage.googleapis.com" ||
+       url.hostname === "storage.googleapis.com")) {
+    // SW cache to band hai hi; browser ke HTTP cache me bhi photo
+    // na bache, isliye no-store fetch — har baar seedha network.
+    event.respondWith(fetch(request, { cache: "no-store" }));
+    return;
+  }
   const isStorageImage =
     request.destination === "image" &&
+    !isViewOnceOrChatImage &&
     (url.hostname === "res.cloudinary.com" ||
      url.hostname === "firebasestorage.googleapis.com" ||
      url.hostname === "storage.googleapis.com");

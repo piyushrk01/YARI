@@ -372,21 +372,61 @@ service cloud.firestore {
         // read-tick, reaction, poll vote, view-once dekha mark,
         // delete-for-me koi bhi member kar sakta hai (text nahi
         // badalna chahiye).
+        // Media fields (mediaUrl/mediaPublicId/fileName/...) sender
+        // bhi sirf delete-for-everyone me POORI tarah saaf (''/0)
+        // kar sakta hai — naya ya dusra mediaUrl lagana band hai,
+        // aur dusra member media ko haath hi nahi laga sakta
+        // (uske allowed keys me media hai hi nahi). Ek baar
+        // deletedEveryone ho gaya to wapas zinda bhi nahi hoga.
         allow update: if isAdmin()
           || (isMember(convId)
             && request.resource.data.senderId == resource.data.senderId
-            && request.resource.data.mediaUrl == resource.data.mediaUrl
             && request.resource.data.type == resource.data.type
             && request.resource.data.createdAt == resource.data.createdAt
             && (resource.data.senderId == request.auth.uid
                 ? request.resource.data.diff(resource.data).affectedKeys()
                     .hasOnly(['text', 'edited', 'deletedEveryone',
                       'deletedFor', 'reactions', 'readBy', 'viewedBy',
-                      'poll', 'keepForever'])
+                      'poll', 'keepForever', 'mediaUrl', 'mediaPublicId',
+                      'mediaResourceType', 'mediaFormat', 'fileName',
+                      'fileSize', 'duration'])
                   && strMax(request.resource.data.get('text', ''), 4000)
+                  && (resource.data.get('deletedEveryone', false) != true
+                      || request.resource.data.get('deletedEveryone', false)
+                           == true)
+                  && (request.resource.data.get('deletedEveryone', false)
+                        != true
+                      ? request.resource.data.get('mediaUrl', '')
+                          == resource.data.get('mediaUrl', '')
+                        && request.resource.data.get('mediaPublicId', '')
+                             == resource.data.get('mediaPublicId', '')
+                        && request.resource.data.get('mediaResourceType', '')
+                             == resource.data.get('mediaResourceType', '')
+                        && request.resource.data.get('mediaFormat', '')
+                             == resource.data.get('mediaFormat', '')
+                        && request.resource.data.get('fileName', '')
+                             == resource.data.get('fileName', '')
+                        && request.resource.data.get('fileSize', 0)
+                             == resource.data.get('fileSize', 0)
+                        && request.resource.data.get('duration', 0)
+                             == resource.data.get('duration', 0)
+                      : request.resource.data.get('text', '') == ''
+                        && request.resource.data.get('mediaUrl', '') == ''
+                        && request.resource.data.get('mediaPublicId', '')
+                             == ''
+                        && request.resource.data.get('mediaResourceType', '')
+                             == ''
+                        && request.resource.data.get('mediaFormat', '')
+                             == ''
+                        && request.resource.data.get('fileName', '') == ''
+                        && request.resource.data.get('fileSize', 0) == 0
+                        && request.resource.data.get('duration', 0) == 0
+                        && request.resource.data.get('poll', null) == null)
                 : request.resource.data.diff(resource.data).affectedKeys()
                     .hasOnly(['reactions', 'readBy', 'deletedFor',
-                      'viewedBy', 'poll', 'keepForever'])));
+                      'viewedBy', 'poll', 'keepForever'])
+                  && request.resource.data.get('mediaUrl', '')
+                       == resource.data.get('mediaUrl', '')));
         // Hard delete: admin, ya samay pura ho chuka message
         // (disappearing/retention) koi bhi member saaf kar sakta
         // hai — starred/pinned (keepForever) kabhi nahi.
@@ -405,8 +445,14 @@ service cloud.firestore {
     // visibility: "public" = sab logged-in users; "friends" ya
     // field hi na ho (purani posts) = sirf audience (author+dost).
     function postReadable(data) {
+      // Author hamesha apni post padh sakta hai — audience purani
+      // (friend list badli hui) ho tab bhi. Ye clause authorId ==
+      // uid wali query (apni posts / hafta limit ginti) ko bhi
+      // rules se pass karata hai, warna Firestore poori query ko
+      // permission-denied de deta tha.
       return signedIn()
-        && (data.get('visibility', 'friends') == 'public'
+        && (data.authorId == request.auth.uid
+            || data.get('visibility', 'friends') == 'public'
             || request.auth.uid in data.audience);
     }
     match /posts/{postId} {
@@ -425,20 +471,33 @@ service cloud.firestore {
         && fileSizeOk(request.resource.data,
              request.resource.data.get('mediaType', 'text'))
         && request.resource.data.audience.size() <= 500;
-      // Author sab badal sakta hai (visibility + download permission
-      // bhi, lekin download sirf allowed values me). Baaki jo post
-      // padh sakte hain (dost ya public post par koi bhi) sirf
-      // likes/commentCount badal sakte hain — text, media,
-      // audience, visibility, download nahi. Download field sirf
-      // app me button dikhata/chhupata hai (media link rules se
-      // nahi rukta); admin panel se hamesha download kar sakta hai,
-      // normal UI me use bhi wahi permission lagti hai.
+      // Author apni post badal sakta hai: text, visibility,
+      // download permission (sirf allowed values me) AUR audience
+      // bhi — friend list badli ho to visibility badalte waqt app
+      // taazi audience bhejta hai, purani audience se equality
+      // maangne par wo update permission-denied ho jata tha.
+      // Audience me author khud hona chahiye aur size cap wahi
+      // hai jo create par hai. Baaki jo post padh sakte hain
+      // (dost ya public post par koi bhi) sirf likes/commentCount
+      // badal sakte hain — text, media, audience, visibility,
+      // download nahi. Download field sirf app me button
+      // dikhata/chhupata hai (media link rules se nahi rukta);
+      // admin panel se hamesha download kar sakta hai, normal UI
+      // me use bhi wahi permission lagti hai.
       allow update: if isAdmin()
         || (signedIn() && resource.data.authorId == request.auth.uid
             && request.resource.data.authorId == resource.data.authorId
-            && request.resource.data.audience == resource.data.audience
+            && request.resource.data.audience is list
+            && request.resource.data.audience.size() <= 500
+            // Nayi audience bheji ho to author khud usme hona
+            // chahiye; audience chhui hi na ho (sirf download/text
+            // badla ho) to purani audience jaisi hai waisi chalegi.
+            && (request.resource.data.audience == resource.data.get('audience', [])
+                || request.auth.uid in request.resource.data.audience)
             && request.resource.data.mediaUrl == resource.data.mediaUrl
             && strMax(request.resource.data.get('text', ''), 2000)
+            && request.resource.data.get('visibility', 'friends')
+                 in ['public', 'friends']
             && request.resource.data.get('download', 'friends')
                  in ['public', 'friends', 'none'])
         || (postReadable(resource.data)

@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.6.1
+- **Current version:** 1.7.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -116,17 +116,18 @@ restored identically across them:
 
 ### Themes and dynamic UI
 
-A phone-first design with **8 themes** (Settings, or the palette button):
+A phone-first design with **9 themes** (Settings, or the palette button):
 
 | Theme | Type |
 |---|---|
 | Midnight | Dark |
+| AMOLED Black | Dark (pure black, battery friendly) |
 | Ocean | Dark |
 | Sunset | Dark |
 | Forest | Dark |
 | Pearl | Light |
 | Rose | Light |
-| Glass | Dark (frosted glass over a colour gradient) |
+| Glass | Dark (frosted glass over a colour gradient, adjustable transparency) |
 | Flow | Dark (colours smoothly flow; off with reduced motion) |
 
 Animated gradient accents, a rotating story ring, smooth tab/chat/modal
@@ -145,11 +146,13 @@ account.
 - **Your own gallery photo as wallpaper**, cropped (drag + zoom). With
   Cloudinary configured it syncs to all your devices; without it, it stays
   on that device (noted in the UI).
-- **6 font styles:** Simple (default), Rounded friendly (Nunito), Elegant
+- **16 font styles:** Simple (default), Rounded friendly (Nunito), Elegant
   serif (Playfair Display), Handwritten (Caveat), Typewriter (Space Mono),
-  Bold display (Baloo 2). Settings → **Font**, with previews; the whole
-  app and chat messages use it. Only the chosen font loads from Google
-  Fonts, always with a Devanagari fallback.
+  Bold display (Baloo 2), Poppins, Inter, Lora, Dancing Script, Oswald,
+  Rubik, Merriweather, Pacifico, Quicksand and JetBrains Mono.
+  Settings → **Font**, with previews that load as you scroll; the whole
+  app and chat messages use it. Only the chosen/previewed font loads from
+  Google Fonts, always with a Devanagari fallback.
 - **Font size:** 0.9x / 1x / 1.15x / 1.3x in Settings → **Font**,
   applied across the whole app and persisted like other settings.
 - Wallpaper and font preferences persist with the rest of your settings,
@@ -555,7 +558,7 @@ user to see the restricted screen.
 
 ```
 index.html                  App shell + anti theme-flash script
-css/styles.css              Full design + 8 themes (CSS variables)
+css/styles.css              Full design + 9 themes (CSS variables)
 js/app.js                   Bootstrap, setup screen, keyboard-safe viewport
 js/main.js                  Auth state, subscriptions, navigation, banners,
                             restricted screen, invite-link handling
@@ -576,7 +579,7 @@ js/admin.js                 Admin Panel (lazy-loaded only for admin login)
 js/private-state.js         Private user state (settings/blocked/starred/prefs)
 js/media.js                 Cloudinary upload, preview/download URLs
 js/media-config.js          Cloudinary cloud name + upload preset
-js/themes.js                The 8 themes and apply logic
+js/themes.js                The 9 themes and apply logic
 js/appearance.js            Chat wallpapers, fonts, gallery photo crop,
                             device-local photo store (IndexedDB)
 js/i18n.js                  Language system: English (default) / Hindi / Hinglish
@@ -845,6 +848,29 @@ appears, with one automatic reload at boot (loop-protected).
 - Admins also get a shield icon in the header that opens the
   Admin Panel directly; it is rendered only on the admin's own
   screen and never for other users.
+
+## Version 1.7.0 notes
+
+- Fixed a whole-page blink caused by the bottom navigation: the
+  header/nav DOM is no longer rebuilt on every data update, the icon
+  bounce runs once per tab change, badge pop only when the count
+  grows, and the active-tab gradient no longer repaints forever.
+- Glass theme transparency slider (20-90%, with presets) in the
+  theme picker and Settings; saved on the device and in the account.
+- New **AMOLED Black** theme (9 in total) with a pure-black
+  background.
+- 10 more fonts (16 options including the default), lazy-loaded
+  with previews that load as you scroll.
+- Full final audit fixes: posting/profile-post queries and media
+  delete-for-everyone rules, blocking now hides the blocked user's
+  chats/notifications/badges, post visibility changes, DM-info
+  privacy, comment listener leak, password change for email/Google
+  accounts, profile old-post actions, update service-worker race,
+  tab switch while typing, crop cancel, shared-device settings
+  isolation, deleted users in search, view-once photos no longer
+  kept in the service-worker cache, and admin chat deletion also
+  removing its messages. **Firestore rules must be republished**
+  for the rules fixes to take effect.
 
 ## Roadmap ideas
 
