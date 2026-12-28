@@ -566,8 +566,34 @@ button.setting-row:active { background: var(--surface-2); border-radius: 12px; }
 .msg-row.me .orig-download {
   background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.45); color: #fff;
 }
-.msg-media { width: min(320px, 72vw); border-radius: 15px; margin-bottom: 7px; object-fit: cover; }
-video.msg-media { max-height: 360px; background: #000; }
+/* Chat media chhota thumbnail hai (full size tap par viewer me) —
+   feed/post media (.post-media) isse alag, waisa hi bada rehta hai. */
+.msg-media {
+  display: block; width: min(240px, 62vw); max-width: 240px;
+  height: auto; max-height: 300px; border-radius: 15px;
+  margin-bottom: 7px; object-fit: cover; cursor: zoom-in;
+}
+video.msg-media { max-height: 300px; background: #000; cursor: pointer; }
+.msg-media-wrap {
+  position: relative; display: block; width: fit-content; max-width: 240px;
+  padding: 0; border: 0; background: none; text-align: left;
+}
+.msg-media-wrap .msg-media { margin-bottom: 7px; }
+.msg-play-badge {
+  position: absolute; left: 50%; top: calc(50% - 4px);
+  transform: translate(-50%, -50%);
+  width: 52px; height: 52px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.55); color: #fff; pointer-events: none;
+}
+.msg-play-badge svg { width: 24px; height: 24px; fill: currentColor; }
+/* Bhejne se pehle wala chat preview bhi chhota thumbnail */
+.attach-preview-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.attach-preview-grid img, .attach-preview-grid video {
+  display: block; width: min(240px, 100%); max-width: 240px;
+  height: auto; max-height: 300px; object-fit: cover; border-radius: 14px;
+}
+.attach-preview-grid .file-chip { flex: 1 1 100%; }
 .reply-quote {
   display: block; padding: 8px 11px; margin-bottom: 8px; border-radius: 12px;
   background: rgba(127,127,160,.18); border-left: 3.5px solid var(--accent-2);
@@ -820,6 +846,15 @@ video.msg-media { max-height: 360px; background: #000; }
   overflow: hidden; padding: 8px;
 }
 .viewer-body img, .viewer-body video { max-width: 100%; max-height: 100%; border-radius: 10px; object-fit: contain; }
+/* Photo viewer zoom: double-tap / pinch se bada, drag se ghumao,
+   bina zoom ke neeche swipe = band (back button bhi kaam karta hai) */
+.viewer-body.viewer-zoom { touch-action: none; }
+.viewer-body.viewer-zoom img {
+  cursor: zoom-in; user-select: none; -webkit-user-select: none;
+  -webkit-user-drag: none; will-change: transform;
+}
+.viewer-body.viewer-zoom img.zoomed { cursor: grab; }
+.viewer-head .viewer-close { background: rgba(255,255,255,.12); border-radius: 12px; }
 .story-progress { display: flex; gap: 5px; padding: 10px 14px 0; flex: none; }
 .story-progress > div { flex: 1; height: 3.5px; border-radius: 99px; background: rgba(255,255,255,.3); overflow: hidden; }
 .story-progress i { display: block; height: 100%; background: #fff; border-radius: 99px; }
