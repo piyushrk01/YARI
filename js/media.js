@@ -152,7 +152,7 @@ export function avatarUrl(url, size = 160) {
 // compression delivery par hai, upload par nahi.)
 export function videoPreviewUrl(url, width = 720) {
   if (!isCloudinary(url)) return url;
-  return url.replace("/upload/", `/upload/w_${width},c_limit,q_auto,f_auto/`);
+  return url.replace("/upload/", `/upload/w_${width},c_limit,q_auto,f_auto,vc_auto/`);
 }
 
 // Video ka poster frame (thumbnail) — video chalaye bina preview.

@@ -9,7 +9,7 @@ import {
   openModal, confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
 } from "./core.js";
-import { previewUrl, videoPosterUrl } from "./media.js";
+import { previewUrl, videoPosterUrl, videoPreviewUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { saveRoute, getCurrentRoute } from "./history.js";
 import { savePrivateState } from "./private-state.js";
@@ -154,9 +154,9 @@ export function openUserProfile(uid) {
         <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}</div>
         ${post.text ? `<div style="line-height:1.55;margin-top:4px">${esc(post.text)}</div>` : ""}
         ${post.mediaType === "photo" && post.mediaUrl
-          ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 900))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
+          ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
           : post.mediaType === "video" && post.mediaUrl
-            ? `<video class="post-media" src="${esc(post.mediaUrl)}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata"></video>`
+            ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
             : ""}
       </div>`).join("");
   const { root, close } = openModal(`

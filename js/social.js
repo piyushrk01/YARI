@@ -775,7 +775,7 @@ export function feedComposerHTML() {
     <div class="row" style="align-items:flex-start">
       ${avatarHTML(state.profile, "sm")}
       <textarea class="input grow" data-post-text maxlength="1000"
-        placeholder="${esc(t("Doston ke saath kuch share karo, {name}…", { name: state.profile.name.split(" ")[0] }))}"></textarea>
+        placeholder="${esc(t("Doston ke saath kuch share karo, {name}…", { name: state.profile.name.split(" ")[0] }))}">${esc(localStorage.getItem("yari-post-draft") || "")}</textarea>
     </div>
     <div data-post-preview></div>
     <div class="composer-actions">
@@ -806,6 +806,11 @@ export function feedComposerHTML() {
 
 export function bindFeedComposer(root) {
   composerFile = null;
+  // Post draft refresh par bhi bache — likhte hi save, post hone par saaf.
+  const postText = $("[data-post-text]", root);
+  if (postText) postText.addEventListener("input", () => {
+    try { localStorage.setItem("yari-post-draft", postText.value); } catch (_) {}
+  });
   // Composer me bacha hua count dikhao (server ginti se).
   const limitNote = $("[data-post-limit-note]", root);
   if (limitNote) {
@@ -903,6 +908,7 @@ export function bindFeedComposer(root) {
         ? t("Post ho gayi! Sabko dikhegi.")
         : t("Post ho gayi! Doston ko dikhegi."));
       composerFile = null;
+      try { localStorage.removeItem("yari-post-draft"); } catch (_) {}
       state.refresh();
     } catch (err) {
       toast(friendlyError(err), true);
@@ -917,9 +923,9 @@ function postHTML(post) {
   const mine = post.authorId === state.user.uid;
   const liked = (post.likes || []).includes(state.user.uid);
   const media = post.mediaType === "photo" && post.mediaUrl
-    ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 900))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" style="cursor:pointer" />`
+    ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" style="cursor:pointer" />`
     : post.mediaType === "video" && post.mediaUrl
-      ? `<video class="post-media" src="${esc(post.mediaUrl)}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata"></video>`
+      ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
       : "";
   const downloadBtn = canDownloadPost(post)
     ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}"

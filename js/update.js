@@ -1,31 +1,63 @@
-// YARI — smooth update flow.
+// YARI — smooth update flow (v1.2.1 popup fix).
 //
-// Kaise kaam karta hai:
-//  - Service worker naya version background me download karta hai
-//    lekin khud se activate NAHI hota (sw.js install me
-//    skipWaiting nahi hai). Purana version bina dikkat chalta
-//    rehta hai; download fail ho to bhi purana hi chalta hai.
-//  - Naya version taiyaar ho (SW "waiting") ya version.json me
-//    bada version dikhe, to user ko chhota banner dikhta hai:
-//    "Naya version aa gaya — Refresh karo".
-//  - Refresh user ke tap par hi hota hai, ek hi baar. Chat type
-//    karte waqt auto-reload kabhi nahi hota. Reload se
-//    localStorage/IndexedDB (settings, drafts, offline chat)
-//    safe rehta hai — sirf app code naya aata hai.
-//  - "Baad me" dabane par banner is session ke liye chhup jata
-//    hai; agli baar app khulne par phir dikhega.
+// Purana bug: "Baad me" sirf session variable me yaad rehta tha,
+// isliye refresh par banner phir aa jata tha. Aur waiting service
+// worker hone par bina version check banner dikh jata tha — naya
+// version aa jane ke baad bhi (waiting worker atka reh sakta hai).
+//
+// Naya niyam:
+//  - Banner SIRF tab dikhega jab live version.json ka version
+//    current APP_VERSION se bada ho AUR user ne usi version ko
+//    "Baad me" na kiya ho.
+//  - "Baad me" localStorage me us version ke naam save hota hai —
+//    us version ke liye banner dobara kabhi nahi, refresh par bhi
+//    nahi. Usse naya version aye tabhi phir dikhega.
+//  - "Refresh karo" dabane par wo version "applied" mark ho jata
+//    hai; refresh ke baad current == live ho to banner kabhi nahi.
+//    Deploy lag se purana code load ho jaye tab bhi usi version ka
+//    banner dobara nahi aayega.
+//  - Waiting SW hai lekin live version naya nahi hai (atka hua /
+//    same version) to use chup-chaap activate kar do, banner nahi.
+//  - version.json fetch hamesha cache-bust + no-store.
 
 import { t } from "./i18n.js";
 import { APP_VERSION, isNewerVersion } from "./version.js";
 
+const DISMISSED_KEY = "yari-update-dismissed";
+const APPLIED_KEY = "yari-update-applied";
+
 let registration = null;
 let bannerEl = null;
-let dismissed = false;
 let reloading = false;
 let updateReady = false;
+let pendingVersion = null; // live version jo banner dikha raha hai
 
-function showUpdateBanner() {
-  if (dismissed || bannerEl || reloading) return;
+function storedVersion(key) {
+  try { return localStorage.getItem(key) || ""; } catch (_) { return ""; }
+}
+function storeVersion(key, version) {
+  try { localStorage.setItem(key, version); } catch (_) { /* ignore */ }
+}
+
+// Is version ke liye banner dikhana hai ya nahi?
+function shouldShowFor(version) {
+  if (!version || !isNewerVersion(version, APP_VERSION)) return false;
+  const dismissed = storedVersion(DISMISSED_KEY);
+  if (dismissed && !isNewerVersion(version, dismissed)) return false;
+  const applied = storedVersion(APPLIED_KEY);
+  if (applied && !isNewerVersion(version, applied)) return false;
+  return true;
+}
+
+function hideBanner() {
+  bannerEl?.remove();
+  bannerEl = null;
+}
+
+function showUpdateBanner(version) {
+  if (bannerEl || reloading || !shouldShowFor(version)) return;
+  pendingVersion = version;
+  updateReady = true;
   bannerEl = document.createElement("div");
   bannerEl.className = "update-banner";
   bannerEl.setAttribute("role", "status");
@@ -36,48 +68,69 @@ function showUpdateBanner() {
   document.body.appendChild(bannerEl);
   bannerEl.querySelector("[data-update-refresh]").onclick = applyUpdate;
   bannerEl.querySelector("[data-update-later]").onclick = () => {
-    dismissed = true;
-    bannerEl.remove();
-    bannerEl = null;
+    // Is version ko hamesha ke liye yaad rakho — refresh ke baad
+    // bhi banner nahi aayega. Sirf isse naya version aye tab dikhega.
+    if (pendingVersion) storeVersion(DISMISSED_KEY, pendingVersion);
+    hideBanner();
   };
 }
 
 function applyUpdate() {
   if (reloading) return;
   reloading = true;
+  if (pendingVersion) storeVersion(APPLIED_KEY, pendingVersion);
+  hideBanner();
   const waiting = registration?.waiting;
   if (waiting) {
-    // Naye SW ko activate karo; controllerchange par ek baar reload.
     waiting.postMessage({ type: "SKIP_WAITING" });
-    // Agar controllerchange kisi wajah se na aaye to 3 second baad
-    // khud reload kar do — user atka na rahe.
     setTimeout(() => location.reload(), 3000);
   } else {
     location.reload();
   }
 }
 
-async function checkVersionJson() {
+// Live version padho (hamesha taaza, cache kabhi nahi).
+async function fetchLiveVersion() {
   try {
-    const res = await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) return;
+    const res = await fetch(`version.json?t=${Date.now()}`, {
+      cache: "no-store",
+      headers: { "Cache-Control": "no-cache" },
+    });
+    if (!res.ok) return null;
     const data = await res.json();
-    if (data && isNewerVersion(data.version, APP_VERSION)) {
-      updateReady = true;
-      // Naya SW download karne ko kaho; waiting ho jaye to banner
-      // wahi se aayega, warna version banner hi dikha do.
-      registration?.update().catch(() => {});
-      setTimeout(showUpdateBanner, 1500);
+    return data?.version || null;
+  } catch (_) {
+    return null; // offline — chup raho
+  }
+}
+
+async function checkForUpdate() {
+  const live = await fetchLiveVersion();
+  if (!live) return;
+  if (!isNewerVersion(live, APP_VERSION)) {
+    // Current version hi sabse naya hai — banner kabhi nahi.
+    // Atka hua waiting worker hai to chup-chaap activate kar do
+    // (reload nahi, banner nahi) taaki wo baar-baar na atke.
+    hideBanner();
+    updateReady = false;
+    if (registration?.waiting && !reloading) {
+      registration.waiting.postMessage({ type: "SKIP_WAITING" });
     }
-  } catch (_) { /* offline — chup raho, purana version chalta rahe */ }
+    return;
+  }
+  // Naya version hai: SW ko download karne kaho aur banner dikhao
+  // (dismissed/applied check showUpdateBanner ke andar hai).
+  registration?.update().catch(() => {});
+  showUpdateBanner(live);
 }
 
 export function initUpdateFlow() {
   if (!("serviceWorker" in navigator)) return;
 
-  // Naya SW control le le to ek hi baar reload (loop protection).
   let controllerChanged = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Sirf tab reload jab user ne khud Refresh dabaya ho. Chup-chaap
+    // activate hue worker par reload/banner kuch nahi.
     if (controllerChanged || !reloading) return;
     controllerChanged = true;
     location.reload();
@@ -90,38 +143,27 @@ export function initUpdateFlow() {
       console.warn("Service worker register nahi hua:", err);
       return;
     }
-    // Pehle se waiting update hai (pichli baar "Baad me" kiya tha).
-    if (registration.waiting && navigator.serviceWorker.controller) {
-      updateReady = true;
-      showUpdateBanner();
-    }
+    // Waiting worker akela banner ki wajah nahi hai — pehle live
+    // version se pakka karo ki sach me naya version hai.
+    checkForUpdate();
     registration.addEventListener("updatefound", () => {
       const worker = registration.installing;
       if (!worker) return;
       worker.addEventListener("statechange", () => {
-        // "installed" + pehle se controller hai = naya version
-        // taiyaar hai, purana abhi chal raha hai. Pehli install
-        // par controller nahi hota, banner nahi dikhta.
         if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          updateReady = true;
-          showUpdateBanner();
+          checkForUpdate();
         }
-        // Install fail ("redundant") ho to kuch mat karo —
-        // purana version bina dikkat chalta rahega.
       });
     });
 
-    // version.json check: abhi, phir har 30 minute, aur app
-    // wapas screen par aane par (zyada se zyada 5 minute me ek).
-    checkVersionJson();
-    setInterval(checkVersionJson, 30 * 60 * 1000);
+    setInterval(checkForUpdate, 30 * 60 * 1000);
     let lastCheck = Date.now();
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return;
       if (Date.now() - lastCheck < 5 * 60 * 1000) return;
       lastCheck = Date.now();
       registration?.update().catch(() => {});
-      checkVersionJson();
+      checkForUpdate();
     });
   });
 }

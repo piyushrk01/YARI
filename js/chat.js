@@ -15,7 +15,7 @@ import {
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
-  videoPosterUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
+  videoPosterUrl, videoPreviewUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
 import { pushHistory, syncPopHistory, goBack, saveRoute, getCurrentRoute } from "./history.js";
@@ -942,9 +942,9 @@ function messageHTML(m, conv) {
           ? t("Ek baar dekhne wali video — dekhne ke liye tap karo")
           : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>`;
     } else if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 720))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" />`;
+      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" />`;
     } else if (m.type === "video" && m.mediaUrl) {
-      media = `<video class="msg-media" src="${esc(m.mediaUrl)}" poster="${esc(videoPosterUrl(m.mediaUrl))}" controls playsinline preload="metadata"></video>`;
+      media = `<video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" controls playsinline preload="none"></video>`;
     } else if (m.type === "voice" && m.mediaUrl) {
       media = `<div class="voice-row">${icon("mic")}
         <audio src="${esc(m.mediaUrl)}" controls preload="metadata" aria-label="${esc(t("Voice message"))}"></audio>
@@ -1397,22 +1397,49 @@ function confirmAndSendFiles(files) {
 async function uploadAndSend(valid, caption, viewOnce = false) {
   const conv = currentConv();
   const holder = $("[data-upload]", $("#chat-room"));
+  // Turant local preview ke saath progress — user ko photo/video
+  // dikhta rahe aur % bhi sahi chale, khaali bar na dikhe.
+  const thumb = valid.find((v) => v.kind === "photo" || v.kind === "video");
+  const thumbUrl = thumb ? URL.createObjectURL(thumb.file) : "";
+  const totalBytes = valid.reduce((sum, v) => sum + v.file.size, 0) || 1;
+  const loaded = valid.map(() => 0);
+  const drawProgress = () => {
+    if (!holder) return;
+    const pct = Math.min(100, Math.round(
+      loaded.reduce((a, b) => a + b, 0) / totalBytes * 100));
+    holder.innerHTML = `<div class="upload-bar">
+      ${thumbUrl ? (thumb.kind === "photo"
+        ? `<img src="${thumbUrl}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px" />`
+        : `<video src="${thumbUrl}" muted playsinline preload="metadata" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px"></video>`) : ""}
+      ${esc(t("Original upload ho raha hai: {fileName} ({current}/{total})",
+        { fileName: valid.length === 1 ? valid[0].file.name : fmtSize(totalBytes),
+          current: valid.length, total: valid.length }))} — ${pct}%
+      <div class="progress"><div data-progress style="width:${pct}%"></div></div></div>`;
+  };
   try {
-    for (let i = 0; i < valid.length; i++) {
-      const { file, kind } = valid[i];
-      if (holder) {
-        holder.innerHTML = `<div class="upload-bar">${esc(t("Original upload ho raha hai: {fileName} ({current}/{total})", { fileName: file.name, current: i + 1, total: valid.length }))}
-          <div class="progress"><div data-progress style="width:0%"></div></div></div>`;
+    drawProgress();
+    // Ek saath 3 upload tak parallel — kai photo ek-ek karke nahi,
+    // saath-saath jayengi. Bhejne ka order wahi rahega jo choose kiya.
+    const results = new Array(valid.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < valid.length) {
+        const i = next++;
+        const { file, kind } = valid[i];
+        results[i] = await uploadMedia(file, {
+          kind, folder: "yari/chat",
+          onProgress: (pct) => { loaded[i] = file.size * pct / 100; drawProgress(); },
+        });
+        loaded[i] = file.size;
+        drawProgress();
       }
-      const up = await uploadMedia(file, {
-        kind, folder: "yari/chat",
-        onProgress: (pct) => {
-          const bar = holder?.querySelector("[data-progress]");
-          if (bar) bar.style.width = pct + "%";
-        },
-      });
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(3, valid.length) }, worker));
+    for (let i = 0; i < valid.length; i++) {
+      const up = results[i];
       await sendMessage(conv, {
-        text: i === 0 ? caption : "", type: kind, mediaUrl: up.url,
+        text: i === 0 ? caption : "", type: valid[i].kind, mediaUrl: up.url,
         mediaPublicId: up.publicId, mediaResourceType: up.resourceType,
         mediaFormat: up.format, duration: up.duration || 0,
         fileName: up.fileName, fileSize: up.bytes,
@@ -1426,6 +1453,7 @@ async function uploadAndSend(valid, caption, viewOnce = false) {
   } catch (err) {
     toast(friendlyError(err), true);
   } finally {
+    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
     if (holder) holder.innerHTML = "";
   }
 }
