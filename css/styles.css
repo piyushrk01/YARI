@@ -1660,3 +1660,43 @@ textarea.auto-grow {
   border-radius: 15px;
 }
 .comment-form { align-items: flex-end; }
+
+/* ---------- Profile saaf layout (cards nahi) + Settings page ---------- */
+/* Owner: profile cards me band nahi chahiye — cover full-width,
+   neeche halki divider sections, Instagram/X jaisa saaf. */
+.profile-hero {
+  background: none; border: none; border-radius: 0; box-shadow: none;
+  margin: -18px -16px 0; overflow: visible;
+}
+html[data-theme="glass"] .profile-hero {
+  background: none; border: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.profile-hero .cover { height: 152px; }
+.profile-body { padding: 0 16px 4px; }
+.profile-about {
+  margin-top: 12px; padding: 0; background: none; border: none;
+  border-radius: 0; font-weight: 700;
+}
+.profile-chips { margin-top: 8px; }
+.profile-chip {
+  background: none; border: none; padding: 2px 0; border-radius: 0;
+}
+.profile-posts-title {
+  border-top: 1px solid var(--border);
+  padding-top: 18px; margin-top: 20px;
+}
+/* Dusre ki profile modal bhi card-jaisi nahi: cover saaf, about flat */
+.user-profile .profile-cover { border-radius: 16px; }
+.user-profile .profile-about { background: none; border: none; padding: 0; }
+/* Settings page: bade cards nahi, sirf divider wali list */
+.settings-list { margin-bottom: 6px; }
+.settings-list .setting-row { padding-left: 2px; padding-right: 2px; }
+/* Header gear/shield: khula page highlight */
+.app-header .icon-btn.active { background: var(--surface-2); color: var(--accent-2); }
+/* Chhoti screen par header icons fit hon (admin par ek icon zyada) */
+@media (max-width: 400px) {
+  .app-header { padding-left: 8px; padding-right: 8px; gap: 2px; }
+  .brand { gap: 7px; letter-spacing: 2px; }
+  .brand img { width: 34px; height: 34px; }
+}
