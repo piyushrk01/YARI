@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.8.0
+- **Current version:** 1.9.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -308,6 +308,15 @@ fill up quickly.
 - In-app notifications for messages, friend requests, likes, and comments.
   Like/comment notifications open the exact post (comments open for
   comment notifications).
+- **Phone (system) notifications:** turn them on in Settings →
+  Notifications → "Phone notifications". While the app is open — even
+  in a background tab — a new message or friend request then appears
+  as a real phone notification (Notification API + service worker),
+  tapping it opens the right chat/page, and the home-screen app icon
+  shows an unread badge where the browser supports it. Notification
+  type preferences and blocked users are respected. This is **not**
+  background push: if the app is fully closed, nothing arrives (see
+  Known limitations and the FCM steps below).
 - The admin's **announcement** appears as a banner for everyone.
 
 ### Local-first data
@@ -647,8 +656,19 @@ and media shows a setup-pending message.
   server, which is not reliably available in a free setup, so no
   half-working call button was added. Voice **messages** (record and
   send) work fully.
-- **No background push notifications** — notifications appear inside the
-  app, not on the phone while the app is closed.
+- **No background push while the app is fully closed.** Phone
+  notifications work while the app is open or in a background tab
+  (Settings → Notifications). True push needs Firebase Cloud
+  Messaging plus something on a server to send it — the free static
+  setup has no server. To add it later: (1) Firebase Console →
+  Project settings → Cloud Messaging → generate a Web Push (VAPID)
+  key pair; (2) add `firebase-messaging.js` + a
+  `firebase-messaging-sw.js` service worker and store each user's
+  FCM token in Firestore (private state); (3) send pushes from a
+  trusted server — a Cloud Function (needs the Blaze plan) or any
+  small backend holding the FCM server credentials — triggered when
+  a notification document is created; (4) never put server
+  credentials in this repo. Until then, no fake push is shown.
 - **No end-to-end encryption; the admin can see everything** (see
   "Data and privacy").
 - **Media links are public** — anyone with the Cloudinary link can open
@@ -904,6 +924,26 @@ appears, with one automatic reload at boot (loop-protected).
 - Header icons are uniformly sized and aligned, and the YARI
   logo mark is transparent so it blends into every theme (the
   app icon itself is unchanged).
+
+## Version 1.9.0 notes
+
+- Smaller, cleaner camera badge on the profile photo (it no longer
+  covers the photo); the cover camera button is smaller too.
+- Header icons no longer sit inside circles — clean icons with even
+  spacing in every theme (the 44px tap target is unchanged; the
+  active page is shown by colour only).
+- The header logo icon is gone: only a stylish gradient "YARI"
+  wordmark remains, following the theme colours. Tapping it still
+  fast-refreshes. The app icon is unchanged.
+- Like/comment/share on another user's profile posts are now real
+  working buttons (like toggles, comments open and can be posted),
+  with the same hidden-count rule as the feed.
+- Stories load faster: a small blurred preview appears instantly,
+  the photo itself is a lighter 720px preview, the next story is
+  preloaded, and the first unseen stories warm up in idle time
+  after the story ring renders (touching a ring also preloads).
+- Phone (system) notifications + app-icon unread badge (see
+  Notifications above). No Firestore rules change in this version.
 
 ## Roadmap ideas
 

@@ -15,7 +15,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v29";
+const SHELL_CACHE = "yari-shell-v30";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -216,5 +216,32 @@ self.addEventListener("fetch", (event) => {
     }
     const res = await network;
     return res || cache.match("./index.html");
+  })());
+});
+
+
+// System notification par tap: app kholo/focus karo aur page ko
+// batao kaunsi notification thi, taaki sahi chat/page khule.
+// Ye asal background push NAHI hai — notification tabhi banta hai
+// jab app khula/background tab me chal raha ho (notifications.js).
+// App band ho tab push ke liye FCM + server chahiye (README dekho).
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  event.waitUntil((async () => {
+    const clients = await self.clients.matchAll({
+      type: "window", includeUncontrolled: true,
+    });
+    const client = clients[0];
+    if (client) {
+      await client.focus();
+      client.postMessage({
+        type: "yari-notification-click",
+        notifType: data.notifType || "",
+        refId: data.refId || "",
+      });
+    } else {
+      await self.clients.openWindow("./");
+    }
   })());
 });

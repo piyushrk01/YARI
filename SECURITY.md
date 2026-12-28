@@ -197,3 +197,35 @@ owner is trusted and users know each other. Email exposure is fixed
 in v1.6.1. **Still not ready for a public launch** until the
 remaining acceptance criteria are met — especially the independent
 rules review, media dashboard restrictions, and App Check.
+
+
+## Push notifications (FCM) — status and exact steps
+
+Current state (v1.9.0): system notifications use the Notification
+API + service worker `showNotification` and only fire while the app
+is open or in a background tab; the app-icon badge uses the Badging
+API where supported. There is **no** background push when the app is
+fully closed, and no fake push is presented as real.
+
+To add true Firebase Cloud Messaging push later:
+
+1. Firebase Console → Project settings → Cloud Messaging → Web
+   configuration: generate a Web Push certificate (VAPID key pair).
+   The public VAPID key may ship in client code; the private key and
+   any FCM server credential must never enter this repo.
+2. Add the `firebase-messaging` module and a dedicated
+   `firebase-messaging-sw.js` service worker (separate from the app
+   shell worker), request permission from a user tap, and store each
+   device's FCM token in that user's private state
+   (`users/{uid}/private/state`) — never in the public profile.
+3. Send pushes only from a trusted server: a Cloud Function
+   (requires the Blaze plan) or another small backend holding the
+   FCM credentials, triggered on notification-document creation.
+   The sender must re-check recipient preferences/blocked state
+   server-side; client-side filtering alone is not a security
+   boundary once a server sends.
+4. Prune dead tokens on `registration-token-not-registered` errors,
+   rate-limit sends per sender, and keep payloads free of private
+   message text unless the user opted in (lock-screen exposure).
+5. Re-run the rules test checklist after adding token storage, and
+   verify a token cannot be read or overwritten by another user.
