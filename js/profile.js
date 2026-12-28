@@ -208,9 +208,19 @@ export function renderProfile(el) {
 
   el.innerHTML = `
     <div class="profile-hero">
-      <div class="cover" ${(p.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(p.coverURL ? previewUrl(p.coverURL, 1080) : localCoverUrl(p.uid))}')"` : ""}></div>
+      <div class="cover-wrap">
+        <button type="button" class="cover" data-cover-change
+          aria-label="${esc(t("Cover photo badlo"))}"
+          ${(p.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(p.coverURL ? previewUrl(p.coverURL, 1600) : localCoverUrl(p.uid))}')"` : ""}></button>
+        <button type="button" class="cover-cam" data-cover-change
+          aria-label="${esc(t("Cover photo badlo"))}">${icon("camera")}</button>
+      </div>
       <div class="profile-body">
-        ${avatarHTML(p, "lg")}
+        <button type="button" class="avatar-change" data-photo-change
+          aria-label="${esc(t("Profile photo badlo"))}">
+          ${avatarHTML(p, "lg")}
+          <span class="avatar-cam">${icon("camera")}</span>
+        </button>
         <div class="profile-name">${esc(p.name)}</div>
         <div class="muted">@${esc(p.username)}</div>
         <div class="muted small" style="margin-top:4px">${settings.privacy?.profileVisibility === "public"
@@ -327,6 +337,9 @@ export function renderProfile(el) {
   }
 
   $("[data-edit-profile]", el).onclick = openEditProfile;
+  // Cover / profile photo par tap = gallery se badlo (menu khulta hai).
+  $$("[data-cover-change]", el).forEach((b) => b.onclick = () => openImageMenu("cover"));
+  $("[data-photo-change]", el).onclick = () => openImageMenu("photo");
   $("[data-language-picker]", el).onclick = openLanguagePicker;
   $("[data-theme-picker]", el).onclick = openThemePicker;
   const appearanceDeps = {
@@ -372,6 +385,83 @@ export function renderProfile(el) {
   }).catch(() => {});
 }
 
+// Profile photo / cover gallery se lagao. Halki compression sirf
+// yahin hoti hai: profile max ~800px, cover max ~1600px chauda,
+// JPEG quality 0.85 — quality lagbhag waisi hi, file halki.
+// Chat/post/story media original quality hi jata hai.
+async function changeProfileImage(kind) {
+  const isPhoto = kind === "photo";
+  const picked = await pickGalleryPhoto({
+    aspect: isPhoto ? 1 : 3, round: isPhoto,
+    outW: isPhoto ? 800 : 1600,
+    quality: 0.85, format: "image/jpeg",
+    maxInputBytes: 50 * 1024 * 1024,
+    localKey: `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`,
+    folder: "yari/profiles",
+    title: isPhoto ? t("Profile photo set karo") : t("Cover photo set karo"),
+  });
+  if (!picked) return false;
+  if (!picked.local) {
+    await updateDoc(doc(db, "users", state.user.uid), isPhoto
+      ? { photoURL: picked.url, photoPublicId: picked.publicId || "" }
+      : { coverURL: picked.url, coverPublicId: picked.publicId || "" });
+  } else {
+    await loadLocalProfileImages(state.user.uid);
+  }
+  toast(picked.local
+    ? t("Photo lag gayi — sirf is device par save hai.")
+    : isPhoto ? t("Photo lag gayi!") : t("Cover lag gaya!"));
+  state.refresh();
+  return true;
+}
+
+async function removeProfileImage(kind) {
+  const isPhoto = kind === "photo";
+  const p = state.profile;
+  await localImageDelete(
+    `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`).catch(() => {});
+  if (isPhoto ? p.photoURL : p.coverURL) {
+    await updateDoc(doc(db, "users", state.user.uid), isPhoto
+      ? { photoURL: "", photoPublicId: "" }
+      : { coverURL: "", coverPublicId: "" });
+  }
+  setLocalImageOverride(state.user.uid, {});
+  await loadLocalProfileImages(state.user.uid);
+  toast(isPhoto ? t("Photo hat gayi.") : t("Cover hat gaya."));
+  state.refresh();
+}
+
+// Cover/photo par tap karne par chhota menu: gallery se lagao ya hatao.
+function openImageMenu(kind) {
+  const isPhoto = kind === "photo";
+  const p = state.profile;
+  const has = isPhoto
+    ? !!(p.photoURL || localPhotoUrl(p.uid))
+    : !!(p.coverURL || localCoverUrl(p.uid));
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("camera")} ${isPhoto
+      ? t("Profile photo badlo") : t("Cover photo badlo")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${t("Gallery se apni photo lagao. Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.")}
+      ${isMediaConfigured ? "" : t("Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi.")}
+    </p>
+    <button class="btn btn-primary btn-block" data-img-gallery>${icon("image")}
+      ${isPhoto ? t("Gallery se photo lagao") : t("Gallery se cover lagao")}</button>
+    ${has ? `<button class="btn btn-ghost btn-block" data-img-remove
+      style="margin-top:10px;color:var(--danger)">${isPhoto
+        ? t("Photo hatao") : t("Cover hatao")}</button>` : ""}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  $("[data-img-gallery]", root).onclick = async () => {
+    try { if (await changeProfileImage(kind)) close(); }
+    catch (err) { toast(friendlyError(err), true); }
+  };
+  const removeBtn = $("[data-img-remove]", root);
+  if (removeBtn) removeBtn.onclick = async () => {
+    try { await removeProfileImage(kind); close(); }
+    catch (err) { toast(friendlyError(err), true); }
+  };
+}
+
 function openEditProfile() {
   const p = state.profile;
   const { root, close } = openModal(`
@@ -393,7 +483,8 @@ function openEditProfile() {
       </div>
       <div class="hint">${isMediaConfigured
         ? t("Photo crop karke account me save hogi — sab doston ko dikhegi.")
-        : t("Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi aur sirf aapko dikhegi.")}</div></div>
+        : t("Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi aur sirf aapko dikhegi.")}
+        ${t("Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.")}</div></div>
     <div class="field"><label>${t("Cover photo (profile ke peeche)")}</label>
       <div class="profile-photo-actions">
         <button type="button" class="btn btn-ghost" data-p-cover-btn>${icon("image")} ${t("Gallery se cover lagao")}</button>
@@ -401,52 +492,20 @@ function openEditProfile() {
       </div>
       <div class="hint">${isMediaConfigured
         ? t("Cover photo account me save hogi — profile par sabko dikhegi.")
-        : t("Abhi media storage connect nahi hai, isliye cover sirf is device par save hoga.")}</div></div>
+        : t("Abhi media storage connect nahi hai, isliye cover sirf is device par save hoga.")}
+        ${t("Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.")}</div></div>
     <div data-p-error></div>
     <button class="btn btn-primary btn-block" data-p-save>${t("Save karo")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
   const galleryPhoto = async (kind) => {
-    try {
-      const isPhoto = kind === "photo";
-      const picked = await pickGalleryPhoto({
-        aspect: isPhoto ? 1 : 3, round: isPhoto, outW: isPhoto ? 720 : 1440,
-        localKey: `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`,
-        folder: "yari/profiles",
-        title: isPhoto ? t("Profile photo set karo") : t("Cover photo set karo"),
-      });
-      if (!picked) return;
-      if (!picked.local) {
-        await updateDoc(doc(db, "users", state.user.uid), isPhoto
-          ? { photoURL: picked.url, photoPublicId: picked.publicId || "" }
-          : { coverURL: picked.url, coverPublicId: picked.publicId || "" });
-      } else {
-        await loadLocalProfileImages(state.user.uid);
-      }
-      toast(picked.local
-        ? t("Photo lag gayi — sirf is device par save hai.")
-        : t("Photo lag gayi!"));
-      close();
-      state.refresh();
-    } catch (err) { toast(friendlyError(err), true); }
+    try { if (await changeProfileImage(kind)) close(); }
+    catch (err) { toast(friendlyError(err), true); }
   };
   $("[data-p-photo-btn]", root).onclick = () => galleryPhoto("photo");
   $("[data-p-cover-btn]", root).onclick = () => galleryPhoto("cover");
   const removePhoto = async (kind) => {
-    const isPhoto = kind === "photo";
-    try {
-      await localImageDelete(
-        `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`).catch(() => {});
-      if (isPhoto ? p.photoURL : p.coverURL) {
-        await updateDoc(doc(db, "users", state.user.uid), isPhoto
-          ? { photoURL: "", photoPublicId: "" }
-          : { coverURL: "", coverPublicId: "" });
-      }
-      setLocalImageOverride(state.user.uid, {});
-      await loadLocalProfileImages(state.user.uid);
-      toast(t("Photo hat gayi."));
-      close();
-      state.refresh();
-    } catch (err) { toast(friendlyError(err), true); }
+    try { await removeProfileImage(kind); close(); }
+    catch (err) { toast(friendlyError(err), true); }
   };
   const photoRemove = $("[data-p-photo-remove]", root);
   if (photoRemove) photoRemove.onclick = () => removePhoto("photo");

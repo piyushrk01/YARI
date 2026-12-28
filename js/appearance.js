@@ -151,8 +151,14 @@ export async function applyAppearance(appearance = {}) {
 // ---------- Crop tool ----------
 // Photo choose karke crop preview: drag se position, slider se zoom.
 // aspect = width/height (avatar 1, cover 3, wallpaper 9/16).
-// Return: cropped Blob (JPEG/WebP) ya null (cancel).
-export function cropImage(file, { aspect = 1, round = false, outW = 1024, title } = {}) {
+// Return: cropped Blob ya null (cancel).
+// Profile/cover par halki compression: outW se zyada bada nahi
+// (profile ~800px, cover ~1600px), JPEG quality 0.85 — quality
+// lagbhag waisi hi rehti hai, file halki ho jati hai. Chhoti photo
+// ko bada (upscale) kabhi nahi karte. Chat/post/story media is
+// raaste se nahi jata — wo original quality hi rehta hai.
+export function cropImage(file, { aspect = 1, round = false, outW = 1024,
+  title, quality = 0.92, format = "image/webp" } = {}) {
   return new Promise((resolve) => {
     const img = new Image();
     const srcUrl = URL.createObjectURL(file);
@@ -208,13 +214,23 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024, title 
       $("[data-crop-cancel]", root).onclick = () => finish(null);
       $("[data-crop-done]", root).onclick = () => {
         const { fw, fh, scale, x, y } = layout();
-        const outH = Math.round(outW / aspect);
+        // Resize cap: asal crop se bada output kabhi nahi (upscale
+        // se quality nahi badhti, file hi bhari hoti hai).
+        const cropSrcW = fw / scale;
+        const finalW = Math.max(1, Math.min(outW, Math.round(cropSrcW)));
+        const finalH = Math.max(1, Math.round(finalW / aspect));
         const canvas = document.createElement("canvas");
-        canvas.width = outW; canvas.height = outH;
+        canvas.width = finalW; canvas.height = finalH;
         const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, -x / scale, -y / scale, fw / scale, fh / scale, 0, 0, outW, outH);
-        canvas.toBlob((blob) => finish(blob),
-          "image/webp", 0.92);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        if (format === "image/jpeg") {
+          ctx.fillStyle = "#ffffff"; // transparent PNG ka peeche safed
+          ctx.fillRect(0, 0, finalW, finalH);
+        }
+        ctx.drawImage(img, -x / scale, -y / scale, fw / scale, fh / scale,
+          0, 0, finalW, finalH);
+        canvas.toBlob((blob) => finish(blob), format, quality);
       };
     };
     img.onerror = () => { URL.revokeObjectURL(srcUrl); resolve(null); };
@@ -226,7 +242,8 @@ export function cropImage(file, { aspect = 1, round = false, outW = 1024, title 
 //  - Cloudinary configured: upload karke URL return { url, local:false }
 //  - warna: is device par IndexedDB me save { url:"", local:true }
 // localKey = "chat-wallpaper" | "profile-photo" | "profile-cover"
-export async function pickGalleryPhoto({ aspect, round, outW, title, localKey, folder }) {
+export async function pickGalleryPhoto({ aspect, round, outW, title,
+  localKey, folder, quality, format, maxInputBytes }) {
   const file = await new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -235,10 +252,22 @@ export async function pickGalleryPhoto({ aspect, round, outW, title, localKey, f
     input.click();
   });
   if (!file) return null;
-  validateFile(file, "photo");
-  const blob = await cropImage(file, { aspect, round, outW, title });
+  if (maxInputBytes) {
+    // Profile/cover compress hokar jata hai, isliye asal photo
+    // thodi badi bhi chalegi — lekin behad badi file crop par
+    // phone ko slow kar degi, isliye ek upar ki seema hai.
+    if (file.size > maxInputBytes) {
+      throw new Error(t("Photo bahut badi hai. {limit} se chhoti photo choose karo.",
+        { limit: `${Math.round(maxInputBytes / 1024 / 1024)} MB` }));
+    }
+  } else {
+    validateFile(file, "photo");
+  }
+  const blob = await cropImage(file, { aspect, round, outW, title, quality, format });
   if (!blob) return null;
-  const cropped = new File([blob], "yari-photo.webp", { type: blob.type || "image/webp" });
+  const ext = blob.type === "image/jpeg" ? "jpg" : "webp";
+  const cropped = new File([blob], `yari-photo.${ext}`,
+    { type: blob.type || format || "image/webp" });
   if (isMediaConfigured) {
     const up = await uploadMedia(cropped, { kind: "photo", folder: folder || "yari/appearance" });
     // Purani device-local copy ab zaroori nahi.

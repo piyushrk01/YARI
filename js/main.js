@@ -9,9 +9,12 @@ import {
   state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis,
   isModalOpen, clearModalLayer,
 } from "./core.js";
-import { initHistory, pushHistory, resetHistory } from "./history.js";
+import {
+  initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
+  clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
+} from "./history.js";
 import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasEmail, handleRedirectResult } from "./auth.js";
-import { renderFriends } from "./friends.js";
+import { renderFriends, openUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
   refreshRoomHeader,
@@ -57,6 +60,8 @@ let addEmailPending = false; // profile hai, lekin email nahi (purana user)
 let deviceLimitPending = false; // 3 devices pehle se active, entry block
 let deviceLimitDevices = [];
 let profileSetupTimer = null;
+let prevUid = null;        // logout pehchanne ke liye (route clear)
+let routeRestoredFor = null; // kis uid ke liye refresh-restore ho gaya
 
 export function startApp() {
   // Device par save language/theme turant lagao (login screen bhi sahi
@@ -103,11 +108,24 @@ export function startApp() {
     resetHistory(); // login/logout: back-stack root (Home) se shuru
     state.user = user;
     if (!user) {
+      // Asli logout (pehle user tha): yaad rakha route saaf karo,
+      // login screen par kuch restore nahi hoga. Boot par pehle se
+      // logout ho to route chhodo — login ke baad uid milne par
+      // readSavedRoute khud faisla karega.
+      if (prevUid) { clearRoute(); routeRestoredFor = null; }
+      prevUid = null;
+      setRouteUid(null);
       state.profile = null;
       showAuth();
       hideSplash();
       return;
     }
+    if (prevUid && prevUid !== user.uid) {
+      clearRoute(); // dusra account: purana route kabhi nahi
+      routeRestoredFor = null;
+    }
+    prevUid = user.uid;
+    setRouteUid(user.uid);
     try {
       await subscribeAll(user.uid);
     } catch (err) {
@@ -170,8 +188,86 @@ function showApp() {
   $("#auth-screen").classList.add("hidden");
   $("#setup-screen").classList.add("hidden");
   $("#app").classList.remove("hidden");
+  restoreRoute(); // refresh ke baad wahi page/chat/profile
   renderShell();
   renderView();
+}
+
+// Refresh restore: pehli baar app khulne par yaad rakha route
+// lagao — tab, khuli chat aur khuli profile. Back-stack Home ->
+// tab seed hota hai, chat/modal apni entry khud push karte hain,
+// isliye refresh ke baad bhi back sahi chalta hai. Chat na mile /
+// member na ho to chat list par fallback. Login screen, device
+// limit aur add-email screen par ye nahi chalta (showApp hi nahi
+// bulaya jata wahan).
+function restoreRoute() {
+  const uid = state.user?.uid;
+  if (!uid || routeRestoredFor === uid) return;
+  routeRestoredFor = uid;
+  const route = readSavedRoute(uid);
+  if (!route) { saveRoute({ view: "home", chatId: null, profileUid: null }); return; }
+  let view = ROUTE_VIEWS.includes(route.view) ? route.view : "home";
+  const joinCode = new URLSearchParams(location.search).get("join");
+  const banned = state.profile?.banned && !state.isAdmin;
+  const openRest = async () => {
+    if (joinCode || banned) return; // invite link / restricted: sirf tab
+    if (route.chatId) {
+      const ok = await openChatRoom(route.chatId, { restore: true });
+      if (!ok) {
+        // Chat gayab / member nahi: chat list par raho.
+        saveRoute({ view: "chats", chatId: null, profileUid: null });
+        if (state.view !== "chats") {
+          state.view = "chats";
+          seedHistory([{ kind: "view", view: "home" },
+            { kind: "view", view: "chats" }]);
+        }
+        renderShell();
+        renderView();
+        return;
+      }
+    }
+    if (route.profileUid === uid) saveRoute({ profileUid: null });
+    else if (route.profileUid) {
+      // Users list load hone ka thoda intezaar karo.
+      for (let i = 0; i < 25 && !state.users.has(route.profileUid); i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (state.user?.uid !== uid) return;
+      }
+      if (state.users.has(route.profileUid)) {
+        openUserProfile(route.profileUid);
+      } else {
+        saveRoute({ profileUid: null });
+      }
+    }
+  };
+  if (view === "admin" && !state.isAdmin) {
+    // Admin status snapshot se aata hai, profile se thoda peeche
+    // ho sakta hai — thoda ruk kar faisla karo.
+    state.view = "home";
+    seedHistory([{ kind: "view", view: "home" }]);
+    setTimeout(() => {
+      if (state.user?.uid !== uid) return;
+      if (state.isAdmin) {
+        state.view = "admin";
+        seedHistory([{ kind: "view", view: "home" },
+          { kind: "view", view: "admin" }]);
+        saveRoute({ view: "admin" });
+        renderShell();
+        renderView();
+      } else {
+        saveRoute({ view: "home", chatId: null, profileUid: null });
+      }
+      openRest();
+    }, 1500);
+    return;
+  }
+  state.view = view;
+  seedHistory(view === "home"
+    ? [{ kind: "view", view: "home" }]
+    : [{ kind: "view", view: "home" }, { kind: "view", view }]);
+  saveRoute({ view });
+  // Chat/profile data ke saath khulein; tab turant dikh jayega.
+  setTimeout(openRest, 60);
 }
 
 function teardownSubscriptions() {
@@ -458,6 +554,8 @@ function subscribeAll(uid) {
 function applyView(view) {
   state.view = view;
   closeChatRoom({ keepHistory: true });
+  // Refresh restore: ab is tab par hain (chat/profile band).
+  saveRoute({ view, chatId: null, profileUid: null });
   renderShell();
   renderView();
   $("#view").scrollTop = 0;

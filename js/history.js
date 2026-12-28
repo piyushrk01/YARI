@@ -21,6 +21,132 @@ let generation = 0;    // login/logout par badhta hai; purani entries skip
 let suppressPops = 0;  // sync-pop ke popstate ko ignore karne ke liye
 let pendingPushes = []; // sync-pop chal raha ho to push queue me
 
+// ---------- Refresh restore (route yaad rakho) ----------
+// Refresh karne par wahi page khule jahan the — home par na jaye.
+// Route { view, chatId, profileUid } localStorage + sessionStorage
+// aur URL hash (#/chats, #/chat/<id>, #/user/<uid>) teeno me rehta
+// hai. Route ke saath uid bhi save hota hai: dusra user login kare
+// to purana route kabhi restore nahi hota. Logout par clearRoute().
+const ROUTE_KEY = "yari-route";
+export const ROUTE_VIEWS = ["home", "chats", "friends", "groups",
+  "profile", "notifications", "admin"];
+let routeUid = null;
+let currentRoute = { view: "home", chatId: null, profileUid: null };
+
+export function setRouteUid(uid) { routeUid = uid || null; }
+export function getCurrentRoute() { return { ...currentRoute }; }
+
+const safeId = (v) => (typeof v === "string" && /^[\w-]{1,128}$/.test(v) ? v : null);
+export function normalizeRoute(route) {
+  if (!route || typeof route !== "object") return null;
+  return {
+    view: ROUTE_VIEWS.includes(route.view) ? route.view : "home",
+    chatId: safeId(route.chatId),
+    profileUid: safeId(route.profileUid),
+  };
+}
+export function routeToHash(route) {
+  const r = normalizeRoute(route) || { view: "home" };
+  if (r.profileUid) return `#/user/${r.profileUid}`;
+  if (r.chatId) return `#/chat/${r.chatId}`;
+  return `#/${r.view}`;
+}
+export function hashToRoute(hash = location.hash) {
+  const m = String(hash || "").match(/^#\/(chat|user)\/([\w-]{1,128})$/);
+  if (m) {
+    return m[1] === "chat"
+      ? { view: "chats", chatId: m[2], profileUid: null }
+      : { view: "friends", chatId: null, profileUid: m[2] };
+  }
+  const v = String(hash || "").match(/^#\/(\w+)$/);
+  if (v && ROUTE_VIEWS.includes(v[1])) {
+    return { view: v[1], chatId: null, profileUid: null };
+  }
+  return null;
+}
+function entryHash(entry) {
+  if (entry.hash) return entry.hash;
+  if (entry.kind === "chat" && entry.convId) return `#/chat/${entry.convId}`;
+  if (entry.kind === "view" && entry.view) return `#/${entry.view}`;
+  return location.hash || routeToHash(currentRoute); // modal: wahi hash
+}
+
+// Route ka hissa badlo (patch merge), teeno jagah save karo.
+// Login screen par (routeUid na ho) kuch save nahi hota.
+export function saveRoute(patch) {
+  currentRoute = normalizeRoute({ ...currentRoute, ...patch }) || currentRoute;
+  if (!routeUid) return currentRoute;
+  const data = JSON.stringify({ uid: routeUid, ...currentRoute });
+  try { localStorage.setItem(ROUTE_KEY, data); } catch (_) { /* ignore */ }
+  try { sessionStorage.setItem(ROUTE_KEY, data); } catch (_) { /* ignore */ }
+  try {
+    history.replaceState(history.state, "",
+      location.pathname + location.search + routeToHash(currentRoute));
+  } catch (_) { /* ignore */ }
+  return currentRoute;
+}
+
+// Refresh ke baad restore ke liye route padho. Hash aur stored
+// route dono dekho: hash chat/profile batata hai, stored route
+// uske neeche wala tab. Dusre uid ka route ho to saaf karke null.
+export function readSavedRoute(uid) {
+  let stored = null;
+  for (const store of [localStorage, sessionStorage]) {
+    try {
+      const raw = store.getItem(ROUTE_KEY);
+      if (raw) { stored = JSON.parse(raw); break; }
+    } catch (_) { /* ignore */ }
+  }
+  if (stored && stored.uid !== uid) { clearRoute(); return null; }
+  const fromHash = hashToRoute();
+  if (!stored && !fromHash) return null;
+  const base = normalizeRoute(stored);
+  // Hash sirf tab ka ho (#/chats) to wahi sach hai. Hash chat/user
+  // ka ho to neeche wala tab stored route se aata hai (na ho to
+  // chat ke liye Chats, profile ke liye Friends default hai).
+  const route = !fromHash ? base
+    : (fromHash.chatId || fromHash.profileUid)
+      ? { view: base?.view || fromHash.view,
+          // Chat ke upar profile khuli ho to hash profile ka hota
+          // hai aur chat stored route me — dono wapas lao.
+          chatId: fromHash.chatId || base?.chatId || null,
+          profileUid: fromHash.profileUid || base?.profileUid || null }
+      : fromHash;
+  currentRoute = normalizeRoute(route);
+  return { ...currentRoute };
+}
+
+export function clearRoute() {
+  currentRoute = { view: "home", chatId: null, profileUid: null };
+  try { localStorage.removeItem(ROUTE_KEY); } catch (_) { /* ignore */ }
+  try { sessionStorage.removeItem(ROUTE_KEY); } catch (_) { /* ignore */ }
+  try {
+    history.replaceState(history.state, "",
+      location.pathname + location.search);
+  } catch (_) { /* ignore */ }
+}
+
+// Restore ke time back-stack sahi banao: Home (root) -> tab, phir
+// chat/modal apni entry khud push karega. Refresh ke baad back
+// dabane par chat -> list -> Home, app band nahi hogi.
+export function seedHistory(entries) {
+  generation += 1;
+  suppressPops = 0;
+  pendingPushes = [];
+  stack = [];
+  entries.forEach((entry, i) => {
+    stack.push(entry);
+    const stateObj = { yari: true, gen: generation, depth: i,
+      kind: entry.kind, view: entry.view || null,
+      convId: entry.convId || null };
+    try {
+      const url = location.pathname + location.search + entryHash(entry);
+      if (i === 0) history.replaceState(stateObj, "", url);
+      else history.pushState(stateObj, "", url);
+    } catch (_) { /* ignore */ }
+  });
+}
+
 export function initHistory(h) {
   handlers = h || {};
   window.addEventListener("popstate", onPopState);
@@ -35,9 +161,11 @@ export function resetHistory() {
   suppressPops = 0;
   pendingPushes = [];
   try {
+    // Hash rehne do — refresh restore usi se route padhta hai.
+    // Logout par clearRoute() hash hata deta hai.
     history.replaceState(
       { yari: true, gen: generation, depth: 0, kind: "view", view: "home" },
-      "", location.pathname + location.search);
+      "", location.pathname + location.search + location.hash);
   } catch (_) { /* history API na mile to app bina back-stack chalega */ }
 }
 
@@ -48,7 +176,7 @@ function doPush(entry) {
       { yari: true, gen: generation, depth: stack.length - 1,
         kind: entry.kind, view: entry.view || null,
         convId: entry.convId || null },
-      "", location.pathname + location.search);
+      "", location.pathname + location.search + entryHash(entry));
   } catch (_) { /* ignore */ }
 }
 

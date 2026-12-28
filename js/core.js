@@ -60,7 +60,7 @@ export function localCoverUrl(uid) {
 export function avatarHTML(profile, size = "") {
   if (!profile) return `<div class="avatar ${size}">?</div>`;
   const src = profile.photoURL
-    ? avatarUrl(profile.photoURL)
+    ? avatarUrl(profile.photoURL, size === "lg" ? 320 : 160)
     : localImageOverrides.get(profile.uid)?.photo || "";
   if (src) {
     return `<img class="avatar ${size}" src="${esc(src)}" alt="${esc(profile.name || "")}" loading="lazy" />`;
@@ -167,7 +167,7 @@ export function isModalOpen() { return !!modalLayerClose; }
 // Layer register karo: closeFn asal band karne ka kaam karega.
 // Return hua close() button se band karne ke liye hai (history
 // entry bhi sync ho jati hai). Back se band ho to onClose chalega.
-export function registerModalLayer(closeFn, onClose) {
+export function registerModalLayer(closeFn, onClose, hash) {
   let done = false;
   const finish = (fromBack) => {
     if (done) return;
@@ -178,7 +178,7 @@ export function registerModalLayer(closeFn, onClose) {
     onClose?.();
   };
   modalLayerClose = finish;
-  pushHistory({ kind: "modal", onPop: () => finish(true) });
+  pushHistory({ kind: "modal", hash, onPop: () => finish(true) });
   return () => finish(false);
 }
 // Back handler ke liye: khula modal band karo (history pehle hi pop ho chuki).
@@ -199,7 +199,7 @@ export function openModal(html, opts = {}) {
   const root = $("#modal-root");
   root.innerHTML = `<div class="modal-backdrop"><div class="modal-sheet" role="dialog" aria-modal="true">${html}</div></div>`;
   const backdrop = $(".modal-backdrop", root);
-  const close = registerModalLayer(() => { root.innerHTML = ""; }, opts.onClose);
+  const close = registerModalLayer(() => { root.innerHTML = ""; }, opts.onClose, opts.hash);
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
   $$("[data-close-modal]", root).forEach((b) => b.addEventListener("click", close));
   return { root, close };
@@ -340,6 +340,7 @@ const ICON_PATHS = {
   play: '<path d="M7 4.5v15l13-7.5z"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
   eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 2 12s3.5 6 10 6c1.5 0 2.9-.3 4.1-.9"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/>',
 };
 
 export function icon(name) {

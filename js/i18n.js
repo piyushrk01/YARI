@@ -889,6 +889,14 @@ const EN = {
   "Wallpaper photo set karo": "Set wallpaper photo",
   "Ye photo lagao": "Use this photo",
   "Zoom": "Zoom",
+  "Cover hat gaya.": "Cover removed.",
+  "Cover lag gaya!": "Cover set!",
+  "Cover photo badlo": "Change cover photo",
+  "Gallery se apni photo lagao. Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.": "Set your own photo from the gallery. The photo is lightly compressed so it loads fast — quality stays almost the same.",
+  "Photo bahut badi hai. {limit} se chhoti photo choose karo.": "This photo is too large. Choose a photo smaller than {limit}.",
+  "Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.": "The photo is lightly compressed so it loads fast — quality stays almost the same.",
+  "Profile photo badlo": "Change profile photo",
+  "Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi.": "Media storage is not connected yet, so the photo will be saved only on this device.",
 };
 
 const HI = {
@@ -1712,4 +1720,12 @@ const HI = {
   "Wallpaper photo set karo": "वॉलपेपर फ़ोटो सेट करो",
   "Ye photo lagao": "यह फ़ोटो लगाओ",
   "Zoom": "ज़ूम",
+  "Cover hat gaya.": "कवर हट गया।",
+  "Cover lag gaya!": "कवर लग गया!",
+  "Cover photo badlo": "कवर फ़ोटो बदलो",
+  "Gallery se apni photo lagao. Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.": "गैलरी से अपनी फ़ोटो लगाओ। फ़ोटो हल्की-सी कंप्रेस होगी ताकि जल्दी लोड हो — क्वालिटी लगभग वैसी ही रहेगी।",
+  "Photo bahut badi hai. {limit} se chhoti photo choose karo.": "फ़ोटो बहुत बड़ी है। {limit} से छोटी फ़ोटो चुनो।",
+  "Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.": "फ़ोटो हल्की-सी कंप्रेस होगी ताकि जल्दी लोड हो — क्वालिटी लगभग वैसी ही रहेगी।",
+  "Profile photo badlo": "प्रोफ़ाइल फ़ोटो बदलो",
+  "Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi.": "मीडिया स्टोरेज अभी कनेक्ट नहीं है, इसलिए फ़ोटो सिर्फ़ इस डिवाइस पर सेव होगी।",
 };

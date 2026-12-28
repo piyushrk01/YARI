@@ -18,7 +18,7 @@ import {
   videoPosterUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
-import { pushHistory, syncPopHistory, goBack } from "./history.js";
+import { pushHistory, syncPopHistory, goBack, saveRoute, getCurrentRoute } from "./history.js";
 import { getSettings, updateSettings } from "./settings.js";
 import { openWallpaperPicker } from "./appearance.js";
 
@@ -455,7 +455,10 @@ let room = null; // { convId, messages, unsubs, replyTo, editingId, actionId, se
 
 export function isChatOpen() { return !!room; }
 
-export async function openChatRoom(convId) {
+// opts.restore: refresh ke baad wahi chat dobara kholna. Chat na
+// mile / member na ho to chup-chaap false (koi toast nahi, DM dobara
+// create bhi nahi) — caller chat list par fallback karega.
+export async function openChatRoom(convId, opts = {}) {
   // Dusri chat se switch ho raha ho to history entry wahi rahegi
   // (pushHistory chat entry replace kar dega), isliye sync-pop nahi.
   closeChatRoom({ keepHistory: true });
@@ -467,7 +470,7 @@ export async function openChatRoom(convId) {
       if (snap.exists()) conv = { id: snap.id, ...snap.data() };
     } catch (_) { /* neeche DM-repair / asal error handle hoga */ }
   }
-  if (!conv && convId.startsWith("dm_")) {
+  if (!conv && !opts.restore && convId.startsWith("dm_")) {
     // DM ka doc abhi bana hi nahi hai (jaise request accept ke turant
     // baad, ya purani chat jo kabhi bani hi nahi). Dost ke saath hai
     // to doc bana kar kholo — "permission denied" mat dikhao.
@@ -483,15 +486,17 @@ export async function openChatRoom(convId) {
   }
   if (!conv) {
     state.activeChatId = null;
-    toast(t("Ye chat nahi mili."), true);
-    return;
+    if (!opts.restore) toast(t("Ye chat nahi mili."), true);
+    return false;
   }
   if (!(conv.members || []).includes(state.user.uid) && !state.isAdmin) {
     // Sach me member nahi hain (group se hataye gaye) — messages
     // listener lagane se sirf permission error aayega.
     state.activeChatId = null;
-    toast(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."), true);
-    return;
+    if (!opts.restore) {
+      toast(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."), true);
+    }
+    return false;
   }
   room = {
     convId, conv, messages: [], unsubs: [], replyTo: null,
@@ -504,13 +509,17 @@ export async function openChatRoom(convId) {
     kind: "chat", convId,
     onPop: () => { closeChatRoom({ keepHistory: true }); state.refresh(); },
   });
+  // Refresh restore: ye chat route me yaad rakho.
+  saveRoute({ chatId: convId });
   drawRoomShell();
   subscribeRoom();
   markRead(conv);
+  return true;
 }
 
 export function closeChatRoom(opts = {}) {
   if (!room) return;
+  if (getCurrentRoute().chatId === room.convId) saveRoute({ chatId: null });
   if (!opts.keepHistory) syncPopHistory("chat");
   room.unsubs.forEach((u) => u());
   clearTimeout(room.typingTimer);

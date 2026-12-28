@@ -11,6 +11,7 @@ import {
 } from "./core.js";
 import { previewUrl, videoPosterUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
+import { saveRoute, getCurrentRoute } from "./history.js";
 import { t } from "./i18n.js";
 
 export const isBlocked = (uid) => (state.profile?.blocked || []).includes(uid);
@@ -170,7 +171,19 @@ export function openUserProfile(uid) {
       ${theirPosts.length ? `<div style="text-align:left">${postRows}</div>`
         : `<div class="empty">${t("Abhi koi post nahi hai.")}</div>`}` : ""}
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>
-    </div>`);
+    </div>`, {
+    hash: `#/user/${uid}`,
+    // Band hone par route se profile hatao — lekin Message dabakar
+    // chat khul gayi ho to chat wala route mat chhedo.
+    onClose: () => {
+      // chatId route me rehta hai, sirf profile hat ti hai.
+      if (getCurrentRoute().profileUid === uid) {
+        saveRoute({ profileUid: null });
+      }
+    },
+  });
+  // Refresh restore: khuli hui profile route me yaad rakho.
+  saveRoute({ profileUid: uid });
   $$("[data-profile-post-media]", root).forEach((img) => {
     img.onclick = () => {
       const post = theirPosts.find((x) => x.id === img.dataset.profilePostMedia);
