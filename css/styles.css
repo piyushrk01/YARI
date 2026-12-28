@@ -1110,3 +1110,80 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 @media (max-width: 380px) {
   .wallpaper-grid { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ============================================================
+   Dynamic UI — lively animations, sirf transform/opacity
+   (gradient shift chhoti jagah par hi). Reduced-motion respect.
+   ============================================================ */
+@property --ring-angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes gradShift { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+@keyframes ringSpin { to { --ring-angle: 360deg; } }
+@keyframes badgePop { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+@keyframes navBounce { 0% { transform: translateY(0) scale(1); } 40% { transform: translateY(-3px) scale(1.12); } 100% { transform: translateY(0) scale(1); } }
+@keyframes bubbleIn { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+@keyframes rippleOut { from { transform: scale(0); opacity: .35; } to { transform: scale(2.6); opacity: 0; } }
+@keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+
+/* Animated gradient: primary button, active nav, brand naam */
+.btn-primary, .nav-item.active, .auth-tabs button.active, .chip-btn.on {
+  background-size: 200% 200%; animation: gradShift 6s ease infinite;
+}
+.brand span {
+  background: var(--grad); background-size: 200% 200%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: gradShift 6s ease infinite;
+}
+.brand img, .auth-logo { box-shadow: 0 6px 18px var(--glow); }
+.splash-logo { animation: pop .5s ease, floaty 2.6s ease-in-out .5s infinite; }
+.app-header { border-bottom: none; box-shadow: 0 1px 0 var(--border), 0 10px 24px -18px var(--glow); }
+
+/* Button press ripple (CSS-only, center se) */
+.btn, .chip-btn { position: relative; overflow: hidden; }
+.btn::after, .chip-btn::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 120px; height: 120px; margin: -60px; border-radius: 50%;
+  background: currentColor; opacity: 0; pointer-events: none;
+}
+.btn:active::after, .chip-btn:active::after { animation: rippleOut .45s ease-out; }
+
+/* Nav + badge jeevant */
+.nav-item.active svg { animation: navBounce .35s ease; }
+.badge, .nav-badge { animation: badgePop .3s ease; background: var(--grad); background-size: 200% 200%; }
+.list-row { transition: background .2s ease, transform .15s ease; }
+.list-row:active { background: color-mix(in srgb, var(--accent) 10%, var(--surface-2)); }
+@media (hover: hover) {
+  .card { transition: transform .2s ease, box-shadow .2s ease; }
+  .card:hover { transform: translateY(-2px); }
+  .list-row:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+}
+
+/* Story ring ghumta gradient */
+.story-ring {
+  background: conic-gradient(from var(--ring-angle), var(--accent), var(--accent-2), var(--accent));
+  animation: ringSpin 4s linear infinite;
+}
+.story-ring.seen { background: var(--border); animation: none; }
+
+/* Message entrance + view transition naram */
+.msg-row { animation: bubbleIn .25s cubic-bezier(.2,.9,.3,1.2); }
+.msg-row.me { transform-origin: bottom right; }
+.msg-row.them { transform-origin: bottom left; }
+.view { animation: fadeUp .28s ease; }
+.progress > div { background-size: 200% 100%; animation: gradShift 3s ease infinite; }
+
+/* Skeleton shimmer loading */
+.skeleton {
+  border-radius: var(--radius-sm); min-height: 18px;
+  background: linear-gradient(100deg, var(--surface-2) 40%, color-mix(in srgb, var(--accent) 14%, var(--surface-2)) 50%, var(--surface-2) 60%);
+  background-size: 200% 100%; animation: shimmer 1.4s linear infinite;
+}
+
+/* Toggle accent glow */
+.switch input:checked + .track { box-shadow: 0 4px 14px var(--glow); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important; scroll-behavior: auto !important;
+  }
+}
