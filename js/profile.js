@@ -13,8 +13,11 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
-  icon, toMillis,
+  icon, toMillis, fmtAgo, confirmModal,
 } from "./core.js";
+import {
+  listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
+} from "./devices.js";
 import { uploadMedia, validateFile, previewUrl } from "./media.js";
 import { THEMES, currentTheme } from "./themes.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
@@ -226,6 +229,12 @@ export function renderProfile(el) {
       ${state.isAdmin ? `
       <button class="setting-row" data-admin-panel>${icon("shield")}
         <span class="grow"><b>${t("Admin Panel")}</b><br><span class="muted small">${t("Saare users, reports, announcement aur content control")}</span></span></button>` : ""}
+      <div class="setting-row">${icon("mail")}
+        <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email ? esc(p.email) : t("Email nahi joda")}</span></span></div>
+      <button class="setting-row" data-my-devices>${icon("phone")}
+        <span class="grow"><b>${t("Meri devices")}</b><br><span class="muted small">${state.isAdmin
+          ? t("Admin account par device limit nahi hai")
+          : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
       <button class="setting-row" data-change-password>${icon("lock")}
         <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Kuch bhi naya password rakho, kam se kam 6 characters")}</span></span></button>
       <button class="setting-row" data-install>${icon("phone")}
@@ -280,6 +289,7 @@ export function renderProfile(el) {
       await updateSettings(state.user.uid, { [group]: { [key]: input.checked } });
     };
   });
+  $("[data-my-devices]", el).onclick = openMyDevices;
   $("[data-change-password]", el).onclick = openChangePassword;
   $("[data-blocked-list]", el).onclick = () => openBlockedList(blockedProfiles);
   $("[data-install]", el).onclick = openInstallHelp;
@@ -469,9 +479,50 @@ function openAbout() {
       <li>${t("Messages end-to-end encrypted nahi hain. Data Firebase (Google) par surakshit rules ke saath rehta hai, lekin app admin database dekh sakta hai.")}</li>
       <li>${t("Background push notification nahi hai — notification app ke andar dikhta hai.")}</li>
       <li>${t("Voice/video calling is version me nahi hai.")}</li>
-      <li>${t("Password bhool jao to email recovery nahi hai (login username se hota hai); admin ko Firebase Console se reset karna padega.")}</li>
+      <li>${t("Har account ke liye email zaroori hai aur profile me save rehta hai. Password bhool jao to login screen ke Email tab se reset email bhej sakte ho.")}</li>
       <li>${t("Photo/video original quality me jata hai (koi compression nahi) aur saamne wale ko \"Original download karo\" ka link milta hai. Limit: photo 25 MB, video 100 MB, document 25 MB, voice 10 MB. Media Cloudinary par rehta hai — jiske paas link ho wo file khol sakta hai, isliye bahut private cheezein soch kar bhejo.")}</li>
       <li>${t("App admin ke paas poora control hai — wo users ko restrict kar sakta hai aur galat content hata sakta hai. Admin database bhi dekh sakta hai.")}</li>
     </ul>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:8px">${t("Band karo")}</button>`);
+}
+
+// Meri devices: list, is device ki pehchan, dusri device hatao
+// (hatayi gayi device par message ke saath logout ho jayega).
+async function openMyDevices() {
+  const { root } = openModal(`
+    <div class="modal-title">${icon("phone")} ${t("Meri devices")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:12px">${state.isAdmin
+      ? t("Admin account par device limit nahi hai.")
+      : t("Ek account zyada se zyada {count} devices par chal sakta hai. Koi device hataoge to wahan logout ho jayega aur slot free ho jayega.", { count: MAX_DEVICES })}</p>
+    <div data-devices-list><div class="muted">${t("Load ho rahi hain…")}</div></div>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
+  const holder = $("[data-devices-list]", root);
+  const draw = async () => {
+    try {
+      const devices = activeDevices(await listDevices(state.user.uid));
+      const myId = getDeviceId();
+      holder.innerHTML = devices.length ? devices.map((d) => `
+        <div class="setting-row">${icon("phone")}
+          <span class="grow"><b>${esc(d.label || t("Device"))}</b>${d.id === myId ? ` <span class="admin-tag">${t("Ye device")}</span>` : ""}<br>
+          <span class="muted small">${t("Aakhri baar active: {time}", { time: fmtAgo(d.lastSeen) })}</span></span>
+          ${d.id === myId ? "" : `<button class="btn btn-ghost btn-sm" data-remove-device="${esc(d.id)}">${t("Hatao")}</button>`}
+        </div>`).join("")
+        : `<div class="empty">${t("Koi device nahi mili.")}</div>`;
+      holder.querySelectorAll("[data-remove-device]").forEach((b) => {
+        b.onclick = async () => {
+          if (!(await confirmModal(t("Device hatao?"),
+            t("Us device par YARI se logout ho jayega."),
+            t("Hatao")))) return;
+          try {
+            await removeDevice(state.user.uid, b.dataset.removeDevice);
+            toast(t("Device hat gayi. Slot free ho gaya."));
+            draw();
+          } catch (err) { toast(friendlyError(err), true); }
+        };
+      });
+    } catch (err) {
+      holder.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    }
+  };
+  draw();
 }

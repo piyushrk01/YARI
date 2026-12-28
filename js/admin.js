@@ -17,6 +17,7 @@ import {
   confirmModal, friendlyError, icon, userName, toMillis,
 } from "./core.js";
 import { t } from "./i18n.js";
+import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 
 let tab = "users";
 let userSearch = "";
@@ -92,13 +93,14 @@ function renderUsers(body) {
   const q = userSearch.trim().toLowerCase();
   const users = [...state.users.values()]
     .filter((p) => !q || p.name.toLowerCase().includes(q)
-      || (p.usernameLower || "").includes(q))
+      || (p.usernameLower || "").includes(q)
+      || (p.emailLower || (p.email || "").toLowerCase()).includes(q))
     .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   body.innerHTML = `
     <div class="search-box">${icon("search")}
       <input class="input" data-admin-user-search type="search" inputmode="search" autocomplete="off"
         aria-label="${esc(t("User search karo"))}"
-        placeholder="${esc(t("Naam ya username search karo…"))}" value="${esc(userSearch)}" /></div>
+        placeholder="${esc(t("Naam, username ya email search karo…"))}" value="${esc(userSearch)}" /></div>
     <div class="muted small" style="margin-bottom:10px">${t("Kul {count} users (200 tak dikhte hain)", { count: state.users.size })}</div>
     <div class="list">
       ${users.slice(0, 200).map((p) => `
@@ -110,6 +112,7 @@ function renderUsers(body) {
               ${p.uid === state.user.uid ? `<span class="admin-tag">${t("Aap (admin)")}</span>` : ""}
               ${p.banned ? `<span class="banned-tag">${t("Restricted")}</span>` : ""}</span>
             <span class="list-sub ellipsis" style="display:block">@${esc(p.username)}${p.createdAt ? ` · ${esc(t("{time} se hai", { time: fmtAgo(p.createdAt) }))}` : ""}${p.about ? ` · ${esc(p.about)}` : ""}</span>
+            <span class="list-sub ellipsis" style="display:block">${p.email ? esc(p.email) : t("Email nahi joda")}</span>
           </span>
         </button>
       </div>`).join("") || `<div class="empty">${t("Koi user nahi mila.")}</div>`}
@@ -138,7 +141,7 @@ function openAdminUser(uid) {
       <div class="muted">@${esc(p.username)}${p.banned ? ` · <span class="banned-tag">${t("Restricted")}</span>` : ""}</div>
       ${p.about ? `<p style="margin-top:8px"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
       ${p.bio ? `<p style="margin-top:4px">${esc(p.bio)}</p>` : ""}
-      <div class="muted small" style="margin:10px 0">${t("UID:")} <span class="mono">${esc(uid)}</span></div>
+      <div class="muted small" style="margin:10px 0">${t("Email:")} ${p.email ? esc(p.email) : t("Email nahi joda")}<br>${t("UID:")} <span class="mono">${esc(uid)}</span></div>
     </div>
     ${isMe ? `<div class="form-ok">${t("Ye aap khud ho (admin). Khud ko restrict/delete nahi kar sakte.")}</div>` : `
     <button class="setting-row" data-a="ban">${icon("block")}
@@ -151,8 +154,32 @@ function openAdminUser(uid) {
     <button class="setting-row" data-a="delete" style="color:var(--danger)">${icon("trash")}
       <span class="grow"><b>${t("User profile delete karo")}</b><br>
       <span class="muted small">${t("Profile aur username hat jayega. Login account Firebase Console se alag se delete karna hoga.")}</span></span></button>`}
+    <div class="setting-row">${icon("phone")}
+      <span class="grow"><b>${t("Devices")}</b><br>
+      <span class="muted small" data-admin-device-count>${t("Load ho rahi hain…")}</span></span>
+      <button class="btn btn-ghost btn-sm" data-a="clear-devices">${t("Devices reset karo")}</button></div>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
 
+  const deviceCountEl = root.querySelector("[data-admin-device-count]");
+  const refreshDeviceCount = async () => {
+    try {
+      const devices = activeDevices(await listDevices(uid));
+      deviceCountEl.textContent = t("{count} device(s) active hain", { count: devices.length });
+    } catch (err) {
+      deviceCountEl.textContent = friendlyError(err);
+    }
+  };
+  refreshDeviceCount();
+  root.querySelector('[data-a="clear-devices"]').onclick = async () => {
+    if (!(await confirmModal(t("Devices reset karo?"),
+      t("{name} (@{username}) ki saari devices logout ho jayengi. Wo dobara login kar sakega.", { name: p.name, username: p.username }),
+      t("Reset karo")))) return;
+    try {
+      await clearAllDevices(uid);
+      toast(t("Devices reset ho gayi."));
+      refreshDeviceCount();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
   const banBtn = root.querySelector('[data-a="ban"]');
   if (banBtn) banBtn.onclick = async () => {
     const banning = !p.banned;
@@ -175,6 +202,10 @@ function openAdminUser(uid) {
       await deleteDoc(doc(db, "users", uid));
       if (p.usernameLower) {
         await deleteDoc(doc(db, "usernames", p.usernameLower)).catch(() => {});
+      }
+      const emailLower = p.emailLower || (p.email || "").toLowerCase();
+      if (emailLower) {
+        await deleteDoc(doc(db, "emails", emailLower)).catch(() => {});
       }
       bust("posts");
       toast(t("User profile delete ho gayi."));

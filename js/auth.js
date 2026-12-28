@@ -6,6 +6,15 @@
 //      email se hota hai.
 //   3) Google — signInWithPopup; popup block/unsupported ho to
 //      signInWithRedirect fallback (result page load par milta hai).
+// EMAIL HAR USER KE LIYE ZAROORI hai (naya ho ya purana):
+//   - Har signup me asli email liya jata hai aur users/{uid}.email
+//     me save hota hai; emails/{emailLower} reservation se ek email
+//     sirf ek hi profile par rehta hai.
+//   - Username-signup par wahi email+password Firebase Auth me link
+//     bhi ho jata hai, taaki baad me email+password se bhi login ho.
+//   - Purane user ki profile me email na ho to login ke baad
+//     mandatory "email jodo" screen aati hai (main.js gate lagata hai);
+//     bina email save kiye app nahi khulta, sirf logout ho sakta hai.
 // Email/Google se pehli baar aane wale user ke paas users/{uid}
 // profile nahi hota — use profile-setup screen par unique username
 // + naam choose karna padta hai (main.js dikhata hai), phir profile
@@ -20,10 +29,12 @@ import {
   signOut, doc, getDoc, updateDoc, serverTimestamp, runTransaction,
   deleteUser, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
   getRedirectResult, sendPasswordResetEmail, fetchSignInMethodsForEmail,
+  linkWithCredential, EmailAuthProvider,
 } from "./firebase-init.js";
 import { $, esc, toast, friendlyError, state } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
 import { getSettings, updateSettings, settingsForNewProfile } from "./settings.js";
+import { removeOwnDeviceSession } from "./devices.js";
 
 export const USERNAME_RE = /^[a-zA-Z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -37,28 +48,89 @@ function validateNameUsername(name, username) {
   }
 }
 
-// Profile doc + username reservation, ek transaction me (atomic).
-// Username kisi aur ke paas ho to "USERNAME_TAKEN" throw hota hai.
+export const isValidEmail = (email) => EMAIL_RE.test((email || "").trim())
+  && !(email || "").trim().toLowerCase().endsWith("@yari.local");
+export const profileHasEmail = (profile) => isValidEmail(profile?.email);
+
+function validateEmail(email) {
+  const clean = (email || "").trim();
+  if (!clean) throw new Error(t("Email likhna zaroori hai. Bina email ke account nahi banega."));
+  if (!isValidEmail(clean)) throw new Error(t("Email sahi nahi lag raha. Dobara check karo."));
+  return clean;
+}
+
+const emailTakenError = (email) => new Error(
+  t("Ye email ({email}) pehle se kisi aur account par hai. Dusra email use karo, ya usi account se login karo.",
+    { email: (email || "").trim() }));
+
+// Profile doc + username reservation + email reservation, ek
+// transaction me (atomic). Username/email kisi aur ke paas ho to
+// "USERNAME_TAKEN" / "EMAIL_TAKEN" throw hota hai.
 async function createProfileDoc(uid, { name, username, bio, email, authProvider, photoURL }) {
   const cleanName = name.trim();
   const cleanUsername = username.trim();
   const lower = cleanUsername.toLowerCase();
-  await runTransaction(db, async (tx) => {
+  const cleanEmail = validateEmail(email);
+  const emailLower = cleanEmail.toLowerCase();
+  const profile = {
+    uid, name: cleanName, username: cleanUsername, usernameLower: lower,
+    bio: (bio || "").trim(), about: "", photoURL: photoURL || "", coverURL: "",
+    email: cleanEmail, emailLower, authProvider: authProvider || "username",
+    blocked: [], banned: false, chatPrefs: {}, starredMessages: [],
+    settings: settingsForNewProfile(),
+    theme: getSettings().theme,
+    privacy: { ...getSettings().privacy },
+    createdAt: serverTimestamp(), lastSeen: serverTimestamp(),
+  };
+  const run = (withEmailReservation) => runTransaction(db, async (tx) => {
     const usernameRef = doc(db, "usernames", lower);
     const snap = await tx.get(usernameRef);
     if (snap.exists()) throw new Error("USERNAME_TAKEN");
+    if (withEmailReservation) {
+      const emailRef = doc(db, "emails", emailLower);
+      const emailSnap = await tx.get(emailRef);
+      if (emailSnap.exists() && emailSnap.data().uid !== uid) {
+        throw new Error("EMAIL_TAKEN");
+      }
+      tx.set(emailRef, { uid, email: cleanEmail, createdAt: serverTimestamp() });
+    }
     tx.set(usernameRef, { uid, username: cleanUsername, createdAt: serverTimestamp() });
-    tx.set(doc(db, "users", uid), {
-      uid, name: cleanName, username: cleanUsername, usernameLower: lower,
-      bio: (bio || "").trim(), about: "", photoURL: photoURL || "", coverURL: "",
-      email: email || "", authProvider: authProvider || "username",
-      blocked: [], banned: false, chatPrefs: {}, starredMessages: [],
-      settings: settingsForNewProfile(),
-      theme: getSettings().theme,
-      privacy: { ...getSettings().privacy },
-      createdAt: serverTimestamp(), lastSeen: serverTimestamp(),
-    });
+    tx.set(doc(db, "users", uid), profile);
   });
+  try {
+    await run(true);
+  } catch (err) {
+    // Nayi rules (emails collection) publish hone se pehle ke kuch
+    // samay ke liye: reservation par permission-denied aaye to bina
+    // reservation ke profile bana do, email phir bhi save hoga.
+    // Rules publish hote hi reservation apne aap lagne lagega.
+    if (err?.code === "permission-denied") await run(false);
+    else throw err;
+  }
+}
+
+// Username wale auth account par asli email+password link karo, taaki
+// user baad me email+password se bhi login kar sake. Return:
+//   { linked: true } ya { linked: false, warning } — linking fail ho
+//   jaye to bhi profile email save hota hai, sirf email-login nahi
+//   chalega; ye baat user ko saaf batayi jati hai.
+async function tryLinkEmailCredential(user, email, password) {
+  const alreadyLinked = (user.providerData || [])
+    .some((pr) => pr.providerId === "password" && pr.email?.toLowerCase() === email.toLowerCase());
+  if (alreadyLinked) return { linked: true };
+  try {
+    await linkWithCredential(user, EmailAuthProvider.credential(email, password));
+    return { linked: true };
+  } catch (err) {
+    if (err?.code === "auth/email-already-in-use"
+        || err?.code === "auth/credential-already-in-use") {
+      return { linked: false, warning: t("Email profile me save ho gaya hai, lekin is email se pehle se ek login account hai, isliye email+password se is account me login nahi hoga. Username se login karte raho, ya admin se kaho.") };
+    }
+    if (err?.code === "auth/requires-recent-login") {
+      return { linked: false, warning: t("Email profile me save ho gaya hai. Email+password login jodne ke liye logout karke dobara login karo, phir Settings se try karo.") };
+    }
+    return { linked: false, warning: t("Email profile me save ho gaya hai, lekin email+password login abhi nahi jud paya. Username/Google se login chalta rahega.") };
+  }
 }
 
 const usernameTakenError = (username) => new Error(
@@ -67,14 +139,15 @@ const usernameTakenError = (username) => new Error(
 
 // ---------- Tareeka 1: Username + password (purana flow) ----------
 
-export async function signup({ name, username, password, bio }) {
+export async function signup({ name, username, email, password, bio }) {
   validateNameUsername(name, username);
+  const cleanEmail = validateEmail(email);
   if (password.length < 6) throw new Error(t("Password kam se kam 6 characters ka rakho. Usse bada kuch bhi chalega — sirf 4 digit ki pabandi nahi hai."));
 
-  // Note: signup se pehle usernames collection padh nahi sakte (rules sirf
-  // logged-in users ko padhne dete hain). Unique hone ki guarantee do jagah
-  // se aati hai: Firebase Auth ka unique email (neeche email-already-in-use)
-  // aur uske baad transaction me usernames/{lower} reservation.
+  // Note: signup se pehle usernames/emails collection padh nahi sakte
+  // (rules sirf logged-in users ko padhne dete hain). Unique hone ki
+  // guarantee Firebase Auth ke unique email aur transaction me
+  // usernames/{lower} + emails/{emailLower} reservation se aati hai.
   let cred;
   try {
     cred = await createUserWithEmailAndPassword(auth, usernameToEmail(username), password);
@@ -83,17 +156,20 @@ export async function signup({ name, username, password, bio }) {
     throw new Error(friendlyError(err));
   }
 
+  // Asli email+password bhi isi account se jod do (email login ke liye).
+  const link = await tryLinkEmailCredential(cred.user, cleanEmail, password);
   try {
     await createProfileDoc(cred.user.uid, {
-      name, username, bio, email: "", authProvider: "username",
+      name, username, bio, email: cleanEmail, authProvider: "username",
     });
   } catch (err) {
     // Profile nahi bana to auth account bhi hata do, taaki username free rahe.
     try { await deleteUser(cred.user); } catch (_) { /* ignore */ }
     if (err.message === "USERNAME_TAKEN") throw usernameTakenError(username);
+    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
     throw new Error(friendlyError(err));
   }
-  return cred.user;
+  return { user: cred.user, warning: link.warning || "" };
 }
 
 export async function login(username, password) {
@@ -204,22 +280,75 @@ export function authProviderOf(user) {
   return isSyntheticEmail(user?.email) ? "username" : "email";
 }
 
-// Logged-in user ke liye profile banao (username reservation ke saath).
-export async function completeProfileSetup({ name, username, bio }) {
+// Logged-in user ke liye profile banao (username + email reservation
+// ke saath). Email zaroori hai: email/Google user ka email auth se
+// aata hai (screen par prefill, badla nahi ja sakta kyunki wahi uska
+// login hai); kabhi auth email na mile to screen par likha email lagega.
+export async function completeProfileSetup({ name, username, bio, email }) {
   const user = auth.currentUser;
   if (!user) throw new Error(t("Pehle login karo."));
   validateNameUsername(name, username);
+  const authEmail = isSyntheticEmail(user.email) ? "" : user.email;
+  const cleanEmail = validateEmail(authEmail || email);
   try {
     await createProfileDoc(user.uid, {
-      name, username, bio,
-      email: isSyntheticEmail(user.email) ? "" : user.email,
+      name, username, bio, email: cleanEmail,
       authProvider: authProviderOf(user),
       photoURL: user.photoURL || "",
     });
   } catch (err) {
     if (err.message === "USERNAME_TAKEN") throw usernameTakenError(username);
+    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
     throw new Error(friendlyError(err));
   }
+}
+
+// Purana user (profile me email nahi): email jodo. Reservation +
+// profile update ek transaction me; username wale account par
+// email+password link bhi try hota hai. Return { warning } — warning
+// ho to email save ho chuka hai, sirf email-login nahi juda.
+export async function addEmailToProfile({ email, password }) {
+  const user = auth.currentUser;
+  if (!user) throw new Error(t("Pehle login karo."));
+  const authEmail = isSyntheticEmail(user.email) ? "" : user.email;
+  const cleanEmail = validateEmail(authEmail || email);
+  const emailLower = cleanEmail.toLowerCase();
+
+  let warning = "";
+  if (!authEmail) {
+    // Username account: email-login ke liye password bhi chahiye.
+    if (!password || password.length < 6) {
+      throw new Error(t("Email login ke liye password bhi likho (kam se kam 6 characters). Wahi password rakho jo username login ka hai, ya naya rakho."));
+    }
+    const link = await tryLinkEmailCredential(user, cleanEmail, password);
+    warning = link.warning || "";
+  }
+
+  const run = (withEmailReservation) => runTransaction(db, async (tx) => {
+    if (withEmailReservation) {
+      const emailRef = doc(db, "emails", emailLower);
+      const emailSnap = await tx.get(emailRef);
+      if (emailSnap.exists() && emailSnap.data().uid !== user.uid) {
+        throw new Error("EMAIL_TAKEN");
+      }
+      tx.set(emailRef, { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
+    }
+    tx.update(doc(db, "users", user.uid),
+      { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() });
+  });
+  try {
+    await run(true);
+  } catch (err) {
+    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
+    if (err?.code === "permission-denied") {
+      // Rules publish se pehle ka samay — bina reservation save karo.
+      try { await run(false); }
+      catch (err2) { throw new Error(friendlyError(err2)); }
+    } else {
+      throw new Error(friendlyError(err));
+    }
+  }
+  return { warning };
 }
 
 // Live username availability (setup screen par user logged-in hota hai,
@@ -237,6 +366,8 @@ export async function logout() {
   try {
     if (state.user) {
       await updateDoc(doc(db, "users", state.user.uid), { lastSeen: serverTimestamp() });
+      // Device session hatao taaki 3-device slot free ho jaye.
+      await removeOwnDeviceSession(state.user.uid);
     }
   } catch (_) { /* ignore */ }
   await signOut(auth);
@@ -319,7 +450,14 @@ export function renderAuthScreen() {
           <input class="input" id="f-username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
                  placeholder="${t("Jaise: aarav_07")}" required />
           ${signupMode ? `<div class="hint">${t("Har username sirf ek hi banda le sakta hai. 3-20 characters, letters/numbers/./_")}</div>` : ""}
-        </div>` : `
+        </div>
+        ${signupMode ? `
+        <div class="field">
+          <label for="f-email">${t("Email (zaroori)")}</label>
+          <input class="input" id="f-email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
+                 placeholder="${t("Jaise: aarav@gmail.com")}" required />
+          <div class="hint">${t("Har account ke liye email zaroori hai. Ye aapki profile me save hoga aur isi email + password se bhi login kar sakoge.")}</div>
+        </div>` : ""}` : `
         <div class="field">
           <label for="f-email">${t("Email")}</label>
           <input class="input" id="f-email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
@@ -364,7 +502,7 @@ export function renderAuthScreen() {
         ${signupMode
           ? t("Account banate hi aap doston ko search karke friend request bhej sakte ho.")
           : method === "username"
-            ? t("Naye ho? Upar {x} dabao. Username wale account ka password bhool gaye ho to app admin se Firebase Console se reset karwana padega — email recovery nahi hai kyunki login username se hota hai.", { x: `<b>${t("Account banao")}</b>` })
+            ? t("Naye ho? Upar {x} dabao. Har account ke liye email zaroori hai — password bhool jao to Email tab se reset email bhej sakte ho.", { x: `<b>${t("Account banao")}</b>` })
             : t("Google se account banaya tha? Upar Google se continue karo — password nahi lagega.")}
       </p>
     </div>`;
@@ -433,13 +571,14 @@ export function renderAuthScreen() {
             await signupWithEmail($("#f-email", root).value, password);
             toast(t("Account ban gaya. Ab naam aur username choose karo."));
           } else {
-            await signup({
+            const result = await signup({
               name: $("#f-name", root).value,
               username: $("#f-username", root).value,
+              email: $("#f-email", root).value,
               password,
               bio: $("#f-bio", root).value,
             });
-            toast(t("Account ban gaya. YARI me swagat hai!"));
+            toast(result.warning || t("Account ban gaya. YARI me swagat hai!"), !!result.warning);
           }
         } else if (authUi.method === "email") {
           await loginWithEmail($("#f-email", root).value, password);
@@ -464,7 +603,7 @@ export function renderAuthScreen() {
 // profile doc nahi). Naam + unique username (+ bio) lekar profile
 // banata hai; profile doc bante hi main.js app me le jayega.
 const setupUi = { values: {} };
-const SETUP_FIELDS = ["s-name", "s-username", "s-bio"];
+const SETUP_FIELDS = ["s-name", "s-username", "s-email", "s-bio"];
 
 export function renderProfileSetup(user) {
   const root = $("#auth-screen");
@@ -484,7 +623,6 @@ export function renderProfileSetup(user) {
       <div class="auth-title">YARI</div>
       <p class="auth-sub">${t("Bas ek kadam aur — apna naam aur username choose karo.")}</p>
       ${languagePickerHTML()}
-      ${email ? `<p class="muted small" style="text-align:center;margin-bottom:14px">${t("Login: {email}", { email: esc(email) })}</p>` : ""}
       <div data-error></div>
       <form data-setup-form novalidate>
         <div class="field">
@@ -496,6 +634,14 @@ export function renderProfileSetup(user) {
           <input class="input" id="s-username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
                  placeholder="${t("Jaise: aarav_07")}" required />
           <div class="hint" data-username-hint>${t("Har username sirf ek hi banda le sakta hai. 3-20 characters, letters/numbers/./_")}</div>
+        </div>
+        <div class="field">
+          <label for="s-email">${t("Email (zaroori)")}</label>
+          <input class="input" id="s-email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
+                 placeholder="${t("Jaise: aarav@gmail.com")}" ${email ? "readonly" : ""} required />
+          <div class="hint">${email
+            ? t("Ye aapke login wala email hai, profile me save hoga.")
+            : t("Har account ke liye email zaroori hai. Ye aapki profile me save hoga.")}</div>
         </div>
         <div class="field">
           <label for="s-bio">${t("Bio (optional)")}</label>
@@ -515,6 +661,7 @@ export function renderProfileSetup(user) {
     nameInput.value = setupUi.values["s-name"] || user?.displayName || "";
     const usernameInput = $("#s-username", root);
     usernameInput.value = setupUi.values["s-username"] || "";
+    $("#s-email", root).value = email || setupUi.values["s-email"] || "";
     $("#s-bio", root).value = setupUi.values["s-bio"] || "";
 
     // Live availability check (debounce + purane jawab ignore karo).
@@ -563,6 +710,7 @@ export function renderProfileSetup(user) {
         await completeProfileSetup({
           name: nameInput.value,
           username: usernameInput.value,
+          email: $("#s-email", root).value,
           bio: $("#s-bio", root).value,
         });
         setupUi.values = {};
@@ -572,6 +720,96 @@ export function renderProfileSetup(user) {
         errorBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
         submit.disabled = false;
         submit.textContent = t("Profile banao aur shuru karo");
+      }
+    };
+  };
+  draw();
+}
+
+// Mandatory email screen: purana user login ho gaya lekin profile me
+// email nahi hai. Bina email save kiye app nahi khulta — sirf logout
+// ka rasta hai. Email save hote hi profile snapshot main.js ko app
+// me le jayega.
+const addEmailUi = { values: {} };
+const ADD_EMAIL_FIELDS = ["e-email", "e-password"];
+
+export function renderAddEmailScreen(user) {
+  const root = $("#auth-screen");
+  const captureValues = () => {
+    ADD_EMAIL_FIELDS.forEach((id) => {
+      const input = document.getElementById(id);
+      if (input && root.contains(input)) addEmailUi.values[id] = input.value;
+    });
+  };
+
+  const draw = () => {
+    captureValues();
+    const authEmail = isSyntheticEmail(user?.email) ? "" : user.email;
+    root.innerHTML = `
+    <div class="auth-card">
+      <img class="auth-logo" src="icons/icon-192.png" alt="YARI" />
+      <div class="auth-title">${t("Apna email jodo")}</div>
+      <p class="auth-sub">${t("Ab har YARI account ke liye email zaroori hai. Email save karte hi app khul jayega.")}</p>
+      ${languagePickerHTML()}
+      <div data-error></div>
+      <form data-add-email-form novalidate>
+        <div class="field">
+          <label for="e-email">${t("Email (zaroori)")}</label>
+          <input class="input" id="e-email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next"
+                 placeholder="${t("Jaise: aarav@gmail.com")}" ${authEmail ? "readonly" : ""} required />
+          <div class="hint">${authEmail
+            ? t("Ye aapke login wala email hai, profile me save hoga.")
+            : t("Ye email aapki profile me save hoga. Ek email sirf ek hi account par reh sakta hai.")}</div>
+        </div>
+        ${authEmail ? "" : `
+        <div class="field">
+          <label for="e-password">${t("Email login ka password")}</label>
+          <div class="input-wrap">
+            <input class="input" id="e-password" type="password" autocomplete="new-password"
+                   placeholder="${t("Apna password")}" enterkeyhint="go" required />
+            <button type="button" class="pw-toggle" data-pw-toggle aria-label="${t("Password dikhao ya chhupao")}">${t("Dikhao")}</button>
+          </div>
+          <div class="hint">${t("Isi password se baad me email + password se bhi login kar sakoge. Wahi password rakho jo username login ka hai, ya naya rakho (kam se kam 6 characters).")}</div>
+        </div>`}
+        <button class="btn btn-primary btn-block" type="submit" data-submit>${t("Email save karo aur app kholo")}</button>
+      </form>
+      <button type="button" class="btn btn-ghost btn-block" data-add-email-logout style="margin-top:10px">${t("Logout karo")}</button>
+      <p class="muted small" style="text-align:center;margin-top:16px;line-height:1.55">
+        ${t("Bina email jode app nahi khulega. Ye sab users ke liye zaroori hai — naya account ho ya purana.")}
+      </p>
+    </div>`;
+
+    bindLanguagePicker(root, () => { captureValues(); draw(); });
+    bindPasswordToggles(root);
+    $("#e-email", root).value = authEmail || addEmailUi.values["e-email"] || "";
+    const pw = $("#e-password", root);
+    if (pw) pw.value = addEmailUi.values["e-password"] || "";
+
+    root.querySelector("[data-add-email-logout]").onclick = async () => {
+      addEmailUi.values = {};
+      try { await signOut(auth); } catch (_) { /* ignore */ }
+    };
+
+    const form = root.querySelector("[data-add-email-form]");
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const errorBox = root.querySelector("[data-error]");
+      const submit = root.querySelector("[data-submit]");
+      errorBox.innerHTML = "";
+      submit.disabled = true;
+      submit.textContent = t("Ruko, ho raha hai…");
+      try {
+        const result = await addEmailToProfile({
+          email: $("#e-email", root).value,
+          password: pw ? pw.value : "",
+        });
+        addEmailUi.values = {};
+        toast(result.warning || t("Email save ho gaya. YARI me swagat hai!"), !!result.warning);
+        // Profile snapshot me email aate hi main.js app dikha dega.
+      } catch (err) {
+        errorBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+        submit.disabled = false;
+        submit.textContent = t("Email save karo aur app kholo");
       }
     };
   };

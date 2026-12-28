@@ -15,6 +15,7 @@ import {
 } from "./core.js";
 import { t } from "./i18n.js";
 import { getSettings } from "./settings.js";
+import { removeOwnDeviceSession } from "./devices.js";
 
 export { offlineCacheOn };
 
@@ -128,7 +129,9 @@ export async function clearDeviceData() {
 
   let persistenceCleared = true;
   try {
-    // Pehle logout, phir Firestore band karke uska IndexedDB cache saaf.
+    // Device session hatao (slot free), phir logout, phir Firestore
+    // band karke uska IndexedDB cache saaf.
+    if (state.user) await removeOwnDeviceSession(state.user.uid);
     try { await signOut(auth); } catch (_) { /* pehle se logout ho sakta hai */ }
     try { await terminate(db); } catch (_) { /* ignore */ }
     await clearIndexedDbPersistence(db);

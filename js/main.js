@@ -6,7 +6,7 @@ import {
   limit, onSnapshot, updateDoc, serverTimestamp, enableNetwork,
 } from "./firebase-init.js";
 import { state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis } from "./core.js";
-import { renderAuthScreen, renderProfileSetup, handleRedirectResult } from "./auth.js";
+import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasEmail, handleRedirectResult } from "./auth.js";
 import { renderFriends } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
@@ -20,6 +20,10 @@ import { t, onLanguageChange } from "./i18n.js";
 import { initSettings, reconcileSettings, getSettings } from "./settings.js";
 import { openJoinGroup } from "./chat.js";
 import { logout } from "./auth.js";
+import {
+  ensureDeviceAllowed, renderDeviceLimitScreen, startDeviceHeartbeat,
+  stopDeviceHeartbeat, watchOwnDevice,
+} from "./devices.js";
 
 const VIEWS = {
   home: renderHome,
@@ -43,6 +47,9 @@ let heartbeat = null;
 let presenceHandler = null;
 let languageListenerOn = false;
 let profileSetupPending = false; // auth hai, profile doc abhi nahi
+let addEmailPending = false; // profile hai, lekin email nahi (purana user)
+let deviceLimitPending = false; // 3 devices pehle se active, entry block
+let deviceLimitDevices = [];
 let profileSetupTimer = null;
 
 export function startApp() {
@@ -55,6 +62,10 @@ export function startApp() {
       if (state.profile) {
         renderShell();
         renderView(); // chat khula ho to ye khud ruk jata hai; room chat.js sambhalta hai
+      } else if (deviceLimitPending) {
+        renderDeviceLimitScreen(deviceLimitDevices);
+      } else if (addEmailPending && state.user) {
+        renderAddEmailScreen(state.user);
       } else if (profileSetupPending && state.user) {
         renderProfileSetup(state.user); // likha hua preserve hota hai (auth.js)
       } else if (!$("#auth-screen").classList.contains("hidden")) {
@@ -115,6 +126,28 @@ function showProfileSetup() {
   renderProfileSetup(state.user);
 }
 
+// Purana user: profile hai lekin email nahi. Mandatory email screen —
+// email save hote hi profile snapshot showApp() le jayega.
+function showAddEmail() {
+  addEmailPending = true;
+  $("#app").classList.add("hidden");
+  $("#setup-screen").classList.add("hidden");
+  const authScreen = $("#auth-screen");
+  authScreen.classList.remove("hidden");
+  renderAddEmailScreen(state.user);
+}
+
+// Device limit block: 3 devices pehle se active hain (admin exempt).
+function showDeviceLimit(devices) {
+  deviceLimitPending = true;
+  deviceLimitDevices = devices || [];
+  $("#app").classList.add("hidden");
+  $("#setup-screen").classList.add("hidden");
+  const authScreen = $("#auth-screen");
+  authScreen.classList.remove("hidden");
+  renderDeviceLimitScreen(deviceLimitDevices);
+}
+
 function showApp() {
   $("#auth-screen").classList.add("hidden");
   $("#setup-screen").classList.add("hidden");
@@ -125,6 +158,10 @@ function showApp() {
 
 function teardownSubscriptions() {
   profileSetupPending = false;
+  addEmailPending = false;
+  deviceLimitPending = false;
+  deviceLimitDevices = [];
+  stopDeviceHeartbeat();
   if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
   state.unsubscribers.forEach((u) => { try { u(); } catch (_) {} });
   state.unsubscribers = [];
@@ -225,6 +262,26 @@ function subscribeAll(uid) {
         // theme kabhi reset nahi hote). App dikhane se pehle kar lo taaki
         // pehli screen hi sahi language/theme me aaye.
         try { await reconcileSettings(uid, state.profile); } catch (_) { /* device wali chalegi */ }
+        // Device limit (admin exempt): 3 se zyada devices par entry nahi.
+        try {
+          const gate = await ensureDeviceAllowed(uid);
+          if (!gate.allowed) {
+            showDeviceLimit(gate.devices);
+            resolve();
+            return;
+          }
+          startDeviceHeartbeat(uid);
+          state.unsubscribers.push(watchOwnDevice(uid));
+        } catch (err) {
+          console.warn("Device check nahi ho paya, entry de rahe hain:", err);
+        }
+        if (!profileHasEmail(state.profile)) {
+          // Email har user ke liye zaroori hai — purane account ko
+          // pehle email jodna hoga, tabhi app khulega.
+          showAddEmail();
+          resolve();
+          return;
+        }
         showApp();
         resolve();
         // Invite link (?join=CODE) se aaye ho to group join karwao.
@@ -237,6 +294,15 @@ function subscribeAll(uid) {
         // Dusre device se settings badli hon to yahan bhi lagao
         // (account wali updatedAt nayi ho tabhi — loop nahi banega,
         // kyunki is haalat me reconcile account me kuch nahi likhta).
+        if (addEmailPending && profileHasEmail(state.profile)) {
+          addEmailPending = false;
+          showApp();
+          return;
+        }
+        if (!addEmailPending && !profileHasEmail(state.profile)) {
+          showAddEmail();
+          return;
+        }
         const remoteAt = state.profile.settings?.updatedAt || 0;
         if (remoteAt > (getSettings().updatedAt || 0)) {
           reconcileSettings(uid, state.profile).catch(() => {});
