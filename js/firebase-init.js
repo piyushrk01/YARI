@@ -23,7 +23,7 @@ import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
   deleteDoc, query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp,
   Timestamp, arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
-  terminate, clearIndexedDbPersistence, getCountFromServer,
+  terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import { firebaseConfig } from "./firebase-config.js";
@@ -81,5 +81,5 @@ export {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy, limit, limitToLast, onSnapshot, serverTimestamp, Timestamp,
   arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
-  terminate, clearIndexedDbPersistence, getCountFromServer,
+  terminate, clearIndexedDbPersistence, getCountFromServer, enableNetwork,
 };

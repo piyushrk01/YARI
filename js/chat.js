@@ -92,17 +92,38 @@ function convAvatar(conv, size = "") {
 export async function ensureDM(otherUid) {
   const id = dmId(state.user.uid, otherUid);
   const ref = doc(db, "conversations", id);
-  const snap = await getDoc(ref);
+  const createDM = () => setDoc(ref, {
+    type: "dm", members: [state.user.uid, otherUid].sort(), admins: [],
+    name: "", description: "", photoURL: "", mutedBy: [],
+    createdBy: state.user.uid, createdAt: serverTimestamp(),
+    lastMessage: "", lastMessageKey: "", lastMessageParams: {},
+    lastMessageAt: serverTimestamp(), unread: {},
+    pinnedMessage: null, disappearAfterSec: disappearingDefaultSec(),
+    inviteCode: "",
+  });
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    // Purane rules me jo conversation doc abhi bana hi nahi hai, use
+    // padhne par Firestore "permission-denied" deta hai (rules
+    // resource.data.members dekhte hain, aur doc hai hi nahi) — isliye
+    // pehli baar chat kholne par hamesha permission error aata tha aur
+    // chat kabhi banti hi nahi thi. Is haalat me doc banane ki koshish
+    // karo: doc na ho to ban jayega; doc ho lekin hum member na hon to
+    // create/update bhi rules rok denge aur asal error dikhega.
+    if (err?.code !== "permission-denied") throw err;
+    await createDM();
+    return id;
+  }
   if (!snap.exists()) {
-    await setDoc(ref, {
-      type: "dm", members: [state.user.uid, otherUid].sort(), admins: [],
-      name: "", description: "", photoURL: "", mutedBy: [],
-      createdBy: state.user.uid, createdAt: serverTimestamp(),
-      lastMessage: "", lastMessageKey: "", lastMessageParams: {},
-      lastMessageAt: serverTimestamp(), unread: {},
-      pinnedMessage: null, disappearAfterSec: disappearingDefaultSec(),
-      inviteCode: "",
-    });
+    await createDM();
+  } else if (!(snap.data().members || []).includes(state.user.uid)) {
+    // Doc hai lekin members me hum nahi hain — ye asal "not a member"
+    // haalat hai, missing-doc wali nahi.
+    const err = new Error(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."));
+    err.code = "permission-denied";
+    throw err;
   }
   return id;
 }
@@ -439,12 +460,34 @@ export async function openChatRoom(convId) {
   if (!conv) {
     try {
       const snap = await getDoc(doc(db, "conversations", convId));
-      if (!snap.exists()) { toast(t("Ye chat nahi mili."), true); return; }
-      conv = { id: snap.id, ...snap.data() };
-    } catch (err) {
-      toast(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."), true);
-      return;
+      if (snap.exists()) conv = { id: snap.id, ...snap.data() };
+    } catch (_) { /* neeche DM-repair / asal error handle hoga */ }
+  }
+  if (!conv && convId.startsWith("dm_")) {
+    // DM ka doc abhi bana hi nahi hai (jaise request accept ke turant
+    // baad, ya purani chat jo kabhi bani hi nahi). Dost ke saath hai
+    // to doc bana kar kholo — "permission denied" mat dikhao.
+    const otherUid = convId.slice(3).split("_")
+      .find((u) => u && u !== state.user.uid);
+    if (otherUid && (state.friends.has(otherUid) || state.users.has(otherUid))) {
+      try {
+        await ensureDM(otherUid);
+        const snap = await getDoc(doc(db, "conversations", convId));
+        if (snap.exists()) conv = { id: snap.id, ...snap.data() };
+      } catch (_) { /* neeche error dikhega */ }
     }
+  }
+  if (!conv) {
+    state.activeChatId = null;
+    toast(t("Ye chat nahi mili."), true);
+    return;
+  }
+  if (!(conv.members || []).includes(state.user.uid) && !state.isAdmin) {
+    // Sach me member nahi hain (group se hataye gaye) — messages
+    // listener lagane se sirf permission error aayega.
+    state.activeChatId = null;
+    toast(t("Ye chat khul nahi payi — shayad aap ab iske member nahi ho."), true);
+    return;
   }
   room = {
     convId, conv, messages: [], unsubs: [], replyTo: null,
@@ -583,12 +626,31 @@ function subscribeRoom() {
   const msgQuery = query(
     collection(db, "conversations", convId, "messages"),
     orderBy("createdAt", "asc"), limitToLast(150));
-  room.unsubs.push(onSnapshot(msgQuery, (snap) => {
+  // Messages listener error par band ho jata hai; dobara lagao taaki
+  // naye messages bina chat band-khole live aate rahein.
+  let msgUnsub = null;
+  let msgRetry = null;
+  let msgRetries = 0;
+  const startMsgListener = () => {
     if (!room || room.convId !== convId) return;
-    room.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    renderMessages();
-    markMessagesRead();
-  }, (err) => toast(friendlyError(err), true)));
+    msgUnsub = onSnapshot(msgQuery, (snap) => {
+      if (!room || room.convId !== convId) return;
+      msgRetries = 0;
+      room.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderMessages();
+      markMessagesRead();
+    }, (err) => {
+      if (!room || room.convId !== convId) return;
+      if (msgRetries === 0) toast(friendlyError(err), true);
+      msgRetries += 1;
+      msgRetry = setTimeout(startMsgListener, Math.min(30000, 2000 * msgRetries));
+    });
+  };
+  startMsgListener();
+  room.unsubs.push(() => {
+    if (msgRetry) clearTimeout(msgRetry);
+    if (msgUnsub) { try { msgUnsub(); } catch (_) {} }
+  });
 
   room.unsubs.push(onSnapshot(collection(db, "conversations", convId, "typing"), (snap) => {
     if (!room || room.convId !== convId) return;

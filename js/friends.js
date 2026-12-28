@@ -15,6 +15,13 @@ export const isBlocked = (uid) => (state.profile?.blocked || []).includes(uid);
 
 export async function sendFriendRequest(toUid) {
   if (isBlocked(toUid)) throw new Error(t("Aapne is user ko block kiya hua hai. Pehle unblock karo."));
+  // Pehle se dost / request bheji hui / uski request aayi hui ho to
+  // dobara setDoc mat karo — maujooda doc par setDoc "update" ban jata
+  // hai aur rules use rok kar permission-denied de dete hain.
+  if (state.friends.has(toUid)) return;
+  if (state.requestsOut.some((r) => r.to === toUid)) return;
+  const incoming = state.requestsIn.find((r) => r.from === toUid);
+  if (incoming) { await acceptRequest(incoming); return; }
   // Deterministic id: ek hi jodi ki duplicate request nahi banegi, aur
   // rules friendship banane se pehle is request ka hona check kar sakte hain.
   await setDoc(doc(db, "friendRequests", `${state.user.uid}_${toUid}`), {
@@ -25,12 +32,20 @@ export async function sendFriendRequest(toUid) {
 }
 
 export async function acceptRequest(req) {
-  const batch = writeBatch(db);
-  batch.set(doc(db, "friendships", pairId(state.user.uid, req.from)), {
-    users: [state.user.uid, req.from].sort(), createdAt: serverTimestamp(),
-  });
-  batch.delete(doc(db, "friendRequests", req.id));
-  await batch.commit();
+  if (!req) return;
+  if (!state.friends.has(req.from)) {
+    const batch = writeBatch(db);
+    batch.set(doc(db, "friendships", pairId(state.user.uid, req.from)), {
+      users: [state.user.uid, req.from].sort(), createdAt: serverTimestamp(),
+    });
+    batch.delete(doc(db, "friendRequests", req.id));
+    await batch.commit();
+  }
+  // Accept hote hi DM conversation bana do taaki dono taraf chat list
+  // me chat turant dikhe aur khulne par koi permission error na aaye.
+  // Ye fail ho jaye to bhi dosti ban chuki hai — chat kholne par
+  // ensureDM dobara koshish karega.
+  try { await ensureDM(req.from); } catch (e) { console.warn("DM create fail", e); }
   await notify(req.from, "friend_accept", "Request accept ho gayi",
     `${state.profile.name} ne aapki friend request accept kar li. Ab chat kar sakte ho!`);
   toast(t("Dost ban gaya! Ab chat kar sakte ho."));

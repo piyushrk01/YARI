@@ -3,7 +3,7 @@
 
 import {
   auth, db, onAuthStateChanged, collection, doc, query, where,
-  limit, onSnapshot, updateDoc, serverTimestamp,
+  limit, onSnapshot, updateDoc, serverTimestamp, enableNetwork,
 } from "./firebase-init.js";
 import { state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis } from "./core.js";
 import { renderAuthScreen, renderProfileSetup, handleRedirectResult } from "./auth.js";
@@ -131,6 +131,7 @@ function teardownSubscriptions() {
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
   if (presenceHandler) {
     document.removeEventListener("visibilitychange", presenceHandler);
+    window.removeEventListener("online", presenceHandler);
     presenceHandler = null;
   }
   state.users = new Map();
@@ -162,7 +163,33 @@ function subscribeAll(uid) {
       if (!profileLoaded) reject(err);
       else toast(friendlyError(err), true);
     };
-    const sub = (q, handler) => state.unsubscribers.push(onSnapshot(q, handler, onError));
+    // Listener error par Firestore us listener ko hamesha ke liye band
+    // kar deta hai — phir friend request/message bina refresh ke
+    // kabhi nahi dikhta tha. Isliye error par thodi der baad wahi
+    // listener dobara lagao (auth token refresh / rules propagate /
+    // network wapas aane par khud theek ho jayega).
+    const sub = (q, handler) => {
+      let stopped = false;
+      let unsub = null;
+      let retryTimer = null;
+      let retries = 0;
+      const start = () => {
+        if (stopped) return;
+        unsub = onSnapshot(q, (snap) => { retries = 0; handler(snap); }, (err) => {
+          onError(err);
+          if (stopped) return;
+          retries += 1;
+          const delay = Math.min(30000, 2000 * retries);
+          retryTimer = setTimeout(start, delay);
+        });
+      };
+      start();
+      state.unsubscribers.push(() => {
+        stopped = true;
+        if (retryTimer) clearTimeout(retryTimer);
+        if (unsub) { try { unsub(); } catch (_) {} }
+      });
+    };
     const rerender = () => { if (state.profile) { renderShell(); renderView(); } };
 
     // Meri profile — pehli baar aate hi app dikhao.
@@ -308,8 +335,17 @@ function subscribeAll(uid) {
     };
     ping();
     heartbeat = setInterval(ping, 5 * 60 * 1000);
-    presenceHandler = ping;
+    // Phone par app background se wapas aaye ya internet wapas aaye to
+    // Firestore ko turant jagao, taaki request/message bina refresh ke
+    // usi pal dikh jaye (PWA background me listeners so jate hain).
+    presenceHandler = () => {
+      if (document.visibilityState === "visible") {
+        enableNetwork(db).catch(() => {});
+      }
+      ping();
+    };
     document.addEventListener("visibilitychange", presenceHandler);
+    window.addEventListener("online", presenceHandler);
   });
 }
 
@@ -401,16 +437,31 @@ function renderView() {
   // Chat khula ho to peeche ka view dobara mat banao (typing disturb hoga).
   if (isChatOpen()) return;
   // User kuch type kar raha ho ya post ke liye photo choose ki ho to
-  // re-render rok do (composer/comment/search disturb na ho).
+  // re-render rok do (composer/comment disturb na ho). LEKIN search
+  // box par focus ho to mat roko: dost search karke wahi rukne par
+  // aayi hui friend request/message bina refresh ke kabhi dikhta hi
+  // nahi tha (ye guard har 4 second me dobara queue ho jata tha).
+  // Search ke liye render turant karo aur focus+cursor wapas rakho.
   const active = document.activeElement;
-  const typingInView = active && ["TEXTAREA", "INPUT"].includes(active.tagName)
+  const inView = active && ["TEXTAREA", "INPUT"].includes(active.tagName)
     && $("#view").contains(active);
+  const isSearchBox = inView && (active.type === "search"
+    || [...active.attributes].some((a) => a.name.startsWith("data-") && a.name.includes("search")));
+  const typingInView = inView && !isSearchBox;
   const mediaChosen = !!document.querySelector("[data-post-preview] .media-preview");
   if (typingInView || mediaChosen) {
     renderQueued = true;
     setTimeout(() => { renderQueued = false; renderView(); }, 4000);
     return;
   }
+  const focusRestore = isSearchBox ? {
+    attrs: [...active.attributes]
+      .filter((a) => a.name.startsWith("data-"))
+      .map((a) => `[${a.name}]`).join(""),
+    value: active.value,
+    start: active.selectionStart,
+    end: active.selectionEnd,
+  } : null;
   const view = $("#view");
   const scrollY = window.scrollY;
   if (state.profile.banned && !state.isAdmin) {
@@ -431,6 +482,14 @@ function renderView() {
       } catch (_) { /* ignore */ }
       closeBtn.closest("[data-announce]")?.remove();
     };
+  }
+  if (focusRestore?.attrs) {
+    const again = view.querySelector(focusRestore.attrs);
+    if (again) {
+      if (again.value !== focusRestore.value) again.value = focusRestore.value;
+      again.focus();
+      try { again.setSelectionRange(focusRestore.start, focusRestore.end); } catch (_) {}
+    }
   }
   window.scrollTo(0, scrollY);
 }
