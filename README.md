@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.2.1
+- **Current version:** 1.3.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -83,6 +83,18 @@ restored identically across them:
   original quality. With Cloudinary configured, the photo is saved to the
   account and visible to friends; without it, the photo stays on that
   device only (the app says so clearly).
+- **Pronouns and social media links:** Edit profile has a pronouns
+  field and an "Other social media links" section — choose the
+  platform (Instagram, GitHub, Facebook, YouTube, X, LinkedIn,
+  Telegram, WhatsApp, Snapchat, Spotify, or a generic website), paste
+  the link below it, up to 5 links. On save, each link gets that
+  platform's small icon automatically; the platform is also detected
+  from the link's domain, so an `instagram.com/...` link always gets
+  the Instagram icon. Links show on the profile as icon + handle and
+  open in a new tab. On a private profile, non-friends do not see the
+  bio, pronouns, or social links (same as the about text). Only
+  `https://` links are accepted (`https://` is added automatically if
+  missing); dangerous schemes such as `javascript:` are blocked.
 - **Refresh restore:** refreshing reopens the same tab/chat/profile you
   were on (the route is remembered on the device and in the URL hash,
   e.g. `#/chat/...`). Logout clears it, and a different account never
@@ -521,6 +533,8 @@ js/chat.js                  Chat list/room, voice, polls, view-once, forward,
                             disappearing, retention, PDF export, group invites
 js/friends.js               Search, friend requests, block/unblock
 js/social.js                Home, feed, stories, post limits
+js/social-links.js          Bio social media links: platform icons,
+                            domain detection, link validation
 js/notifications.js         In-app notification center
 js/profile.js               Profile, settings, theme picker, password
 js/admin.js                 Admin Panel (lazy-loaded only for admin login)
@@ -554,7 +568,7 @@ icons/                      App icons
 
 | Collection | Contents |
 |---|---|
-| `users/{uid}` | Public profile: name, username, **email (required)** + emailLower, bio, about, photo/cover URL, **banned**, privacy mirror (only profileVisibility/showLastSeen/discoverable), lastSeen (only while last-seen is on) |
+| `users/{uid}` | Public profile: name, username, **email (required)** + emailLower, bio, about, pronouns, `socialLinks` (up to 5 `{platform, url}`), photo/cover URL, **banned**, privacy mirror (only profileVisibility/showLastSeen/discoverable), lastSeen (only while last-seen is on) |
 | `users/{uid}/private/state` | **Private** (self + admin only): `settings` (language/theme/privacy/notifications/chat preferences + `appearance`: wallpaper/font), `blocked`, `starredMessages`, `chatPrefs` (pin/archive/clear), private lastSeen |
 | `usernames/{usernameLower}` | Unique username reservation |
 | `emails/{emailLower}` | Unique email reservation (uid, email) — one email, one account |
@@ -710,7 +724,7 @@ appears, with one automatic reload at boot (loop-protected).
    bad commit (or re-upload the files from the last good commit). The
    backup zip has the same files.
 2. Do not move the version backwards — raise it one patch in
-   `js/version.js` + `version.json` (for example 1.2.1) and bump
+   `js/version.js` + `version.json` (for example 1.3.0) and bump
    `SHELL_CACHE` again, so users get the "new version" banner and land
    on the good code.
 3. If the rules changed too, re-publish the old rules in the Firebase
