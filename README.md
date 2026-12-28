@@ -84,9 +84,17 @@ privacy) teeno par ek jaise save/restore hoti hain:
 - Profile photo, cover photo, **bio** aur **about/status** text.
   Photo/cover **gallery se** lagti hai, crop preview (drag + zoom) ke
   saath — gol crop profile photo ke liye, chauda crop cover ke liye.
-  Cloudinary configured ho to photo account me save hokar sab doston ko
-  dikhti hai; configured na ho to photo sirf usi device par rehti hai
-  (app me ye baat saaf likhi aati hai)
+  Profile page par cover ya photo par tap karke (camera button) bhi
+  badal sakte hain, Edit profile se bhi. Sirf profile/cover photo
+  halki si compress hoti hai (profile max ~800px, cover max ~1600px,
+  JPEG quality 0.85) taaki jaldi load ho — chat/post/story media
+  original quality hi rehta hai. Cloudinary configured ho to photo
+  account me save hokar sab doston ko dikhti hai; configured na ho to
+  photo sirf usi device par rehti hai (app me ye baat saaf likhi aati hai)
+- **Refresh restore:** page refresh karne par wahi tab/chat/profile
+  khulta hai jahan the (route device par aur URL hash me yaad rehta
+  hai, jaise `#/chat/...`). Logout par ye saaf ho jata hai; dusra
+  account login kare to purana route restore nahi hota
 
 ### Themes (naya UI)
 Phone-first naya design, **6 themes** — Settings ya upar palette button se
