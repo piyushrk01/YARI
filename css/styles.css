@@ -1274,3 +1274,35 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 .list > .list-row-wrap:nth-child(6) { animation-delay: .15s; }
 .list > .list-row-wrap:nth-child(7) { animation-delay: .18s; }
 .list > .list-row-wrap:nth-child(8) { animation-delay: .21s; }
+
+/* Social media links (bio) */
+.social-links {
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+  margin: 10px 0 4px;
+}
+.social-link {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px 6px 7px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface, rgba(127,127,127,.08));
+  color: inherit; text-decoration: none; font-size: .86rem; font-weight: 600;
+  max-width: 100%; min-height: 36px;
+}
+.social-link span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.social-link:active { transform: scale(.97); }
+.social-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%; color: #fff; flex: none;
+}
+.social-edit-row {
+  border: 1px solid var(--border); border-radius: 14px;
+  padding: 12px; margin-bottom: 10px;
+}
+.social-edit-row .social-edit-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+}
+.social-edit-row select.input { flex: 1; min-width: 0; }
+.social-remove {
+  flex: none; width: 40px; height: 40px; border-radius: 10px;
+  border: 1px solid var(--border); background: transparent;
+  color: var(--danger); font-size: 1.05rem; cursor: pointer;
+}
