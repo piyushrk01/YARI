@@ -87,7 +87,7 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
     privacy: publicPrivacyMirror(getSettings().privacy),
     createdAt: serverTimestamp(),
     ...(getSettings().privacy?.showLastSeen === false
-      ? {} : { lastSeen: serverTimestamp() }),
+      ? {} : { lastSeen: serverTimestamp(), online: true }),
   };
   const privateState = {
     settings: settingsForNewProfile(),
@@ -397,8 +397,9 @@ export async function logout() {
         await savePrivateState(state.user.uid,
           { lastSeen: serverTimestamp() }, null);
       } else {
+        // Logout = turant offline, doston ko online na dikhe.
         await updateDoc(doc(db, "users", state.user.uid),
-          { lastSeen: serverTimestamp() });
+          { lastSeen: serverTimestamp(), online: false });
       }
       // Device session hatao taaki 3-device slot free ho jaye.
       await removeOwnDeviceSession(state.user.uid);

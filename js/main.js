@@ -7,7 +7,7 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis,
-  isModalOpen, clearModalLayer,
+  isModalOpen, clearModalLayer, isOnline,
 } from "./core.js";
 import {
   initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
@@ -36,7 +36,7 @@ import {
 import { installBannerHTML, bindInstall } from "./install.js";
 import { loadLocalProfileImages } from "./appearance.js";
 import {
-  loadAndMigratePrivateState, privateStateRef, savePrivateState,
+  loadAndMigratePrivateState, privateStateRef,
 } from "./private-state.js";
 import { markBootOk } from "./safety.js";
 import {
@@ -84,6 +84,7 @@ const NAV = [
 
 let heartbeat = null;
 let presenceHandler = null;
+let presenceTick = null; // online->offline flip screen par laane ke liye
 let languageListenerOn = false;
 let profileSetupPending = false; // auth hai, profile doc abhi nahi
 let addEmailPending = false; // profile hai, lekin email nahi (purana user)
@@ -312,9 +313,11 @@ function teardownSubscriptions() {
   state.unsubscribers.forEach((u) => { try { u(); } catch (_) {} });
   state.unsubscribers = [];
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+  if (presenceTick) { clearInterval(presenceTick); presenceTick = null; }
   if (presenceHandler) {
     document.removeEventListener("visibilitychange", presenceHandler);
     window.removeEventListener("online", presenceHandler);
+    window.removeEventListener("pagehide", presenceHandler);
     presenceHandler = null;
   }
   state.users = new Map();
@@ -498,8 +501,9 @@ function subscribeAll(uid) {
         if (profileSignature(state.users.get(d.id)) !== profileSignature(next)) changed = true;
         state.users.set(d.id, next);
       });
-      // Kisi ka sirf lastSeen badla ho to re-render ki zaroorat nahi —
-      // online dot agle kisi render par taaza ho jayega.
+      // Kisi ka sirf lastSeen badla ho (heartbeat) to re-render ki
+      // zaroorat nahi. Lekin online true<->false signature me hai,
+      // isliye app band/khulne par dot turant badal jata hai.
       if (changed) rerender();
     });
 
@@ -625,41 +629,94 @@ function subscribeAll(uid) {
       rerender();
     });
 
-    // Presence heartbeat (online / last seen). Free plan par har write
-    // ginna padta hai, isliye 5 minute me ek baar, aur sirf jab app
-    // screen par dikh raha ho. "Online" ki seema core.js me 6 minute hai.
+    // Presence heartbeat (online / last seen). Owner ki shikayat
+    // thi: app band karne par bhi dusre ko online dikhta rehta tha
+    // (purana heartbeat 5 minute ka tha, seema 6 minute). Ab:
+    //  - App screen par ho to har 10 second me ek write
+    //    (online: true + lastSeen). Yahi ek write hai; background
+    //    me koi write nahi.
+    //  - App band/background (visibilitychange hidden / pagehide)
+    //    par turant online: false — dost ko usi pal offline
+    //    dikhta hai, 5 second ke andar.
+    //  - App crash/kill ho jaye aur offline write na ja paye to
+    //    18 second purana heartbeat offline maan liya jata hai
+    //    (core.js isOnline + neeche wala 5s tick screen taaza
+    //    karta hai).
+    // Free plan ka sach: 10s heartbeat = 360 writes/ghana/user
+    // jab app khula ho. Isse halka koi bharosemand tarika
+    // Firestore me nahi hai (onDisconnect jaisi cheez yahan
+    // nahi hoti); isliye write sirf tab, jab app sach me screen
+    // par hai, aur "Last seen dikhao" OFF wale ke liye bilkul
+    // koi presence write nahi (usey koi dekh hi nahi sakta).
     let lastPing = 0;
-    const ping = () => {
+    let lastSweep = 0;
+    let markedOffline = false;
+    const showPresence = () =>
+      getSettings().privacy?.showLastSeen !== false;
+    const ping = (force = false) => {
       if (document.visibilityState !== "visible") return;
-      if (Date.now() - lastPing < 60 * 1000) return;
-      lastPing = Date.now();
-      // App khula rehte hue bhi 24 ghante purani story hat jaye.
-      const beforeStories = state.stories.length;
-      state.stories = sweepExpiredStories(state.stories);
-      if (state.stories.length !== beforeStories) rerender();
-      // Last seen band ho to public profile me heartbeat mat likho
-      // (raw doc se leak hota) — private state me jayega.
-      if (getSettings().privacy?.showLastSeen === false) {
-        savePrivateState(uid, { lastSeen: serverTimestamp() }, null)
-          .catch(() => {});
-      } else {
-        updateDoc(doc(db, "users", uid),
-          { lastSeen: serverTimestamp() }).catch(() => {});
+      const now = Date.now();
+      // App khula rehte hue bhi 24 ghante purani story hat jaye
+      // (ye check minute me ek baar kaafi hai, write nahi hai).
+      if (now - lastSweep >= 60 * 1000) {
+        lastSweep = now;
+        const beforeStories = state.stories.length;
+        state.stories = sweepExpiredStories(state.stories);
+        if (state.stories.length !== beforeStories) rerender();
       }
+      if (!showPresence()) return; // OFF = koi presence write nahi
+      if (!force && now - lastPing < 9000) return;
+      lastPing = now;
+      markedOffline = false;
+      updateDoc(doc(db, "users", uid),
+        { online: true, lastSeen: serverTimestamp() }).catch(() => {});
     };
-    ping();
-    heartbeat = setInterval(ping, 5 * 60 * 1000);
+    // App band/background: turant offline mark karo. Ye write
+    // best-effort hai — page band hote waqt browser kabhi-kabhi
+    // rok deta hai; tab 18s wali seema peeche se sambhal leti hai.
+    const markOffline = () => {
+      if (markedOffline || !showPresence()) return;
+      markedOffline = true;
+      lastPing = 0;
+      updateDoc(doc(db, "users", uid),
+        { online: false, lastSeen: serverTimestamp() }).catch(() => {});
+    };
+    ping(true);
+    heartbeat = setInterval(() => ping(), 10 * 1000);
+    // Dusre user ka heartbeat ruk jaye (crash/kill/network) to koi
+    // naya snapshot nahi aayega — har 5 second me khud check karo
+    // ki online walo ki list badli ya nahi, badli ho tabhi screen
+    // taaza karo (faltu re-render nahi).
+    let onlineKey = "";
+    const presenceCheck = () => {
+      if (!state.profile) return;
+      const key = [...state.users.values()]
+        .filter((p) => p.uid !== uid && isOnline(p))
+        .map((p) => p.uid).sort().join(",");
+      if (key === onlineKey) return;
+      const first = onlineKey === "" && key === "";
+      onlineKey = key;
+      if (first) return;
+      rerender();
+      if (isChatOpen()) refreshRoomHeader();
+    };
+    presenceCheck();
+    presenceTick = setInterval(presenceCheck, 5 * 1000);
     // Phone par app background se wapas aaye ya internet wapas aaye to
     // Firestore ko turant jagao, taaki request/message bina refresh ke
     // usi pal dikh jaye (PWA background me listeners so jate hain).
-    presenceHandler = () => {
-      if (document.visibilityState === "visible") {
-        enableNetwork(db).catch(() => {});
+    presenceHandler = (event) => {
+      if (event?.type === "pagehide"
+          || document.visibilityState !== "visible") {
+        markOffline();
+        return;
       }
-      ping();
+      enableNetwork(db).catch(() => {});
+      ping(true); // wapas aate hi turant online
     };
     document.addEventListener("visibilitychange", presenceHandler);
     window.addEventListener("online", presenceHandler);
+    window.addEventListener("pagehide", presenceHandler);
   });
 }
 

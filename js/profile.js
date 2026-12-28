@@ -14,7 +14,7 @@ import {
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
   icon, toMillis, fmtAgo, confirmModal, localCoverUrl, localPhotoUrl,
-  setLocalImageOverride,
+  setLocalImageOverride, isOnline,
 } from "./core.js";
 import {
   listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
@@ -320,8 +320,8 @@ export function renderProfile(el) {
     .find((o) => o.hours === disappearingHours(settings.chat.disappearingDefault))?.label || "";
   const joined = p.createdAt
     ? new Date(toMillis(p.createdAt)).toLocaleDateString(languageLocale(),
-        { day: "numeric", month: "short", year: "2-digit" })
-    : "—";
+        { day: "numeric", month: "short", year: "numeric" })
+    : "";
 
   el.innerHTML = `
     <div class="profile-hero">
@@ -333,25 +333,33 @@ export function renderProfile(el) {
           aria-label="${esc(t("Cover photo badlo"))}">${icon("camera")}</button>
       </div>
       <div class="profile-body">
-        <button type="button" class="avatar-change" data-photo-change
-          aria-label="${esc(t("Profile photo badlo"))}">
-          ${avatarHTML(p, "lg")}
-          <span class="avatar-cam">${icon("camera")}</span>
-        </button>
+        <div class="profile-top">
+          <button type="button" class="avatar-change" data-photo-change
+            aria-label="${esc(t("Profile photo badlo"))}">
+            ${avatarHTML(p, "lg")}
+            <span class="avatar-cam">${icon("camera")}</span>
+          </button>
+          <div class="profile-stats">
+            <button type="button" class="profile-stat" data-stat-friends
+              aria-label="${esc(t("Dost"))}">
+              <b>${state.friends.size}</b><span>${t("Dost")}</span>
+            </button>
+            <button type="button" class="profile-stat" data-stat-posts
+              aria-label="${esc(t("Posts"))}">
+              <b>${myPosts.length}</b><span>${t("Posts")}</span>
+            </button>
+          </div>
+        </div>
         <div class="profile-name">${esc(p.name)}</div>
         <div class="profile-username">@${esc(p.username)}${p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
         <div class="profile-chips">
           <span class="profile-chip">${settings.privacy?.profileVisibility === "public"
             ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
+          ${isOnline(p) ? `<span class="profile-chip online-chip"><i></i>${t("online")}</span>` : ""}
         </div>
         ${p.about ? `<div class="profile-about">${esc(p.about)}</div>` : ""}
         ${p.bio ? `<p class="profile-bio">${esc(p.bio)}</p>` : ""}
         ${socialLinksHTML(p)}
-        <div class="profile-stats">
-          <div><b>${state.friends.size}</b><span>${t("Dost")}</span></div>
-          <div><b>${myPosts.length}</b><span>${t("Posts")}</span></div>
-          <div><b>${esc(joined)}</b><span>${t("YARI par")}</span></div>
-        </div>
         <div class="profile-actions">
           <button class="btn btn-primary grow" data-edit-profile>${icon("edit")} ${t("Profile badlo")}</button>
           <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
@@ -461,9 +469,10 @@ export function renderProfile(el) {
         <span class="grow"><b>${t("Device se local data saaf karo")}</b><br><span class="muted small">${t("Is device se cache/drafts hatenge aur logout ho jayega. Account aur chats server par rahengi, dobara login par wapas aa jayengi.")}</span></span></button>
     </div>
 
-    <div class="section-title">${t("Meri posts")}</div>
+    <div class="section-title" data-my-posts-title>${t("Meri posts")}</div>
     ${myPosts.length ? "" : `<div class="empty">${t("Abhi koi post nahi ki. Home tab se pehli post karo!")}<br><button class="btn btn-ghost btn-sm" data-goto-home style="margin-top:12px">${t("Home par jao")}</button></div>`}
     <div data-my-posts></div>
+    ${joined ? `<div class="profile-joined">${esc(t("YARI par {time} se hai", { time: joined }))}</div>` : ""}
   `;
 
   const postsHolder = $("[data-my-posts]", el);
@@ -475,6 +484,12 @@ export function renderProfile(el) {
     state.posts = original;
   }
 
+  // Stats clickable: Dost -> friends list, Posts -> apni posts.
+  $("[data-stat-friends]", el).onclick = () => state.navigate("friends");
+  $("[data-stat-posts]", el).onclick = () => {
+    $("[data-my-posts-title]", el)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   $("[data-edit-profile]", el).onclick = () => openEditProfile();
   // Bio/social seedha kholo — dhundhna na pade.
   $("[data-edit-bio]", el).onclick = () => openEditProfile(true);

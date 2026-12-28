@@ -150,10 +150,11 @@ export const publicPrivacyMirror = (privacy) => ({
 async function writeProfile(uid, settings) {
   const mirror = {
     privacy: publicPrivacyMirror(settings.privacy),
-    // Last seen band ho to purana public lastSeen bhi hata do,
-    // warna raw profile doc se wo phir bhi padha ja sakta tha.
+    // Last seen band ho to purana public lastSeen + online bhi
+    // hata do, warna raw profile doc se wo phir bhi padha ja
+    // sakta tha aur online dot atka reh sakta tha.
     ...(settings.privacy?.showLastSeen === false
-      ? { lastSeen: deleteField() } : {}),
+      ? { lastSeen: deleteField(), online: deleteField() } : {}),
   };
   // Asli settings private state me. Rules publish pending hon to
   // savePrivateState purane profile field me likh deta hai (feature

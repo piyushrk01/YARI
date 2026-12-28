@@ -161,13 +161,32 @@ export function canViewFullProfile(profile) {
 // friends-only hi maani jayengi.
 export const isPublicPost = (post) => post?.visibility === "public";
 
+// Presence: naya client har 10 second heartbeat bhejta hai
+// (online: true + lastSeen) aur app band/background hote hi
+// online: false likh deta hai — isliye band karte hi dusre ko
+// offline dikhta hai. Agar app crash/kill ho jaye aur offline
+// wala write na ja paye, to 18 second purana heartbeat bhi
+// offline maan liya jata hai (main.js ka tick screen taaza
+// kar deta hai). Purane version ke user ke paas online field
+// nahi hai aur unka heartbeat 5 minute ka tha — unke liye
+// purani 6 minute wali seema, warna update se pehle wo hamesha
+// offline dikhenge.
+export const PRESENCE_FRESH_MS = 18 * 1000;
 export function isOnline(profile) {
   if (!profile) return false;
-  if (profile.privacy?.showLastSeen === false && profile.uid !== state.user?.uid) return false;
+  // Apna status khud ko hamesha dikhe — setting OFF ho tab bhi.
+  // App screen par hai matlab main online hoon.
+  if (profile.uid && profile.uid === state.user?.uid) {
+    return typeof document === "undefined"
+      || document.visibilityState === "visible";
+  }
+  // Jisne "Last seen dikhao" OFF kiya hai, uska online/last seen
+  // kisi aur ko kabhi nahi dikhega. ON wale ka sabko dikhega.
+  if (profile.privacy?.showLastSeen === false) return false;
+  if (profile.online === false) return false;
   const t = toMillis(profile.lastSeen);
-  // Presence heartbeat har 5 minute me jata hai (free plan par writes
-  // bachane ke liye), isliye "online" ki seema 6 minute rakhi hai.
-  return t > 0 && Date.now() - t < 6 * 60 * 1000;
+  const freshMs = profile.online === true ? PRESENCE_FRESH_MS : 6 * 60 * 1000;
+  return t > 0 && Date.now() - t < freshMs;
 }
 
 export function toMillis(ts) {

@@ -164,7 +164,16 @@ export function openUserProfile(uid) {
     <div class="user-profile">
       ${full ? `<div class="cover profile-cover"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>` : ""}
       <div class="user-profile-body${full ? " has-cover" : ""}">
-      <div style="display:flex;justify-content:center">${avatarHTML(p, "lg")}</div>
+      <div class="profile-top">
+        ${avatarHTML(p, "lg")}
+        ${full && uid !== state.user.uid ? `
+        <div class="profile-stats">
+          <button type="button" class="profile-stat" data-stat-posts
+            aria-label="${esc(t("Posts"))}">
+            <b>${theirPosts.length}</b><span>${t("Posts")}</span>
+          </button>
+        </div>` : ""}
+      </div>
       <div class="profile-name">${esc(p.name)}</div>
       <div class="profile-username">@${esc(p.username)}${full && p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
       <div class="profile-chips">
@@ -185,8 +194,8 @@ export function openUserProfile(uid) {
       </div>`}
       ${actions}
       ${full && uid !== state.user.uid ? `
-      <div class="section-title" style="text-align:left">${t("Posts ({count})", { count: theirPosts.length })}</div>
-      ${theirPosts.length ? `<div style="text-align:left">${postRows}</div>`
+      <div class="section-title" data-user-posts-title>${t("Posts ({count})", { count: theirPosts.length })}</div>
+      ${theirPosts.length ? `<div>${postRows}</div>`
         : `<div class="empty">${t("Abhi koi post nahi hai.")}</div>`}` : ""}
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>
       </div>
@@ -203,6 +212,11 @@ export function openUserProfile(uid) {
   });
   // Refresh restore: khuli hui profile route me yaad rakho.
   saveRoute({ profileUid: uid });
+  const statPosts = root.querySelector("[data-stat-posts]");
+  if (statPosts) statPosts.onclick = () => {
+    root.querySelector("[data-user-posts-title]")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   $$("[data-profile-post-media]", root).forEach((img) => {
     img.onclick = () => {
       const post = theirPosts.find((x) => x.id === img.dataset.profilePostMedia);

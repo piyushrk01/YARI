@@ -71,7 +71,7 @@ export async function loadAndMigratePrivateState(uid, profile) {
   const hasLegacy = LEGACY_FIELDS.some((k) => profile?.[k] !== undefined)
     || profile?.theme !== undefined;
   const scrubLastSeen = profile?.privacy?.showLastSeen === false
-    && profile?.lastSeen !== undefined;
+    && (profile?.lastSeen !== undefined || profile?.online !== undefined);
   try {
     const clean = Object.fromEntries(
       Object.entries(data).filter(([, v]) => v !== undefined));
@@ -81,7 +81,10 @@ export async function loadAndMigratePrivateState(uid, profile) {
     if (hasLegacy || scrubLastSeen) {
       const scrub = {};
       for (const key of [...LEGACY_FIELDS, "theme"]) scrub[key] = deleteField();
-      if (scrubLastSeen) scrub.lastSeen = deleteField();
+      if (scrubLastSeen) {
+        scrub.lastSeen = deleteField();
+        scrub.online = deleteField();
+      }
       await updateDoc(doc(db, "users", uid), scrub);
     }
     return { data, ok: true };
