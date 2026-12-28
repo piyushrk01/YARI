@@ -1,0 +1,389 @@
+// YARI — chat wallpapers, fonts aur gallery photos (profile/cover).
+//
+// Wallpapers code se bane hain (CSS gradients/patterns, css/styles.css
+// me data-wallpaper ke hisaab se) — koi bahari/copyrighted image nahi.
+// Gallery wali apni photo: Cloudinary configured ho to wahan upload
+// hokar URL profile settings me save hota hai (sab devices par sync);
+// configured na ho to photo sirf is device par IndexedDB me rehti hai
+// aur UI me ye baat saaf likhi aati hai.
+//
+// Fonts Google Fonts se lazy-load hote hain (sirf chuna hua), system
+// fallback ke saath. Devanagari ke liye fallback stack me "Noto Sans
+// Devanagari" hamesha rehta hai, taaki Hindi UI kabhi toote nahi.
+
+import {
+  state, $, $$, esc, toast, openModal, friendlyError, icon,
+  setLocalImageOverride,
+} from "./core.js";
+import { t } from "./i18n.js";
+import { uploadMedia, validateFile, isMediaConfigured } from "./media.js";
+
+// ---------- Wallpapers (10 built-in + theme default + apni photo) ----------
+// nameKey = Hinglish key, i18n dictionary me English/Hindi anuvaad hai.
+export const WALLPAPERS = [
+  { id: "none", nameKey: "Theme default" },
+  { id: "midnight", nameKey: "Midnight gradient" },
+  { id: "ocean", nameKey: "Samundar ki lehrein" },
+  { id: "sunset", nameKey: "Sunset rang" },
+  { id: "forest", nameKey: "Jungle hara" },
+  { id: "galaxy", nameKey: "Galaxy taare" },
+  { id: "geometric", nameKey: "Geometric shapes" },
+  { id: "dots", nameKey: "Dots minimal" },
+  { id: "paper", nameKey: "Paper halka" },
+  { id: "neon", nameKey: "Neon grid" },
+  { id: "floral", nameKey: "Phool-patti" },
+  { id: "custom", nameKey: "Meri gallery photo" },
+];
+const WALLPAPER_IDS = new Set(WALLPAPERS.map((w) => w.id));
+export const normalizeWallpaper = (v) => (WALLPAPER_IDS.has(v) ? v : "none");
+
+// ---------- Fonts (default Simple + 5 alag style) ----------
+const DEVANAGARI = '"Noto Sans Devanagari", "Mangal", sans-serif';
+export const FONTS = [
+  { id: "simple", nameKey: "Simple (default)", family: null,
+    stack: `"Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", ${DEVANAGARI}` },
+  { id: "rounded", nameKey: "Gol-mol friendly", family: "Nunito:wght@400;700;800",
+    stack: `"Nunito", "Segoe UI", system-ui, ${DEVANAGARI}` },
+  { id: "serif", nameKey: "Elegant serif", family: "Playfair+Display:wght@500;700;800",
+    stack: `"Playfair Display", Georgia, "Times New Roman", ${DEVANAGARI}` },
+  { id: "handwritten", nameKey: "Haath ki likhai", family: "Caveat:wght@500;700",
+    stack: `"Caveat", "Segoe Script", cursive, ${DEVANAGARI}` },
+  { id: "typewriter", nameKey: "Typewriter", family: "Space+Mono:wght@400;700",
+    stack: `"Space Mono", ui-monospace, Consolas, monospace, ${DEVANAGARI}` },
+  { id: "display", nameKey: "Bold display", family: "Baloo+2:wght@500;700;800",
+    stack: `"Baloo 2", "Segoe UI", system-ui, ${DEVANAGARI}` },
+];
+const FONT_IDS = new Set(FONTS.map((f) => f.id));
+export const normalizeFont = (v) => (FONT_IDS.has(v) ? v : "simple");
+
+const loadedFonts = new Set();
+export function loadFont(id) {
+  const font = FONTS.find((f) => f.id === normalizeFont(id));
+  if (!font?.family || loadedFonts.has(font.id)) return;
+  loadedFonts.add(font.id);
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = `https://fonts.googleapis.com/css2?family=${font.family}&display=swap`;
+  document.head.appendChild(link);
+}
+
+export function applyFont(id) {
+  const font = FONTS.find((f) => f.id === normalizeFont(id)) || FONTS[0];
+  loadFont(font.id);
+  document.documentElement.dataset.font = font.id;
+  document.documentElement.style.setProperty("--font", font.stack);
+  try { localStorage.setItem("yari-font", font.id); } catch (_) { /* ignore */ }
+  return font.id;
+}
+
+// ---------- Device-local image store (IndexedDB) ----------
+// Cloudinary na ho to gallery photo yahin rehti hai (sirf is device).
+const IDB_NAME = "yari-appearance";
+const IDB_STORE = "images";
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbOp(mode, fn) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, mode);
+    const req = fn(tx.objectStore(IDB_STORE));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => db.close();
+  });
+}
+export const localImageSet = (key, blob) => idbOp("readwrite", (s) => s.put(blob, key));
+export const localImageGet = (key) => idbOp("readonly", (s) => s.get(key));
+export const localImageDelete = (key) => idbOp("readwrite", (s) => s.delete(key));
+export async function clearLocalImages() {
+  try { await idbOp("readwrite", (s) => s.clear()); } catch (_) { /* ignore */ }
+}
+
+const objectUrls = new Map();
+async function localImageUrl(key) {
+  if (objectUrls.has(key)) return objectUrls.get(key);
+  try {
+    const blob = await localImageGet(key);
+    if (!blob) return "";
+    const url = URL.createObjectURL(blob);
+    objectUrls.set(key, url);
+    return url;
+  } catch (_) { return ""; }
+}
+function forgetLocalImage(key) {
+  const url = objectUrls.get(key);
+  if (url) URL.revokeObjectURL(url);
+  objectUrls.delete(key);
+}
+
+// ---------- Wallpaper apply ----------
+// appearance = settings.appearance { wallpaper, wallpaperUrl, font }
+export async function applyAppearance(appearance = {}) {
+  applyFont(appearance.font);
+  const wp = normalizeWallpaper(appearance.wallpaper);
+  const root = document.documentElement;
+  root.dataset.wallpaper = wp;
+  if (wp === "custom") {
+    // Pehle account wala URL (Cloudinary), warna is device wali photo.
+    let url = appearance.wallpaperUrl || "";
+    if (!url) url = await localImageUrl("chat-wallpaper");
+    if (url) {
+      root.style.setProperty("--chat-wallpaper-image", `url("${url.replaceAll('"', "%22")}")`);
+      return wp;
+    }
+    // Dusre device par set ki gayi device-only photo yahan nahi hai —
+    // theme default dikhao, picker me note milega.
+    root.dataset.wallpaper = "none";
+    root.style.removeProperty("--chat-wallpaper-image");
+    return "none";
+  }
+  root.style.removeProperty("--chat-wallpaper-image");
+  return wp;
+}
+
+// ---------- Crop tool ----------
+// Photo choose karke crop preview: drag se position, slider se zoom.
+// aspect = width/height (avatar 1, cover 3, wallpaper 9/16).
+// Return: cropped Blob (JPEG/WebP) ya null (cancel).
+export function cropImage(file, { aspect = 1, round = false, outW = 1024, title } = {}) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const srcUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      const { root, close } = openModal(`
+        <div class="modal-title">${esc(title || t("Photo set karo"))}</div>
+        <p class="muted" style="line-height:1.55;margin-bottom:12px">
+          ${t("Photo ko ungli/mouse se ghaseet kar sahi jagah rakho, neeche slider se bada-chhota karo.")}
+        </p>
+        <div class="crop-frame ${round ? "round" : ""}" data-crop-frame
+             style="aspect-ratio:${aspect} / 1">
+          <img data-crop-img alt="" draggable="false" />
+        </div>
+        <div class="field" style="margin-top:14px">
+          <label>${t("Zoom")}</label>
+          <input type="range" min="1" max="3" step="0.01" value="1" data-crop-zoom
+                 style="width:100%;min-height:44px" aria-label="${esc(t("Zoom"))}" />
+        </div>
+        <button class="btn btn-primary btn-block" data-crop-done>${t("Ye photo lagao")}</button>
+        <button class="btn btn-ghost btn-block" data-crop-cancel style="margin-top:10px">${t("Cancel")}</button>`);
+      const frame = $("[data-crop-frame]", root);
+      const imgEl = $("[data-crop-img]", root);
+      imgEl.src = srcUrl;
+      let zoom = 1, offX = 0.5, offY = 0.5; // off = center ki position (0..1)
+      const layout = () => {
+        const fw = frame.clientWidth, fh = frame.clientHeight;
+        const scale = Math.max(fw / img.naturalWidth, fh / img.naturalHeight) * zoom;
+        const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+        const x = Math.min(0, Math.max(fw - w, fw / 2 - w * offX));
+        const y = Math.min(0, Math.max(fh - h, fh / 2 - h * offY));
+        imgEl.style.width = w + "px";
+        imgEl.style.height = h + "px";
+        imgEl.style.transform = `translate(${x}px, ${y}px)`;
+        return { fw, fh, scale, x, y };
+      };
+      requestAnimationFrame(layout);
+      $("[data-crop-zoom]", root).oninput = (e) => { zoom = Number(e.target.value); layout(); };
+      let drag = null;
+      frame.addEventListener("pointerdown", (e) => {
+        drag = { x: e.clientX, y: e.clientY, offX, offY };
+        frame.setPointerCapture(e.pointerId);
+      });
+      frame.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const { fw, fh, scale } = layout();
+        offX = Math.min(1, Math.max(0, drag.offX - (e.clientX - drag.x) / (img.naturalWidth * scale)));
+        offY = Math.min(1, Math.max(0, drag.offY - (e.clientY - drag.y) / (img.naturalHeight * scale)));
+        layout();
+      });
+      frame.addEventListener("pointerup", () => { drag = null; });
+      frame.addEventListener("pointercancel", () => { drag = null; });
+      const finish = (blob) => { close(); URL.revokeObjectURL(srcUrl); resolve(blob); };
+      $("[data-crop-cancel]", root).onclick = () => finish(null);
+      $("[data-crop-done]", root).onclick = () => {
+        const { fw, fh, scale, x, y } = layout();
+        const outH = Math.round(outW / aspect);
+        const canvas = document.createElement("canvas");
+        canvas.width = outW; canvas.height = outH;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, -x / scale, -y / scale, fw / scale, fh / scale, 0, 0, outW, outH);
+        canvas.toBlob((blob) => finish(blob),
+          "image/webp", 0.92);
+      };
+    };
+    img.onerror = () => { URL.revokeObjectURL(srcUrl); resolve(null); };
+    img.src = srcUrl;
+  });
+}
+
+// Gallery se photo lo, crop karo, phir:
+//  - Cloudinary configured: upload karke URL return { url, local:false }
+//  - warna: is device par IndexedDB me save { url:"", local:true }
+// localKey = "chat-wallpaper" | "profile-photo" | "profile-cover"
+export async function pickGalleryPhoto({ aspect, round, outW, title, localKey, folder }) {
+  const file = await new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => resolve(input.files?.[0] || null);
+    input.click();
+  });
+  if (!file) return null;
+  validateFile(file, "photo");
+  const blob = await cropImage(file, { aspect, round, outW, title });
+  if (!blob) return null;
+  const cropped = new File([blob], "yari-photo.webp", { type: blob.type || "image/webp" });
+  if (isMediaConfigured) {
+    const up = await uploadMedia(cropped, { kind: "photo", folder: folder || "yari/appearance" });
+    // Purani device-local copy ab zaroori nahi.
+    forgetLocalImage(localKey);
+    localImageDelete(localKey).catch(() => {});
+    return { url: up.url, publicId: up.publicId, local: false };
+  }
+  await localImageSet(localKey, blob);
+  forgetLocalImage(localKey);
+  const url = await localImageUrl(localKey);
+  return { url, local: true };
+}
+
+// Login ke baad is device par save profile photo/cover ko display ke
+// liye load karo (Cloudinary na ho tabhi kaam aata hai; URL wali photo
+// profile doc se hi dikhti hai aur wahi pehle rehti hai).
+export async function loadLocalProfileImages(uid) {
+  if (!uid) return;
+  const [photo, cover] = await Promise.all([
+    localImageUrl(`profile-photo-${uid}`),
+    localImageUrl(`profile-cover-${uid}`),
+  ]);
+  setLocalImageOverride(uid, { photo, cover });
+}
+
+// ---------- Pickers (Settings + chat info dono se khulte hain) ----------
+// deps: { uid, getSettings, updateSettings, refresh }
+export function openWallpaperPicker(deps) {
+  const appearance = deps.getSettings().appearance || {};
+  const current = normalizeWallpaper(appearance.wallpaper);
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("image")} ${t("Chat wallpaper")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${t("Chat ke peeche ye wallpaper dikhega. Pasand account me save rehti hai — dusre phone par bhi yahi milega.")}
+    </p>
+    <div class="wallpaper-grid">
+      ${WALLPAPERS.filter((w) => w.id !== "custom").map((w) => `
+        <button class="wallpaper-card ${w.id === current ? "on" : ""}" data-wp="${w.id}"
+                aria-pressed="${w.id === current}">
+          <span class="wallpaper-thumb" data-wallpaper="${w.id}">
+            <i class="wp-bubble them"></i><i class="wp-bubble me"></i>
+          </span>
+          <b>${esc(t(w.nameKey))}</b>
+          ${w.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+        </button>`).join("")}
+      <button class="wallpaper-card ${current === "custom" ? "on" : ""}" data-wp-custom
+              aria-pressed="${current === "custom"}">
+        <span class="wallpaper-thumb" data-wallpaper="custom" data-custom-thumb>
+          <i class="wp-bubble them"></i><i class="wp-bubble me"></i>
+        </span>
+        <b>${esc(t("Meri gallery photo"))}</b>
+        ${current === "custom" ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>
+    </div>
+    <p class="muted small" style="line-height:1.55;margin-top:12px">
+      ${isMediaConfigured
+        ? t("Gallery photo upload hokar aapke account me save hogi, sab devices par dikhegi.")
+        : t("Abhi media storage connect nahi hai, isliye gallery photo sirf is device par save hogi.")}
+    </p>
+    ${current === "custom" ? `
+    <button class="btn btn-ghost btn-block" data-wp-remove style="margin-top:10px;color:var(--danger)">
+      ${t("Gallery photo hatao")}</button>` : ""}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Band karo")}</button>`);
+
+  // Custom thumbnail par asal photo dikhao (ho to).
+  (async () => {
+    const url = appearance.wallpaperUrl || await localImageUrl("chat-wallpaper");
+    const thumb = $("[data-custom-thumb]", root);
+    if (url && thumb?.isConnected) {
+      thumb.style.backgroundImage = `url("${url.replaceAll('"', "%22")}")`;
+      thumb.style.backgroundSize = "cover";
+      thumb.style.backgroundPosition = "center";
+    }
+  })();
+
+  $$("[data-wp]", root).forEach((b) => b.onclick = async () => {
+    await deps.updateSettings(deps.uid, {
+      appearance: { wallpaper: b.dataset.wp },
+    });
+    close();
+    deps.refresh?.();
+    toast(t("Wallpaper lag gaya!"));
+  });
+  $("[data-wp-custom]", root).onclick = async () => {
+    try {
+      const picked = await pickGalleryPhoto({
+        aspect: 9 / 16, outW: 1080, localKey: "chat-wallpaper",
+        folder: "yari/wallpapers", title: t("Wallpaper photo set karo"),
+      });
+      if (!picked) return;
+      await deps.updateSettings(deps.uid, {
+        appearance: {
+          wallpaper: "custom",
+          wallpaperUrl: picked.local ? "" : picked.url,
+        },
+      });
+      close();
+      deps.refresh?.();
+      toast(picked.local
+        ? t("Wallpaper lag gaya — ye photo sirf is device par save hai.")
+        : t("Wallpaper lag gaya!"));
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+  const removeBtn = $("[data-wp-remove]", root);
+  if (removeBtn) removeBtn.onclick = async () => {
+    forgetLocalImage("chat-wallpaper");
+    await localImageDelete("chat-wallpaper").catch(() => {});
+    await deps.updateSettings(deps.uid, {
+      appearance: { wallpaper: "none", wallpaperUrl: "" },
+    });
+    close();
+    deps.refresh?.();
+    toast(t("Gallery photo hat gayi."));
+  };
+}
+
+export function openFontPicker(deps) {
+  const current = normalizeFont(deps.getSettings().appearance?.font);
+  FONTS.forEach((f) => loadFont(f.id)); // preview ke liye sab load karo
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("edit")} ${t("Font choose karo")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:10px">
+      ${t("Poori app aur chat messages isi font me dikhenge. Pasand account me save rehti hai.")}
+    </p>
+    ${FONTS.map((f) => `
+      <button class="setting-row" data-font-pick="${f.id}" aria-pressed="${f.id === current}">
+        <span class="grow">
+          <b>${esc(t(f.nameKey))}</b><br>
+          <span class="font-preview" style="font-family:${esc(f.stack)}">
+            ${esc(t("Namaste dost! Kaise ho?"))} AaBbCc 123</span>
+        </span>
+        ${f.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-font-pick]", root).forEach((b) => b.onclick = async () => {
+    await deps.updateSettings(deps.uid, {
+      appearance: { font: b.dataset.fontPick },
+    });
+    close();
+    deps.refresh?.();
+    toast(t("Font badal gaya!"));
+  });
+}
+
+export const wallpaperName = (id) =>
+  t(WALLPAPERS.find((w) => w.id === normalizeWallpaper(id))?.nameKey || "Theme default");
+export const fontName = (id) =>
+  t(FONTS.find((f) => f.id === normalizeFont(id))?.nameKey || "Simple (default)");

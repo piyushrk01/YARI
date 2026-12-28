@@ -24,6 +24,8 @@ import {
   ensureDeviceAllowed, renderDeviceLimitScreen, startDeviceHeartbeat,
   stopDeviceHeartbeat, watchOwnDevice,
 } from "./devices.js";
+import { installBannerHTML, bindInstall } from "./install.js";
+import { loadLocalProfileImages } from "./appearance.js";
 
 const VIEWS = {
   home: renderHome,
@@ -262,6 +264,8 @@ function subscribeAll(uid) {
         // theme kabhi reset nahi hote). App dikhane se pehle kar lo taaki
         // pehli screen hi sahi language/theme me aaye.
         try { await reconcileSettings(uid, state.profile); } catch (_) { /* device wali chalegi */ }
+        // Is device par save profile photo/cover (Cloudinary na ho tab).
+        loadLocalProfileImages(uid).then(() => rerender()).catch(() => {});
         // Device limit (admin exempt): 3 se zyada devices par entry nahi.
         try {
           const gate = await ensureDeviceAllowed(uid);
@@ -535,6 +539,15 @@ function renderView() {
     return;
   }
   (VIEWS[state.view] || renderHome)(view);
+  // One-click install banner sirf Home par (band karne par is device
+  // par kuch din nahi dikhta; installed ho to kabhi nahi dikhta).
+  if (state.view === "home") {
+    const installBanner = installBannerHTML({ dismissible: true });
+    if (installBanner) {
+      view.insertAdjacentHTML("afterbegin", installBanner);
+      bindInstall(view);
+    }
+  }
   const banner = announcementBannerHTML();
   if (banner) {
     view.insertAdjacentHTML("afterbegin", banner);

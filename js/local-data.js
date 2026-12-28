@@ -16,6 +16,7 @@ import {
 import { t } from "./i18n.js";
 import { getSettings } from "./settings.js";
 import { removeOwnDeviceSession } from "./devices.js";
+import { clearLocalImages } from "./appearance.js";
 
 export { offlineCacheOn };
 
@@ -150,11 +151,14 @@ export async function clearDeviceData() {
     }
   } catch (_) { /* ignore */ }
 
+  // Device-only gallery photos (wallpaper/profile/cover) bhi hatao.
+  await clearLocalImages();
+
   // Drafts waghera saaf karo, lekin language/theme/settings pasand aur
   // band kiye hue announcements is device par rakho — user ki pasand
   // kabhi reset nahi hoti.
   const KEEP_KEYS = new Set([
-    "yari-settings", "yari-language", "yari-theme", "yari-ann-dismissed",
+    "yari-settings", "yari-language", "yari-theme", "yari-font", "yari-ann-dismissed",
   ]);
   try {
     Object.keys(localStorage)

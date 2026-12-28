@@ -22,6 +22,9 @@
 import { db, doc, updateDoc } from "./firebase-init.js";
 import { applyLanguage, normalizeLanguage } from "./i18n.js";
 import { applyTheme, normalizeTheme } from "./themes.js";
+import {
+  applyAppearance, normalizeWallpaper, normalizeFont,
+} from "./appearance.js";
 
 export const DEFAULT_SETTINGS = {
   language: "en",                 // default English
@@ -29,6 +32,7 @@ export const DEFAULT_SETTINGS = {
   privacy: { showLastSeen: true, discoverable: true },
   notifications: { messages: true, social: true },
   chat: { enterToSend: false, readReceipts: true, disappearingDefault: 0 },
+  appearance: { wallpaper: "none", wallpaperUrl: "", font: "simple" },
   updatedAt: 0,
 };
 
@@ -39,6 +43,10 @@ function mergeSettings(base, patch) {
   out.privacy = { ...base.privacy, ...(patch?.privacy || {}) };
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
   out.chat = { ...base.chat, ...(patch?.chat || {}) };
+  out.appearance = { ...base.appearance, ...(patch?.appearance || {}) };
+  out.appearance.wallpaper = normalizeWallpaper(out.appearance.wallpaper);
+  out.appearance.font = normalizeFont(out.appearance.font);
+  out.appearance.wallpaperUrl = String(out.appearance.wallpaperUrl || "");
   out.language = normalizeLanguage(out.language);
   out.theme = normalizeTheme(out.theme);
   out.updatedAt = Number(out.updatedAt) || 0;
@@ -75,6 +83,7 @@ export function applySettings(settings) {
   saveDevice(settings);
   applyTheme(settings.theme);
   applyLanguage(settings.language);
+  applyAppearance(settings.appearance); // wallpaper + font (async, rukna nahi)
   return settings;
 }
 

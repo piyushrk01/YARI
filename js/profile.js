@@ -13,12 +13,17 @@ import {
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
-  icon, toMillis, fmtAgo, confirmModal,
+  icon, toMillis, fmtAgo, confirmModal, localCoverUrl, localPhotoUrl,
+  setLocalImageOverride,
 } from "./core.js";
 import {
   listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
 } from "./devices.js";
-import { uploadMedia, validateFile, previewUrl } from "./media.js";
+import { previewUrl, isMediaConfigured } from "./media.js";
+import {
+  openWallpaperPicker, openFontPicker, wallpaperName, fontName,
+  pickGalleryPhoto, localImageDelete, loadLocalProfileImages,
+} from "./appearance.js";
 import { THEMES, currentTheme } from "./themes.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import { getSettings, updateSettings } from "./settings.js";
@@ -28,6 +33,8 @@ import {
 } from "./local-data.js";
 import { unblockUser } from "./friends.js";
 import { feedHTML, bindFeed } from "./social.js";
+import { isAppInstalled, promptInstallOrHelp } from "./install.js";
+export { openInstallHelp } from "./install.js";
 
 export { currentTheme };
 
@@ -166,7 +173,7 @@ export function renderProfile(el) {
 
   el.innerHTML = `
     <div class="profile-hero">
-      <div class="cover" ${p.coverURL ? `style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>
+      <div class="cover" ${(p.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(p.coverURL ? previewUrl(p.coverURL, 1080) : localCoverUrl(p.uid))}')"` : ""}></div>
       <div class="profile-body">
         ${avatarHTML(p, "lg")}
         <div class="profile-name">${esc(p.name)}</div>
@@ -182,12 +189,16 @@ export function renderProfile(el) {
       </div>
     </div>
 
-    <div class="section-title">${t("Language aur theme")}</div>
+    <div class="section-title">${t("Language, theme aur look")}</div>
     <div class="card">
       <button class="setting-row" data-language-picker>${icon("globe")}
         <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
       <button class="setting-row" data-theme-picker>${icon("palette")}
         <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 themes (4 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+      <button class="setting-row" data-wallpaper-picker>${icon("image")}
+        <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
+      <button class="setting-row" data-font-picker>${icon("edit")}
+        <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 6 alag-alag font style", { name: fontName(settings.appearance?.font) }))}</span></span></button>
     </div>
 
     <div class="section-title">${t("Privacy")}</div>
@@ -237,8 +248,8 @@ export function renderProfile(el) {
           : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
       <button class="setting-row" data-change-password>${icon("lock")}
         <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Kuch bhi naya password rakho, kam se kam 6 characters")}</span></span></button>
-      <button class="setting-row" data-install>${icon("phone")}
-        <span class="grow"><b>${t("Home screen par shortcut banao")}</b><br><span class="muted small">${t("YARI ko app ki tarah phone par lagao")}</span></span></button>
+      ${isAppInstalled() ? "" : `<button class="setting-row" data-install>${icon("download")}
+        <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
       <button class="setting-row" data-about>${icon("info")}
         <span class="grow"><b>${t("YARI ke baare me")}</b><br><span class="muted small">${t("Features aur seemayein (limitations)")}</span></span></button>
       <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
@@ -277,6 +288,12 @@ export function renderProfile(el) {
   $("[data-edit-profile]", el).onclick = openEditProfile;
   $("[data-language-picker]", el).onclick = openLanguagePicker;
   $("[data-theme-picker]", el).onclick = openThemePicker;
+  const appearanceDeps = {
+    uid: state.user.uid, getSettings, updateSettings,
+    refresh: () => state.refresh(),
+  };
+  $("[data-wallpaper-picker]", el).onclick = () => openWallpaperPicker(appearanceDeps);
+  $("[data-font-picker]", el).onclick = () => openFontPicker(appearanceDeps);
   $("[data-disappearing-picker]", el).onclick = openDisappearingPicker;
   const adminBtn = $("[data-admin-panel]", el);
   if (adminBtn) adminBtn.onclick = () => state.navigate("admin");
@@ -292,7 +309,8 @@ export function renderProfile(el) {
   $("[data-my-devices]", el).onclick = openMyDevices;
   $("[data-change-password]", el).onclick = openChangePassword;
   $("[data-blocked-list]", el).onclick = () => openBlockedList(blockedProfiles);
-  $("[data-install]", el).onclick = openInstallHelp;
+  const installBtn = $("[data-install]", el);
+  if (installBtn) installBtn.onclick = () => promptInstallOrHelp(); // ek click = native install dialog
   $("[data-about]", el).onclick = openAbout;
   $("[data-logout]", el).onclick = async () => {
     try { await logout(); toast(t("Logout ho gaya. Phir milenge!")); }
@@ -327,12 +345,71 @@ function openEditProfile() {
     <div class="field"><label>${t("Bio")}</label>
       <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(p.bio || "")}</textarea></div>
     <div class="field"><label>${t("Profile photo")}</label>
-      <input class="input" type="file" accept="image/*" data-p-photo /></div>
-    <div class="field"><label>${t("Cover photo")}</label>
-      <input class="input" type="file" accept="image/*" data-p-cover /></div>
+      <div class="profile-photo-actions">
+        <button type="button" class="btn btn-ghost" data-p-photo-btn>${icon("image")} ${t("Gallery se photo lagao")}</button>
+        ${(p.photoURL || localPhotoUrl(p.uid)) ? `<button type="button" class="btn btn-ghost" data-p-photo-remove style="color:var(--danger)">${t("Photo hatao")}</button>` : ""}
+      </div>
+      <div class="hint">${isMediaConfigured
+        ? t("Photo crop karke account me save hogi — sab doston ko dikhegi.")
+        : t("Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi aur sirf aapko dikhegi.")}</div></div>
+    <div class="field"><label>${t("Cover photo (profile ke peeche)")}</label>
+      <div class="profile-photo-actions">
+        <button type="button" class="btn btn-ghost" data-p-cover-btn>${icon("image")} ${t("Gallery se cover lagao")}</button>
+        ${(p.coverURL || localCoverUrl(p.uid)) ? `<button type="button" class="btn btn-ghost" data-p-cover-remove style="color:var(--danger)">${t("Cover hatao")}</button>` : ""}
+      </div>
+      <div class="hint">${isMediaConfigured
+        ? t("Cover photo account me save hogi — profile par sabko dikhegi.")
+        : t("Abhi media storage connect nahi hai, isliye cover sirf is device par save hoga.")}</div></div>
     <div data-p-error></div>
     <button class="btn btn-primary btn-block" data-p-save>${t("Save karo")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  const galleryPhoto = async (kind) => {
+    try {
+      const isPhoto = kind === "photo";
+      const picked = await pickGalleryPhoto({
+        aspect: isPhoto ? 1 : 3, round: isPhoto, outW: isPhoto ? 720 : 1440,
+        localKey: `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`,
+        folder: "yari/profiles",
+        title: isPhoto ? t("Profile photo set karo") : t("Cover photo set karo"),
+      });
+      if (!picked) return;
+      if (!picked.local) {
+        await updateDoc(doc(db, "users", state.user.uid), isPhoto
+          ? { photoURL: picked.url, photoPublicId: picked.publicId || "" }
+          : { coverURL: picked.url, coverPublicId: picked.publicId || "" });
+      } else {
+        await loadLocalProfileImages(state.user.uid);
+      }
+      toast(picked.local
+        ? t("Photo lag gayi — sirf is device par save hai.")
+        : t("Photo lag gayi!"));
+      close();
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+  $("[data-p-photo-btn]", root).onclick = () => galleryPhoto("photo");
+  $("[data-p-cover-btn]", root).onclick = () => galleryPhoto("cover");
+  const removePhoto = async (kind) => {
+    const isPhoto = kind === "photo";
+    try {
+      await localImageDelete(
+        `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`).catch(() => {});
+      if (isPhoto ? p.photoURL : p.coverURL) {
+        await updateDoc(doc(db, "users", state.user.uid), isPhoto
+          ? { photoURL: "", photoPublicId: "" }
+          : { coverURL: "", coverPublicId: "" });
+      }
+      setLocalImageOverride(state.user.uid, {});
+      await loadLocalProfileImages(state.user.uid);
+      toast(t("Photo hat gayi."));
+      close();
+      state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  };
+  const photoRemove = $("[data-p-photo-remove]", root);
+  if (photoRemove) photoRemove.onclick = () => removePhoto("photo");
+  const coverRemove = $("[data-p-cover-remove]", root);
+  if (coverRemove) coverRemove.onclick = () => removePhoto("cover");
   $("[data-p-save]", root).onclick = async (e) => {
     const name = $("[data-p-name]", root).value.trim();
     const errBox = $("[data-p-error]", root);
@@ -341,20 +418,6 @@ function openEditProfile() {
     e.target.textContent = t("Save ho raha hai…");
     try {
       const updates = { name, bio: $("[data-p-bio]", root).value.trim(), about: $("[data-p-about]", root).value.trim() };
-      const photo = $("[data-p-photo]", root).files[0];
-      const cover = $("[data-p-cover]", root).files[0];
-      if (photo) {
-        validateFile(photo, "photo");
-        const up = await uploadMedia(photo, { kind: "photo", folder: "yari/profiles" });
-        updates.photoURL = up.url;
-        updates.photoPublicId = up.publicId;
-      }
-      if (cover) {
-        validateFile(cover, "photo");
-        const up = await uploadMedia(cover, { kind: "photo", folder: "yari/profiles" });
-        updates.coverURL = up.url;
-        updates.coverPublicId = up.publicId;
-      }
       await updateDoc(doc(db, "users", state.user.uid), updates);
       toast(t("Profile update ho gayi."));
       close();
@@ -431,40 +494,6 @@ function openBlockedList(blockedProfiles) {
     try { await unblockUser(b.dataset.unblock); b.textContent = t("Ho gaya"); }
     catch (err) { toast(friendlyError(err), true); b.disabled = false; }
   });
-}
-
-export function openInstallHelp() {
-  const canInstall = !!window.__yariInstallPrompt;
-  const { root, close } = openModal(`
-    <div class="modal-title">${icon("phone")} ${t("Home screen par shortcut")}</div>
-    <p style="line-height:1.65;margin-bottom:12px">
-      ${t("YARI ko phone par asli app ki tarah lagaya ja sakta hai — home screen par icon aa jayega, tap karte hi khul jayega, browser ki patti bhi nahi dikhegi.")}
-    </p>
-    ${canInstall ? `<button class="btn btn-primary btn-block" data-do-install>${t("Abhi install karo")}</button>
-      <p class="muted small" style="margin:12px 0">${t("Ya khud bhi kar sakte ho:")}</p>` : ""}
-    <ol class="setup-steps">
-      <li>${t("Chrome me YARI ka link kholo.")}</li>
-      <li>${t("Upar right corner me ⋮ (teen dot) menu dabao.")}</li>
-      <li>${t("\"Add to Home screen\" ya \"Install app\" choose karo.")}</li>
-      <li>${t("Naam YARI rehne do, Add / Install dabao.")}</li>
-      <li>${t("Home screen par YARI ka icon aa jayega. Bas!")}</li>
-    </ol>
-    <p class="muted small" style="line-height:1.55">
-      ${t("iPhone (Safari) par: Share button → \"Add to Home Screen\". Shortcut banne ke baad bhi login wahi rahega, dobara password nahi maangega (jab tak logout na karo).")}
-    </p>
-    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Samajh gaya")}</button>`);
-  const btn = $("[data-do-install]", root);
-  if (btn) btn.onclick = async () => {
-    const prompt = window.__yariInstallPrompt;
-    if (!prompt) return;
-    prompt.prompt();
-    const choice = await prompt.userChoice;
-    if (choice.outcome === "accepted") {
-      toast(t("YARI install ho gaya! Home screen par dekho."));
-      window.__yariInstallPrompt = null;
-      close();
-    }
-  };
 }
 
 function openAbout() {

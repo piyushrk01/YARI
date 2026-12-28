@@ -18,7 +18,8 @@ import {
   videoPosterUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
-import { getSettings } from "./settings.js";
+import { getSettings, updateSettings } from "./settings.js";
+import { openWallpaperPicker } from "./appearance.js";
 
 // ---------- Conversation helpers ----------
 
@@ -1524,6 +1525,7 @@ function openDisappearPicker(conv, closeInfo) {
 function commonInfoRowsHTML(conv) {
   return `
     ${disappearRowHTML(conv)}
+    <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow">${esc(t("Chat wallpaper badlo"))}</span></button>
     <button class="setting-row" data-act="starred">${icon("star")}<span class="grow">${esc(t("Starred messages dekho"))}</span></button>
     <button class="setting-row" data-act="clear-chat">${icon("trash")}<span class="grow">${esc(t("Chat saaf karo (sirf mere liye)"))}</span></button>`;
 }
@@ -1534,6 +1536,13 @@ function bindCommonInfoRows(root, conv, close) {
     if (b) b.onclick = fn;
   };
   on("disappear", () => openDisappearPicker(conv, close));
+  on("wallpaper", () => {
+    close();
+    openWallpaperPicker({
+      uid: state.user.uid, getSettings, updateSettings,
+      refresh: () => state.refresh(),
+    });
+  });
   on("starred", () => { close(); openStarredMessages(); });
   on("clear-chat", async () => {
     if (await confirmModal(t("Chat saaf karo?"),

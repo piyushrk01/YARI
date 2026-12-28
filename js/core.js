@@ -42,10 +42,27 @@ export function initials(name) {
   return ((parts[0]?.[0] || "?") + (parts[1]?.[0] || "")).toUpperCase();
 }
 
+// Is device par save profile photo/cover (Cloudinary na ho tab).
+// Sirf apni profile ke liye hota hai; account wali photoURL ho to
+// wahi pehle dikhti hai kyunki wo sabko dikhti hai.
+const localImageOverrides = new Map(); // uid -> { photo, cover }
+export function setLocalImageOverride(uid, images) {
+  localImageOverrides.set(uid, images || {});
+}
+export function localPhotoUrl(uid) {
+  return localImageOverrides.get(uid)?.photo || "";
+}
+export function localCoverUrl(uid) {
+  return localImageOverrides.get(uid)?.cover || "";
+}
+
 export function avatarHTML(profile, size = "") {
   if (!profile) return `<div class="avatar ${size}">?</div>`;
-  if (profile.photoURL) {
-    return `<img class="avatar ${size}" src="${esc(avatarUrl(profile.photoURL))}" alt="${esc(profile.name || "")}" loading="lazy" />`;
+  const src = profile.photoURL
+    ? avatarUrl(profile.photoURL)
+    : localImageOverrides.get(profile.uid)?.photo || "";
+  if (src) {
+    return `<img class="avatar ${size}" src="${esc(src)}" alt="${esc(profile.name || "")}" loading="lazy" />`;
   }
   return `<div class="avatar ${size}" aria-hidden="true">${esc(initials(profile.name || profile.username))}</div>`;
 }
