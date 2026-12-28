@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.3.1
+- **Current version:** 1.3.2
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -98,6 +98,12 @@ restored identically across them:
   bio, pronouns, or social links (same as the about text). Only
   `https://` links are accepted (`https://` is added automatically if
   missing); dangerous schemes such as `javascript:` are blocked.
+- **Profile layout:** left-aligned professional header — avatar overlapping
+  the cover on the left with compact, tappable **Friends / Posts** counts
+  beside it (Friends opens the friends list, Posts scrolls to your
+  posts), then name, username/pronouns, small public/private and online
+  chips, about, bio, and social links, all left-aligned. The joined date
+  is not in the header; it is shown at the very end of Settings.
 - **Logo tap refresh:** tapping the YARI logo in the header refreshes
   fast without reloading the page — data re-syncs, the current tab
   re-renders, and the view scrolls to the top.
@@ -162,7 +168,15 @@ account.
 ### The friends circle
 
 - Search users by name or username; send, accept, or reject friend requests.
-- Friends list with **online / last seen** (can be hidden via a privacy toggle).
+- Friends list with **online / last seen**. Presence is fast: while the
+  app is on screen it sends a heartbeat every 10 seconds, and closing or
+  backgrounding the app marks the user offline immediately (if the app is
+  killed and that write cannot go through, a heartbeat older than
+  18 seconds also counts as offline). The Settings → Privacy
+  "Show last seen" toggle controls it: ON means everyone can see your
+  online/last-seen status, OFF means nobody else can (you always see your
+  own status). With it OFF, no presence data is written to the public
+  profile at all.
 - **Block / unblock** anyone.
 
 ### Chat (private and group)
@@ -495,7 +509,10 @@ user to see the restricted screen.
 
 ### Running on free plans
 - **Firebase Spark:** Firestore has daily read/write limits. The app is
-  built for them — presence heartbeat every 5 minutes, throttled typing,
+  built for them — presence heartbeat every 10 seconds **only while the
+  app is on screen** (360 writes per user-hour of open app; nothing in
+  the background, and nothing at all for users who hid last seen),
+  throttled typing,
   capped listeners, no separate notification document for online friends,
   chat retention and story expiry keeping the database small.
 - **Cloudinary free:** monthly storage, bandwidth, and transformation
@@ -574,7 +591,7 @@ icons/                      App icons
 
 | Collection | Contents |
 |---|---|
-| `users/{uid}` | Public profile: name, username, **email (required)** + emailLower, bio, about, pronouns, `socialLinks` (up to 5 `{platform, url}`), photo/cover URL, **banned**, privacy mirror (only profileVisibility/showLastSeen/discoverable), lastSeen (only while last-seen is on) |
+| `users/{uid}` | Public profile: name, username, **email (required)** + emailLower, bio, about, pronouns, `socialLinks` (up to 5 `{platform, url}`), photo/cover URL, **banned**, privacy mirror (only profileVisibility/showLastSeen/discoverable), `online` + lastSeen presence (only while last-seen is on) |
 | `users/{uid}/private/state` | **Private** (self + admin only): `settings` (language/theme/privacy/notifications/chat preferences + `appearance`: wallpaper/font), `blocked`, `starredMessages`, `chatPrefs` (pin/archive/clear), private lastSeen |
 | `usernames/{usernameLower}` | Unique username reservation |
 | `emails/{emailLower}` | Unique email reservation (uid, email) — one email, one account |
@@ -675,8 +692,9 @@ and media shows a setup-pending message.
   technical user reading the raw document could. Making email fully
   private would require splitting the profile into public/private
   documents, a large change on a live app, deliberately not done yet.
-  With last-seen off, the public `lastSeen` is never written (the
-  heartbeat goes to private state).
+  With last-seen off, the public `lastSeen`/`online` fields are never
+  written (and are scrubbed if they exist), so presence cannot leak
+  through the raw profile document.
 - **Download permission is app-level** (posts/stories): it shows/hides
   the button, but anyone with the direct Cloudinary link can open the
   file. Viewing preferences (post/story visibility) are genuinely
@@ -730,7 +748,7 @@ appears, with one automatic reload at boot (loop-protected).
    bad commit (or re-upload the files from the last good commit). The
    backup zip has the same files.
 2. Do not move the version backwards — raise it one patch in
-   `js/version.js` + `version.json` (for example 1.3.1) and bump
+   `js/version.js` + `version.json` (for example 1.3.2) and bump
    `SHELL_CACHE` again, so users get the "new version" banner and land
    on the good code.
 3. If the rules changed too, re-publish the old rules in the Firebase
