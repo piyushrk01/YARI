@@ -1270,10 +1270,10 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 .story-ring.seen { background: var(--border); animation: none; }
 
 /* Message entrance + view transition naram */
-.msg-row { animation: bubbleIn .25s cubic-bezier(.2,.9,.3,1.2); }
+.msg-row.msg-new { animation: bubbleIn .25s cubic-bezier(.2,.9,.3,1.2); }
 .msg-row.me { transform-origin: bottom right; }
 .msg-row.them { transform-origin: bottom left; }
-.view { animation: fadeUp .28s ease; }
+/* view animation sirf tab-shift par (blink fix) */
 .progress > div { background-size: 200% 100%; animation: gradShift 3s ease infinite; }
 
 /* Skeleton shimmer loading */
@@ -1371,7 +1371,7 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 .modal-backdrop { animation: fadeUp .2s ease; }
 
 /* List items halka stagger (pehle 8 tak, performance safe) */
-.list > .list-row-wrap { animation: fadeUp .3s ease both; }
+.view-enter-right .list > .list-row-wrap, .view-enter-left .list > .list-row-wrap { animation: fadeUp .3s ease both; }
 .list > .list-row-wrap:nth-child(2) { animation-delay: .03s; }
 .list > .list-row-wrap:nth-child(3) { animation-delay: .06s; }
 .list > .list-row-wrap:nth-child(4) { animation-delay: .09s; }
@@ -1699,4 +1699,79 @@ html[data-theme="glass"] .profile-hero {
   .app-header { padding-left: 8px; padding-right: 8px; gap: 2px; }
   .brand { gap: 7px; letter-spacing: 2px; }
   .brand img { width: 34px; height: 34px; }
+}
+
+/* ---------- Glass theme v1.6: iOS liquid-glass feel ----------
+   Zyada saaf blur + saturation, kinare par specular chamak
+   (inset top highlight), halki depth. Blur sirf bade hisso par;
+   chat bubbles par blur NAHI (bahut saare hote hain = jank). */
+html[data-theme="glass"] body {
+  background:
+    radial-gradient(760px 520px at 88% -6%, rgba(56,189,248,.55), transparent 62%),
+    radial-gradient(700px 560px at -12% 22%, rgba(192,132,252,.5), transparent 62%),
+    radial-gradient(640px 480px at 55% 112%, rgba(45,212,191,.38), transparent 62%),
+    radial-gradient(420px 360px at 78% 68%, rgba(244,114,182,.28), transparent 65%),
+    linear-gradient(165deg, #0a1128, #101a33 52%, #081c26);
+  background-attachment: fixed;
+}
+html[data-theme="glass"] .card,
+html[data-theme="glass"] .list,
+html[data-theme="glass"] .empty,
+html[data-theme="glass"] .modal-sheet,
+html[data-theme="glass"] .update-banner,
+html[data-theme="glass"] .announce-banner {
+  background: linear-gradient(150deg, rgba(255,255,255,.14), rgba(255,255,255,.05) 55%, rgba(255,255,255,.08));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(255,255,255,.22);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.35),
+    inset 0 -1px 0 rgba(255,255,255,.06),
+    0 18px 44px rgba(2,6,20,.38);
+}
+html[data-theme="glass"] .app-header,
+html[data-theme="glass"] .bottom-nav,
+html[data-theme="glass"] .chat-head,
+html[data-theme="glass"] .composer-bar {
+  background: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.05));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border-color: rgba(255,255,255,.2);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.32), 0 10px 32px rgba(2,6,20,.3);
+}
+html[data-theme="glass"] .bottom-nav { border-radius: 26px; }
+html[data-theme="glass"] .msg-row.them .bubble,
+html[data-theme="glass"] .bubble-c {
+  background: linear-gradient(150deg, rgba(255,255,255,.16), rgba(255,255,255,.08));
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255,255,255,.2);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 6px 18px rgba(2,6,20,.22);
+}
+html[data-theme="glass"] .input,
+html[data-theme="glass"] .chip-btn,
+html[data-theme="glass"] .btn-ghost,
+html[data-theme="glass"] .composer-bar textarea {
+  background: rgba(255,255,255,.1);
+  border-color: rgba(255,255,255,.24);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22);
+}
+html[data-theme="glass"] .btn-primary {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.45),
+    inset 0 -8px 16px rgba(0,0,0,.14), 0 12px 28px rgba(56,130,246,.35);
+}
+html[data-theme="glass"] .icon-btn,
+html[data-theme="glass"] .nav-item.active {
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.3);
+}
+/* Smooth: screen ke bahar ke cards ka paint roko, image blink roko */
+.post-card, .list-row-wrap { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+img.avatar, .post-media img, .msg-media img { background: var(--surface-2); }
+.online-dot[hidden] { display: none; }
+@media (prefers-reduced-transparency: reduce) {
+  html[data-theme="glass"] .card, html[data-theme="glass"] .list,
+  html[data-theme="glass"] .app-header, html[data-theme="glass"] .bottom-nav,
+  html[data-theme="glass"] .chat-head, html[data-theme="glass"] .composer-bar,
+  html[data-theme="glass"] .modal-sheet {
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    background: rgba(16,24,39,.94);
+  }
 }
