@@ -2901,3 +2901,278 @@ html[data-theme="amoled"] .msg-row.last.them .bubble::before { background: #2323
   background: var(--surface); box-shadow: var(--shadow);
 }
 .recording-bar .btn { min-height: 44px; border-radius: 999px; }
+
+/* ============================================================
+   v2.6.0 — deep audit fix: ghosting, contrast, compact menu
+   ============================================================ */
+
+/* --- Ghosting: chat sheet har theme me opaque/solid ---
+   Pehle chat-room aadha-pardarshi tha, peeche ki list/feed
+   jhalakti thi (khaas kar Glass aur animation ke dauran). */
+.chat-room {
+  background-color: var(--bg);
+  animation: none; /* fadeUp ka opacity ghosting band */
+}
+@keyframes roomIn { from { opacity: 1; transform: translateX(26px); } }
+.chat-room.room-opening { animation: roomIn .22s ease; }
+.chat-room.room-closing { opacity: 1; }
+html[data-theme="glass"] .chat-room {
+  background:
+    linear-gradient(rgba(8,13,26,.86), rgba(8,13,26,.86)),
+    var(--wp-bg), #0c1220;
+  background-color: #0c1220;
+}
+html[data-theme="glass"][data-wallpaper="none"] .chat-room {
+  background:
+    radial-gradient(700px 420px at 100% 0%, rgba(56,189,248,.28), transparent 55%),
+    radial-gradient(650px 420px at 0% 100%, rgba(167,139,250,.24), transparent 55%),
+    #0c1220;
+}
+/* Modal/story sheet + toast + update banner: solid satah,
+   peeche ka content kabhi na jhalke (Glass par bhi). */
+.modal-sheet, .story-sheet, .toast, .update-banner {
+  background-color: var(--surface);
+}
+html[data-theme="glass"] .modal-sheet,
+html[data-theme="glass"] .story-sheet,
+html[data-theme="glass"] .toast,
+html[data-theme="glass"] .update-banner {
+  background: linear-gradient(160deg, #1b2740, #121c30);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  border-color: rgba(255,255,255,.32);
+  color: #f2f7ff;
+}
+.modal-backdrop, .story-sheet-backdrop { background: rgba(3,4,10,.72); }
+/* Desktop: chat panel ke dono side dim — peeche ki app saaf
+   alag dikhe, ghost jaisi na lage. */
+@media (min-width: 900px) {
+  .chat-room { box-shadow: 0 0 0 100vmax rgba(2,3,8,.62), var(--shadow); }
+}
+/* Composer ke peeche message na dikhe: neeche solid patti. */
+.composer-bar {
+  background: linear-gradient(transparent, var(--bg) 38%);
+  background-color: transparent;
+}
+html[data-theme="glass"] .composer-bar {
+  background: linear-gradient(transparent, rgba(8,13,26,.94) 38%);
+}
+.chat-head { background-color: var(--bg); }
+html[data-theme="glass"] .chat-head { background-color: rgba(12,18,32,.92); }
+.messages { padding-bottom: 14px; }
+
+/* --- Reaction menu compact --- */
+.reaction-bar { gap: 2px; padding: 2px 2px 10px; flex-wrap: wrap; }
+.reaction-choice {
+  width: 46px; height: 46px; min-width: 46px; min-height: 46px;
+  font-size: 23px;
+}
+.msg-menu-row { min-height: 48px; padding: 8px 10px; gap: 12px; }
+.modal-sheet:has(.reaction-bar) { padding-top: 14px; }
+
+/* --- Composer icon chip contrast --- */
+.composer-icon {
+  background: var(--icon-bg);
+  border: 1px solid var(--icon-border);
+  color: var(--text);
+  box-shadow: 0 2px 8px rgba(0,0,0,.16);
+}
+.composer-icon:active { color: var(--accent-2); }
+.composer-camera, .composer-camera:hover {
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent);
+  border-color: transparent;
+}
+html[data-theme="glass"] .composer-icon {
+  background: rgba(255,255,255,.16);
+  border-color: rgba(255,255,255,.45); color: #fff;
+}
+html[data-theme="glass"] .composer-camera {
+  background: var(--grad-btn, var(--grad)); color: #fff;
+}
+
+/* --- Story dialog generic classes (social markup ke liye) --- */
+.story-file-dialog, .story-dialog {
+  width: 100%; max-width: 520px; max-height: 92dvh; overflow-y: auto;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 24px;
+  padding: 20px 18px calc(18px + env(safe-area-inset-bottom));
+  box-shadow: var(--shadow);
+}
+.story-file-title, .story-dialog-title {
+  font-size: calc(19px * var(--font-scale, 1)); font-weight: 900;
+  margin-bottom: 12px; display: flex; align-items: center; gap: 9px;
+}
+.story-file-row, .story-dialog-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  min-height: 56px; padding: 10px 6px; text-align: left;
+  border-bottom: 1px solid var(--border); color: var(--text);
+  font-size: calc(15px * var(--font-scale, 1));
+}
+.story-file-row:last-child, .story-dialog-row:last-child { border-bottom: none; }
+.story-file-row svg, .story-dialog-row svg { color: var(--accent-2); flex: none; }
+.story-file-row.danger, .story-dialog-row.danger { color: var(--danger); }
+.story-file-preview {
+  width: 100%; max-height: 46dvh; object-fit: contain;
+  border-radius: 16px; background: var(--surface-2);
+  border: 1px solid var(--border); margin-bottom: 12px;
+}
+.story-file-input, .story-dialog-input {
+  width: 100%; min-height: 50px; padding: 12px 15px;
+  background: var(--surface-2); border: 1.5px solid var(--border);
+  border-radius: 15px; color: var(--text);
+  font-size: max(16px, calc(16px * var(--font-scale, 1)));
+}
+.story-file-actions, .story-dialog-actions {
+  display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px;
+}
+.story-file-actions .btn, .story-dialog-actions .btn { flex: 1; min-height: 48px; }
+.story-file-hint, .story-dialog-hint {
+  color: var(--muted); font-size: calc(13px * var(--font-scale, 1));
+  line-height: 1.55; margin-top: 8px;
+}
+.story-file-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 48px; padding: 10px 16px; border-radius: 14px;
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  color: var(--text); font-weight: 750;
+}
+
+/* --- Avatar fallback: initials img ke neeche ---
+   Photo load hote/fail hote waqt khaali gola ya toota icon
+   nahi — gradient par initials dikhenge. */
+.avatar { position: relative; overflow: hidden; }
+img.avatar {
+  background: var(--grad-btn, var(--grad));
+  color: transparent; font-size: 0;
+}
+img.avatar::before {
+  content: attr(data-initials);
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--on-accent); font-weight: 850;
+  font-size: calc(18px * var(--font-scale, 1));
+}
+img.avatar.sm::before { font-size: calc(15px * var(--font-scale, 1)); }
+img.avatar.lg::before { font-size: calc(34px * var(--font-scale, 1)); }
+.avatar-fallback, .avatar-initials {
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 850; border-radius: 50%;
+}
+.story-ring .avatar { color: var(--on-accent); }
+
+/* --- Cover placeholder --- */
+.cover, .profile-cover, .user-profile .profile-cover {
+  background-color: var(--surface-2);
+  background-image:
+    radial-gradient(420px 180px at 85% -20%, var(--glow-2), transparent 60%),
+    radial-gradient(380px 200px at 5% 110%, var(--glow), transparent 60%),
+    var(--grad);
+  background-size: auto, auto, cover;
+  background-position: center;
+}
+.cover { min-height: 120px; }
+
+/* --- Caption space --- */
+.post-caption, .post-text { padding-top: 9px; line-height: 1.55; }
+.bubble.has-media .msg-text { padding: 3px 10px 2px; display: block; }
+.story-caption {
+  padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+.post-media-wrap { margin-bottom: 4px; }
+
+/* --- Notification unread highlight saaf --- */
+.notif-row { position: relative; }
+.notif-row.unread {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.notif-row.unread .list-name { font-weight: 900; }
+.notif-row.unread::after {
+  content: ""; position: absolute; right: 14px; top: 50%;
+  width: 10px; height: 10px; border-radius: 50%;
+  transform: translateY(-50%);
+  background: var(--accent); box-shadow: 0 0 0 3px var(--glow);
+}
+html[data-theme="pearl"] .notif-row.unread,
+html[data-theme="rose"] .notif-row.unread {
+  background: color-mix(in srgb, var(--accent) 12%, #ffffff);
+}
+
+/* --- Settings width / serif mix --- */
+.settings-list { max-width: 100%; }
+.setting-row > .grow, .settings-list .grow {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.view:has(.settings-list) { max-width: 760px; }
+@media (min-width: 1200px) {
+  .view:has(.settings-list) { max-width: 880px; }
+}
+/* Chuna hua font poori app me ek jaisa; brand wordmark hi
+   Pacifico rehta hai, baaki chrome usi font me (mix nahi). */
+.setting-row, .section-title, .modal-title, .greeting {
+  font-family: var(--font);
+}
+
+/* --- Theme mixing fix --- */
+/* Pearl/Rose: toggle/badge/chip safed par safed na ghulein */
+html[data-theme="pearl"] .switch .track,
+html[data-theme="rose"] .switch .track {
+  background: #d9e1f2; border-color: #aebbd8;
+}
+html[data-theme="rose"] .switch .track { background: #f3ccd8; border-color: #dfa3b8; }
+html[data-theme="pearl"] .switch .track::after,
+html[data-theme="rose"] .switch .track::after { background: #5d5d74; }
+html[data-theme="pearl"] .chip-btn, html[data-theme="rose"] .chip-btn,
+html[data-theme="pearl"] .btn-ghost, html[data-theme="rose"] .btn-ghost {
+  border-color: color-mix(in srgb, var(--border) 40%, var(--text) 30%);
+}
+.badge, .nav-badge { border: 2px solid var(--bg); }
+html[data-theme="pearl"] .bottom-nav, html[data-theme="rose"] .bottom-nav {
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+}
+/* Bottom nav chip shape: active poora pill, inactive icon bhi pill */
+.bottom-nav { border-radius: 999px; padding: 6px; }
+.nav-item { border-radius: 999px; }
+.nav-item:not(.active) svg { border-radius: 999px; }
+html[data-theme="glass"] .bottom-nav { border-radius: 999px; }
+/* Sunset accent: amber text gehre background par saaf */
+html[data-theme="sunset"] { --accent: #f472b6; --accent-2: #fbbf24; --muted: #d8b3c2; }
+html[data-theme="forest"] { --muted: #aec9b2; }
+html[data-theme="flow"] { --muted: #cbb6e6; }
+/* Splash light theme */
+html[data-theme="pearl"] .splash { background: #f4f6fb; color: #15151f; }
+html[data-theme="rose"] .splash { background: #fdf3f5; color: #2a1219; }
+/* Har theme bubble/icon contrast */
+.msg-row.them .bubble { border: 1px solid var(--icon-border, var(--border)); }
+html[data-theme="glass"] .msg-row.them .bubble {
+  background-color: rgba(30,41,59,.88);
+}
+html[data-theme="glass"] .msg-row.me .bubble {
+  background-color: #0369a1;
+  background-image: linear-gradient(135deg, #0369a1, #4f46e5);
+}
+html[data-theme="sunset"] .msg-row.them .bubble { background-color: #402636; }
+html[data-theme="forest"] .msg-row.them .bubble { background-color: #243d2b; }
+html[data-theme="flow"] .msg-row.them .bubble { background-color: #33204f; }
+html[data-theme="royal"] .msg-row.them .bubble { background-color: #332913; }
+.social-icon svg { display: block; }
+
+/* --- Keyboard focus saaf --- */
+:focus-visible {
+  outline: 3px solid var(--accent-2);
+  outline-offset: 2px;
+}
+.switch input:focus-visible + .track {
+  outline: 3px solid var(--accent-2); outline-offset: 3px;
+}
+.nav-item:focus-visible, .icon-btn:focus-visible,
+.list-row:focus-visible, .setting-row:focus-visible,
+.story-file-row:focus-visible, .reaction-choice:focus-visible {
+  outline: 3px solid var(--accent-2); outline-offset: -3px;
+}
+.input:focus-visible {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--glow);
+}
+a:focus-visible { outline-offset: 3px; border-radius: 4px; }
