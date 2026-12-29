@@ -13,7 +13,7 @@ import {
   initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
   clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
 } from "./history.js";
-import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, profileHasEmail, handleRedirectResult } from "./auth.js";
+import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, profileHasEmail, handleRedirectResult } from "./auth.js";
 import { renderFriends, renderUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
@@ -98,6 +98,7 @@ let languageListenerOn = false;
 let profileSetupPending = false; // auth hai, profile doc abhi nahi
 let addEmailPending = false; // profile hai, lekin email nahi (purana user)
 let deviceLimitPending = false; // 3 devices pehle se active, entry block
+let setPasswordPending = false; // Google user, password abhi banana hai
 let deviceLimitDevices = [];
 let profileSetupTimer = null;
 let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings)
@@ -134,6 +135,8 @@ export function startApp() {
         renderView(); // chat khula ho to ye khud ruk jata hai; room chat.js sambhalta hai
       } else if (deviceLimitPending) {
         renderDeviceLimitScreen(deviceLimitDevices);
+      } else if (setPasswordPending && state.user) {
+        showSetPassword();
       } else if (addEmailPending && state.user) {
         renderAddEmailScreen(state.user);
       } else if (profileSetupPending && state.user) {
@@ -242,6 +245,21 @@ function showAddEmail() {
   renderAddEmailScreen(state.user);
 }
 
+// Google user jiske paas password login nahi: mandatory strong
+// password screen (v2.1.1). Set hote hi app khulta hai; bina set
+// kiye sirf logout ho sakta hai.
+function showSetPassword() {
+  setPasswordPending = true;
+  $("#app").classList.add("hidden");
+  $("#setup-screen").classList.add("hidden");
+  const authScreen = $("#auth-screen");
+  authScreen.classList.remove("hidden");
+  renderSetPasswordScreen(state.user, () => {
+    setPasswordPending = false;
+    showApp();
+  });
+}
+
 // Device limit block: 3 devices pehle se active hain (admin exempt).
 function showDeviceLimit(devices) {
   deviceLimitPending = true;
@@ -342,6 +360,7 @@ function teardownSubscriptions() {
   profileSetupPending = false;
   addEmailPending = false;
   deviceLimitPending = false;
+  setPasswordPending = false;
   deviceLimitDevices = [];
   stopDeviceHeartbeat();
   if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
@@ -515,7 +534,7 @@ function subscribeAll(uid) {
             setTimeout(() => openJoinGroup(joinCode), 400);
           }
         };
-        if (emailKnown) showOnce();
+        if (emailKnown && !userNeedsPassword(state.user)) showOnce();
         (async () => {
           try {
             const priv = await loadAndMigratePrivateState(uid, snap.data());
@@ -555,6 +574,11 @@ function subscribeAll(uid) {
             return;
           }
           addEmailPending = false;
+          if (userNeedsPassword(state.user)) {
+            showSetPassword();
+            resolve();
+            return;
+          }
           showOnce();
           rerender(); // private state/settings lagne ke baad taaza screen
         })();
@@ -564,9 +588,11 @@ function subscribeAll(uid) {
         // kyunki is haalat me reconcile account me kuch nahi likhta).
         if (addEmailPending && profileHasEmail(state.profile)) {
           addEmailPending = false;
-          showApp();
+          if (userNeedsPassword(state.user)) showSetPassword();
+          else showApp();
           return;
         }
+        if (setPasswordPending) return; // password gate par hi raho
         if (!addEmailPending && !profileHasEmail(state.profile)) {
           showAddEmail();
           return;
@@ -717,7 +743,8 @@ function subscribeAll(uid) {
         // (public profile me ab email aata hi nahi) — app kholo.
         if (addEmailPending && profileHasEmail(state.profile)) {
           addEmailPending = false;
-          showApp();
+          if (userNeedsPassword(state.user)) showSetPassword();
+          else showApp();
           return;
         }
       }

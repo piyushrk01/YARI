@@ -37,7 +37,7 @@ import {
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
   normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
-import { logout, usernameToEmail } from "./auth.js";
+import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter } from "./auth.js";
 import {
   localUsageText, handleDownloadMyData, clearDeviceData, offlineCacheOn,
 } from "./local-data.js";
@@ -614,7 +614,7 @@ export function renderSettings(el) {
         <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 themes (8 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
       ${settings.theme === "glass" ? glassSliderHTML() : ""}
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
-        <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
+        <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(state.profile?.verified === true ? t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }) : t("Abhi: {name} — gallery photo sirf blue tick walon ke liye", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
       <button class="setting-row" data-font-picker>${icon("edit")}
         <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 16 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
     </div>
@@ -687,7 +687,7 @@ export function renderSettings(el) {
           ? t("Admin account par device limit nahi hai")
           : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
       <button class="setting-row" data-change-password>${icon("lock")}
-        <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Kuch bhi naya password rakho, kam se kam 6 characters")}</span></span></button>
+        <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Mazboot naya password rakho — kam se kam 8 characters, letter + number")}</span></span></button>
       ${isAppInstalled() ? "" : `<button class="setting-row" data-install>${icon("download")}
         <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
       <button class="setting-row" data-about>${icon("info")}
@@ -1116,7 +1116,7 @@ function openChangePassword() {
         <input class="input" type="password" data-cp-new autocomplete="new-password" />
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
       </div>
-      <div class="hint">${t("Kuch bhi rakho — letters, numbers, symbols. Kam se kam 6 characters (Firebase ki shart).")}</div></div>
+      <div class="hint">${t("Kam se kam 8 characters, letter aur number dono. Aam password nahi chalega.")}</div>${strengthMeterHTML()}</div>
     <div class="field"><label>${t("Naya password dobara")}</label>
       <div class="input-wrap">
         <input class="input" type="password" data-cp-new2 autocomplete="new-password" />
@@ -1137,6 +1137,7 @@ function openChangePassword() {
     input.type = show ? "text" : "password";
     btn.textContent = show ? t("Chhupao") : t("Dikhao");
   });
+  bindStrengthMeter(root, "[data-cp-new]");
   const saveBtn = $("[data-cp-save]", root);
   if (!saveBtn) return;
   saveBtn.onclick = async (e) => {
@@ -1146,7 +1147,10 @@ function openChangePassword() {
     const fail = (msg) => {
       errBox.innerHTML = `<div class="form-error">${esc(msg)}</div>`;
     };
-    if (newPw.length < 6) { fail(t("Naya password kam se kam 6 characters ka rakho.")); return; }
+    const pwError = validateStrongPassword(newPw,
+      [state.profile?.name, state.profile?.username,
+       (realEmail || "").split("@")[0]]);
+    if (pwError) { fail(pwError); return; }
     if (newPw !== newPw2) { fail(t("Dono naye password ek jaise nahi hain.")); return; }
     e.target.disabled = true;
     try {
