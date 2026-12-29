@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.4.0
+- **Current version:** 2.4.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1101,3 +1101,10 @@ appears, with one automatic reload at boot (loop-protected).
 No open-source license has been chosen yet. Reading the code and hosting
 your own copy for your friends circle is fine; for anything beyond that,
 ask the repository owner.
+
+## Version 2.4.1 notes
+
+- Fixed chat bubbles blending into the background (custom-accent gradient fallback; every theme now has a clearly separated own/other bubble).
+- Reaction emoji taps now apply immediately with an optimistic chip.
+- Removed the large in-chat "Download original" button; download stays in the long-press menu, with a small icon on photo/video.
+- Larger header wordmark and a cleaner recording pill.

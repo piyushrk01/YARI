@@ -424,3 +424,7 @@ To add true Firebase Cloud Messaging push later:
   launch; enable it in the Firebase console and register the web
   app. There is no end-to-end encryption, and unsigned media
   uploads cannot be fully locked down without a server.
+
+## v2.4.1 notes
+
+- UI-only fixes (bubble contrast, reaction tap, download button, header size, recording bar). No rules change.
