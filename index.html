@@ -47,7 +47,7 @@
 </head>
 <body>
   <!-- Splash -->
-  <div id="splash" class="splash" aria-hidden="true">
+  <div id="splash" class="splash">
     <img src="icons/logo-mark.svg" alt="" class="splash-logo" />
     <div class="splash-name">YARI</div>
     <div class="splash-tag" id="splash-tag">For friends, with friends</div>
@@ -75,7 +75,8 @@
   <div id="modal-root"></div>
 
   <!-- Toasts -->
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <!-- Har toast apna role (status/alert) khud rakhta hai — root par aria-live hone se double announcement hota tha -->
+  <div id="toast-root" class="toast-root"></div>
 
   <noscript>
     <div style="padding:24px;font-family:sans-serif">YARI needs JavaScript enabled in your browser. / YARI चलाने के लिए ब्राउज़र में JavaScript ऑन करना होगा।</div>

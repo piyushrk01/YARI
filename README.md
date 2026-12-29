@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.2.0
+- **Current version:** 2.3.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1006,6 +1006,26 @@ appears, with one automatic reload at boot (loop-protected).
   changing a password — each with a live strength meter. Password
   reset sets the new password on Firebase's hosted page, so the
   app cannot meter it there; Firebase's own minimum applies.
+
+## Version 2.3.0 notes
+
+- Full audit-fix release: private-profile details moved out of the
+  public profile document, group consent and server-side blocking,
+  notifications bound to real events, write cooldowns in rules,
+  invite codes admin-only with expiry and use limits, device slots
+  enforced in rules, email verification and self account deletion.
+- Chat: incremental rendering, safe clickable links, atomic sends,
+  deeper search, correct read ticks and older-message paging.
+- Feed: ordered queries with pagination, on-demand profile loading,
+  global search, correct post counts and comment cleanup.
+- Accessibility and looks: WCAG-AA button/link contrast, modal
+  focus trap, labelled fields, larger touch targets, desktop layout.
+- Service worker updates are atomic per version; media cache is
+  cleared on logout. Dead code and unused strings removed.
+- Publishing the updated Firestore rules is required for this
+  release. Composite indexes for ordered feed/story/notification
+  queries should be created in the Firebase console; the app falls
+  back gracefully until they exist.
 
 ## Version 2.2.0 notes
 

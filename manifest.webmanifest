@@ -1,5 +1,5 @@
 {
-  "background_color": "#0d0d1a",
+  "background_color": "#000000",
   "description": "YARI: private chat, photos, videos, groups, feed and stories for friends.",
   "display": "standalone",
   "icons": [
@@ -23,12 +23,12 @@
     }
   ],
   "lang": "en",
-  "name": "YARI \u2014 Private app for friends",
+  "name": "YARI — Private app for friends",
   "orientation": "portrait",
   "scope": "./",
   "short_name": "YARI",
   "start_url": "./",
-  "theme_color": "#0d0d1a",
+  "theme_color": "#000000",
   "id": "./",
   "categories": [
     "social",

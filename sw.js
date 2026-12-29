@@ -15,7 +15,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v34";
+const SHELL_CACHE = "yari-shell-v35";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -44,8 +44,9 @@ const SHELL = [
   "./js/media.js",
   "./js/themes.js",
   // admin.js shell me NAHI hai — sirf admin login par dynamic
-  // import se aata hai (runtime cache me pad jata hai). Normal
-  // user ke phone par admin code download hi nahi hota.
+  // import se hamesha network se aata hai (cache me nahi padta,
+  // warna purane shell ke saath naya admin code mix ho jata).
+  // Normal user ke phone par admin code download hi nahi hota.
   "./js/private-state.js",
   "./js/i18n.js",
   "./js/i18n-en.js",
@@ -81,13 +82,39 @@ const SHELL = [
 // kabhi live nahi hota).
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL))
+    caches.open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL))
+      .catch(async (err) => {
+        // Aadha download bacha ho to use saaf karo — purana
+        // version (dusra cache) bina chhue chalta rahega, aur
+        // agla update try saaf slate se hoga.
+        await caches.delete(SHELL_CACHE);
+        throw err;
+      })
   );
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
+  const type = event.data && event.data.type;
+  if (type === "SKIP_WAITING") {
     self.skipWaiting();
+    return;
+  }
+  // #46 Logout par dekhi hui photos ka media cache saaf karo —
+  // shared device par agla user pehle ki photos offline na dekh
+  // sake. Page logout se pehle ye message bheje:
+  //   navigator.serviceWorker.controller?.postMessage(
+  //     { type: "CLEAR_MEDIA_CACHE" })
+  // Jawab MessageChannel port par milta hai (ho to), taaki page
+  // saaf hone ka intezaar karke hi signOut kare.
+  if (type === "CLEAR_MEDIA_CACHE" || type === "yari-clear-media-cache") {
+    const done = caches.delete(MEDIA_CACHE)
+      .then(() => true).catch(() => false);
+    event.waitUntil(done.then((ok) => {
+      const reply = { type: "MEDIA_CACHE_CLEARED", ok };
+      if (event.ports && event.ports[0]) event.ports[0].postMessage(reply);
+      else if (event.source) event.source.postMessage(reply);
+    }));
   }
 });
 
@@ -197,30 +224,34 @@ self.addEventListener("fetch", (event) => {
   // taaza file se ho.
   if (url.pathname.endsWith("/version.json")) return;
 
-  // FAST STARTUP (v1.8.0): cache-first + background revalidate.
-  // Pehle navigation aur har static file network-first thi —
-  // app khulte waqt har JS/CSS file server ka intezaar karti thi,
-  // isliye khulne me secondon lagte the. Ab shell cache se turant
-  // khulta hai; naya version update flow (version.json check +
-  // banner + naya SW cache) se aata hai, aadha update kabhi nahi.
-  // Background fetch cache ko taaza rakhta hai taaki agli baar
-  // aur bhi pakka mile. version.json upar hi cache se bahar hai.
+  // #45 Atomic update: shell SIRF is version ke cache se chalta
+  // hai. Pehle background revalidate har file ko alag-alag network
+  // se taaza karke usi cache me daal deta tha — naya version deploy
+  // hote hi purana HTML + nayi JS (ya ulta) mix ho sakta tha, aur
+  // waiting SW ke hote hue bhi aadha update live ho jata tha.
+  // Ab cache me fetch ke time kuch likha hi nahi jata: naya
+  // version sirf naye SW ke install (addAll, poora ya kuch nahi)
+  // + user ke Refresh (SKIP_WAITING) se aata hai.
+  // Shell se bahar ki same-origin file (admin.js…)
+  // seedha network se — cache me padkar mix nahi hogi.
+  const scopePath = new URL(self.registration.scope).pathname;
+  const relPath = url.pathname.startsWith(scopePath)
+    ? "./" + url.pathname.slice(scopePath.length) : "";
+  const isShellFile = SHELL.includes(relPath)
+    || (relPath === "./" && request.mode === "navigate");
+  if (!isShellFile && request.mode !== "navigate") return;
   event.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
     const key = request.mode === "navigate" ? "./index.html" : request;
     const cached = await cache.match(key, { ignoreSearch: true });
-    const network = fetch(request)
-      .then((res) => {
-        if (res.ok) cache.put(key, res.clone()).catch(() => {});
-        return res;
-      })
-      .catch(() => null);
-    if (cached) {
-      event.waitUntil(network); // peeche se taaza karo
-      return cached;
+    if (cached) return cached;
+    // Cache miss sirf pehli baar (install abhi pura nahi) hota
+    // hai — network se do, lekin cache me mat likho.
+    try {
+      return await fetch(request);
+    } catch (_) {
+      return cache.match("./index.html");
     }
-    const res = await network;
-    return res || cache.match("./index.html");
   })());
 });
 

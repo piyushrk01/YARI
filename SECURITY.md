@@ -387,3 +387,21 @@ To add true Firebase Cloud Messaging push later:
   too, so oversized uploads are refused with a clear message.
 - Public documentation and normal UI no longer state backend
   capacity or plan quotas; usage estimates remain admin-panel only.
+
+## v2.3.0 audit-fix release
+
+- Private-profile details (about/bio/cover/social links) are kept
+  out of the public profile document while the profile is private.
+  Friends therefore no longer see those details on a private
+  profile; a friend-readable document would need a new rules match.
+- Group creation/additions require friendship; blocking is enforced
+  in rules for DMs, requests, notifications, likes, comments and
+  story views. Notifications must match a real event. Write
+  cooldowns are enforced through private-state timestamps.
+- Invite codes are group-admin only, expire within 7 days and have
+  a maximum use count. Device sessions use fixed slots in rules.
+- Email verification and self-service account deletion are
+  available. App Check is still recommended before any wider
+  launch; enable it in the Firebase console and register the web
+  app. There is no end-to-end encryption, and unsigned media
+  uploads cannot be fully locked down without a server.
