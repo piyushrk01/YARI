@@ -2378,3 +2378,501 @@ button { min-height: 44px; min-width: 44px; }
   .theme-grid { grid-template-columns: repeat(3, 1fr); }
   .wallpaper-grid { grid-template-columns: repeat(4, 1fr); }
 }
+
+/* ============================================================
+   v2.4.0 — Chat redesign (reference: saaf DM look)
+   Gole bubble, apna gradient, dusre ka halka bubble avatar ke
+   saath, reaction chip bubble ke neeche chipka, Edited/Seen
+   chhota text, reply quote, composer pill, time beech me.
+   Saare rang theme variables se — AMOLED/Glass/light sab sahi.
+   ============================================================ */
+.chat-room { background: var(--bg); }
+.chat-head {
+  gap: 2px; padding: calc(6px + env(safe-area-inset-top)) 8px 6px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+.chat-head .list-name { font-size: calc(16px * var(--font-scale, 1)); font-weight: 750; letter-spacing: -.01em; }
+.chat-head .list-sub { font-size: calc(12.5px * var(--font-scale, 1)); color: var(--muted); }
+.chat-head .icon-btn { width: 44px; height: 44px; color: var(--text); }
+.messages {
+  padding: 14px 14px 8px; gap: 0;
+  background-image: none;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+.day-chip-wrap { margin: 16px 0 12px; }
+.day-chip {
+  padding: 0; background: none; border: none; box-shadow: none;
+  font-size: calc(12px * var(--font-scale, 1)); font-weight: 600;
+  color: var(--muted); letter-spacing: .02em;
+}
+.msg-row {
+  position: relative; gap: 8px; margin-bottom: 2px;
+  transition: transform .18s ease;
+  touch-action: pan-y;
+}
+.msg-row.last { margin-bottom: 14px; }
+.msg-row.has-reactions { margin-bottom: 20px; }
+.msg-row.has-reactions.last { margin-bottom: 24px; }
+.msg-row .avatar.sm, .msg-row .avatar-spacer {
+  width: 28px; height: 28px; min-width: 28px; font-size: 12px; flex: none;
+}
+.msg-col { max-width: min(78%, 520px); }
+.bubble {
+  padding: 9px 14px 8px; border-radius: 22px;
+  font-size: calc(15.5px * var(--font-scale, 1)); line-height: 1.42;
+  box-shadow: none; overflow-wrap: anywhere;
+}
+/* Grouping: lagatar bubble chipke hue, kone sirf bahari taraf gol.
+   Tail sirf group ke pehle bubble par (halki si nok). */
+.msg-row.them .bubble { background: var(--bubble-them); color: var(--text); border-bottom-left-radius: 22px; }
+.msg-row.me .bubble { background: var(--bubble-me); color: var(--on-accent); border-bottom-right-radius: 22px; }
+.msg-row.them:not(.first) .bubble { border-top-left-radius: 7px; }
+.msg-row.me:not(.first) .bubble { border-top-right-radius: 7px; }
+.msg-row.them:not(.last) .bubble { border-bottom-left-radius: 7px; }
+.msg-row.me:not(.last) .bubble { border-bottom-right-radius: 7px; }
+.msg-row.first.them .bubble { border-top-left-radius: 22px; }
+.msg-row.first.me .bubble { border-top-right-radius: 22px; }
+.msg-row.first.them .bubble::before, .msg-row.first.me .bubble::before {
+  content: ""; position: absolute; bottom: 0; top: auto; width: 10px; height: 14px;
+}
+.msg-row.first.them .bubble::before {
+  left: -6px; background: var(--bubble-them);
+  clip-path: polygon(100% 30%, 0 100%, 100% 100%);
+}
+.msg-row.first.me .bubble::before {
+  right: -6px; background: var(--accent);
+  clip-path: polygon(0 30%, 100% 100%, 0 100%);
+}
+.bubble.has-media { padding: 3px 3px 7px; border-radius: 20px; }
+.bubble.has-media .msg-media { border-radius: 17px; margin-bottom: 5px; }
+.bubble.has-media .msg-text { padding: 2px 11px 0; }
+.msg-text { white-space: pre-wrap; }
+.msg-meta-in {
+  float: right; margin: 9px 0 0 10px;
+  font-size: calc(11px * var(--font-scale, 1)); opacity: .85;
+}
+.msg-edited {
+  align-self: flex-end; margin: 0 4px 3px;
+  font-size: calc(11.5px * var(--font-scale, 1)); color: var(--muted);
+}
+.msg-row.them .msg-edited { align-self: flex-start; }
+.msg-seen {
+  align-self: flex-end; margin: 3px 4px 0;
+  font-size: calc(11.5px * var(--font-scale, 1)); color: var(--muted);
+}
+.reply-quote {
+  display: block; width: 100%; text-align: left;
+  padding: 7px 11px; margin-bottom: 7px; border-radius: 14px;
+  background: color-mix(in srgb, var(--bg) 26%, transparent);
+  border-left: 3px solid var(--accent-2);
+  font-size: calc(13px * var(--font-scale, 1)); line-height: 1.4; color: inherit;
+}
+.msg-row.them .reply-quote { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.reactions { margin: -11px 10px 0; gap: 4px; z-index: 2; position: relative; }
+.reaction-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  min-height: 26px; min-width: 0; padding: 2px 8px;
+  background: var(--surface); border: 1.5px solid var(--bg);
+  border-radius: 999px; font-size: calc(14px * var(--font-scale, 1));
+  box-shadow: 0 2px 8px rgba(0,0,0,.22);
+}
+.reaction-pill.mine { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.reaction-count { font-size: 12px; font-weight: 800; color: var(--muted); }
+.swipe-reply-hint {
+  position: absolute; left: -38px; top: 50%; transform: translateY(-50%) scale(.7);
+  width: 32px; height: 32px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--surface-2); color: var(--accent-2);
+  opacity: 0; transition: opacity .15s ease, transform .15s ease;
+}
+.swipe-reply-hint svg { width: 17px; height: 17px; }
+.msg-row.swipe-ready .swipe-reply-hint { opacity: 1; transform: translateY(-50%) scale(1); }
+.msg-check {
+  width: 26px; height: 26px; flex: none; align-self: center;
+  border-radius: 50%; border: 2px solid var(--border);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 900; color: var(--on-accent);
+}
+.msg-check.on { background: var(--grad-btn, var(--grad)); border-color: transparent; }
+.msg-row.selected .bubble { outline: 2px solid var(--accent); outline-offset: 2px; }
+.select-bar {
+  display: flex; align-items: center; gap: 2px;
+  margin: 0 auto; width: min(100% - 24px, 736px);
+  padding: 6px 8px; border-radius: 16px;
+  background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.select-bar .icon-btn { width: 44px; height: 44px; }
+/* Reaction bar + menu (bottom sheet ke andar) */
+.reaction-bar {
+  display: flex; justify-content: center; gap: 4px;
+  padding: 6px 4px 14px;
+}
+.reaction-choice {
+  width: 52px; height: 52px; border-radius: 50%;
+  font-size: 27px; line-height: 1;
+  background: var(--surface-2); border: 2px solid transparent;
+  transition: transform .14s ease;
+}
+.reaction-choice:active { transform: scale(1.22); }
+.reaction-choice.mine { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--surface-2)); }
+.msg-menu { display: flex; flex-direction: column; }
+.msg-menu-row {
+  display: flex; align-items: center; gap: 14px;
+  min-height: 52px; padding: 10px 12px; border-radius: 14px;
+  font-size: calc(15.5px * var(--font-scale, 1)); font-weight: 600;
+  text-align: left; width: 100%;
+}
+.msg-menu-row svg { width: 21px; height: 21px; color: var(--muted); }
+.msg-menu-row:active { background: var(--surface-2); }
+.msg-menu-row.danger { color: var(--danger); }
+.msg-menu-row.danger svg { color: var(--danger); }
+.info-line {
+  display: flex; justify-content: space-between; gap: 16px;
+  padding: 9px 2px; border-bottom: 1px solid var(--border);
+  font-size: calc(14.5px * var(--font-scale, 1));
+}
+/* Voice waveform */
+.voice-row {
+  display: flex; align-items: center; gap: 10px;
+  min-width: min(250px, 62vw); padding: 2px 0;
+}
+.voice-row audio { display: none; }
+.voice-play {
+  width: 44px; height: 44px; flex: none; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 24%, transparent); color: inherit;
+}
+.msg-row.them .voice-play { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.voice-play svg { width: 20px; height: 20px; fill: currentColor; }
+.voice-wave {
+  position: relative; flex: 1; height: 34px;
+  display: flex; align-items: center; gap: 2.5px; overflow: hidden;
+}
+.voice-bar {
+  flex: 1; min-width: 2.5px; border-radius: 99px;
+  background: currentColor; opacity: .42;
+}
+.voice-progress {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0%;
+  background: color-mix(in srgb, var(--accent-2) 34%, transparent);
+  border-right: 2px solid var(--accent-2);
+  pointer-events: none; transition: width .2s linear;
+}
+.voice-time { font-size: calc(12.5px * var(--font-scale, 1)); font-weight: 700; opacity: .85; white-space: nowrap; }
+/* Typing bubble */
+.typing-line { min-height: 0; padding: 0 16px; }
+.typing-bubble {
+  display: inline-flex; align-items: center; gap: 9px;
+  margin: 2px 0 8px; padding: 9px 14px; border-radius: 20px;
+  background: var(--bubble-them); color: var(--muted);
+  font-size: calc(13.5px * var(--font-scale, 1));
+}
+.typing-dots { display: inline-flex; gap: 3.5px; }
+.typing-dots i {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+  animation: typingBounce 1.15s ease infinite;
+}
+.typing-dots i:nth-child(2) { animation-delay: .16s; }
+.typing-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes typingBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+/* Scroll-to-bottom + unread badge */
+.scroll-down-btn {
+  position: absolute; right: 16px; bottom: 118px; z-index: 5;
+  width: 46px; height: 46px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); box-shadow: var(--shadow);
+}
+.scroll-down-btn svg { width: 20px; height: 20px; transform: rotate(-90deg); }
+.scroll-unread {
+  position: absolute; top: -7px; right: -5px;
+  min-width: 21px; height: 21px; padding: 0 5px;
+  border-radius: 999px; display: flex; align-items: center; justify-content: center;
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent);
+  font-size: 11.5px; font-weight: 850; border: 2px solid var(--bg);
+}
+/* Composer: pill ke andar camera | message | attach photo emoji,
+   bahar gol mic/send. Likhna shuru karte hi tools chhup jate hain. */
+.composer-bar {
+  gap: 8px; padding: 8px 10px calc(9px + env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  border-top: none;
+}
+.composer-pill {
+  align-items: flex-end; gap: 0; padding: 4px;
+  border-radius: 28px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  box-shadow: 0 3px 16px rgba(0,0,0,.16);
+}
+.composer-pill textarea {
+  min-height: 44px; padding: 11px 6px;
+  font-size: max(16px, calc(16px * var(--font-scale, 1)));
+}
+.composer-pill textarea::placeholder { color: var(--muted); }
+.composer-icon { width: 44px; height: 44px; color: var(--text); }
+.composer-icon svg { width: 24px; height: 24px; }
+.composer-camera {
+  border-radius: 50%; color: var(--on-accent);
+  background: var(--grad-btn, var(--grad));
+}
+.composer-tools {
+  display: flex; align-items: flex-end; overflow: hidden;
+  max-width: 140px; opacity: 1;
+  transition: max-width .22s ease, opacity .18s ease;
+}
+.composer-tools.tools-hidden { max-width: 0; opacity: 0; pointer-events: none; }
+.send-btn { width: 52px; height: 52px; border-radius: 50%; }
+.emoji-panel {
+  display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px;
+  margin: 0 auto; width: min(100% - 20px, 740px);
+  padding: 10px; border-radius: 20px;
+  background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  animation: fadeUp .18s ease;
+}
+.emoji-cell {
+  min-height: 46px; border-radius: 12px; font-size: 25px; line-height: 1;
+}
+.emoji-cell:active { background: var(--surface-2); transform: scale(1.14); }
+.reply-bar { border-radius: 18px 18px 0 0; }
+@media (max-width: 400px) {
+  .msg-col { max-width: 82%; }
+  .emoji-panel { grid-template-columns: repeat(7, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .messages { scroll-behavior: auto; }
+  .typing-dots i, .msg-row, .composer-tools { animation: none; transition: none; }
+}
+.search-hit { background: #facc15; color: #111; border-radius: 3px; padding: 0 1px; }
+.chat-head .list-sub.typing-sub { color: var(--accent-2); font-weight: 700; }
+
+/* ============================================================
+   v2.4.0 — Icon/button contrast (har 10 theme)
+   Pehle chhote icon transparent background par muted rang me
+   theme me ghul jate the. Ab har icon-button ke peeche halka
+   chip (surface-2 + border), icon --text rang me, stroke mota.
+   Header/nav/composer/post/story/settings — sab jagah.
+   ============================================================ */
+:root {
+  --icon-bg: color-mix(in srgb, var(--surface-2) 92%, var(--text) 8%);
+  --icon-border: color-mix(in srgb, var(--border) 55%, var(--text) 22%);
+}
+.icon-btn {
+  background: var(--icon-bg);
+  border: 1px solid var(--icon-border);
+  color: var(--text);
+  box-shadow: 0 2px 8px rgba(0,0,0,.16);
+}
+.icon-btn svg { stroke-width: 2.15; }
+.icon-btn:hover { background: color-mix(in srgb, var(--surface-2) 78%, var(--text) 14%); }
+.icon-btn:active { background: color-mix(in srgb, var(--accent) 24%, var(--surface-2)); }
+/* Header: chip wapas (pehle gola hataya tha, icon ghul jata tha) */
+.app-header .icon-btn, html[data-theme="glass"] .app-header .icon-btn {
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  border-radius: 50%; color: var(--text);
+  box-shadow: 0 2px 8px rgba(0,0,0,.16);
+}
+.app-header .icon-btn:hover { background: color-mix(in srgb, var(--surface-2) 78%, var(--text) 14%); }
+.app-header .icon-btn.active {
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent);
+  border-color: transparent;
+}
+.chat-head .icon-btn {
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  border-radius: 50%; color: var(--text);
+}
+/* Bottom nav: inactive bhi saaf dikhe */
+.bottom-nav {
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--icon-border);
+}
+.nav-item { color: color-mix(in srgb, var(--text) 78%, var(--muted)); }
+.nav-item svg { stroke-width: 2.15; }
+.nav-item:not(.active) svg {
+  padding: 5px; width: 34px; height: 34px; border-radius: 12px;
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+}
+.nav-item.active { color: var(--on-accent); }
+/* Composer icons */
+.composer-icon {
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  border-radius: 50%; color: var(--text); margin: 0 1px;
+}
+.composer-icon svg { stroke-width: 2.1; }
+.composer-camera {
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent);
+  border-color: transparent;
+}
+/* Post actions: chip button, muted nahi */
+.post-actions button, .profile-post-actions button {
+  color: var(--text);
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  border-radius: 999px; min-height: 44px;
+}
+.post-actions button svg, .profile-post-actions button svg { stroke-width: 2.1; }
+.post-actions button.liked, .profile-post-actions button.liked {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+/* Settings: har row ka icon chip ke andar */
+.setting-row > svg {
+  width: 44px; height: 44px; padding: 10px; flex: none;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  color: color-mix(in srgb, var(--accent-2) 72%, var(--text));
+  stroke-width: 2.1;
+}
+/* Chip / ghost button */
+.chip-btn {
+  color: var(--text); background: var(--icon-bg);
+  border: 1px solid var(--icon-border);
+}
+.chip-btn svg { color: color-mix(in srgb, var(--accent-2) 72%, var(--text)); stroke-width: 2.2; }
+.chip-btn.on { background: var(--grad-btn, var(--grad)); color: var(--on-accent); border-color: transparent; }
+.chip-btn.on svg { color: var(--on-accent); }
+.btn-ghost {
+  color: var(--text); background: var(--icon-bg);
+  border: 1px solid var(--icon-border);
+}
+.btn svg, .attach-tile svg { stroke-width: 2.1; }
+.attach-tile {
+  background: var(--icon-bg); border: 1px solid var(--icon-border); color: var(--text);
+}
+.attach-tile svg { color: color-mix(in srgb, var(--accent-2) 72%, var(--text)); }
+/* Story / viewer: photo ke upar bhi saaf */
+.story-head-actions .icon-btn, .viewer-head .icon-btn, .page-back, .cover-cam::before {
+  background: rgba(0,0,0,.48); border: 1px solid rgba(255,255,255,.42);
+  color: #fff; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.story-nav-btn {
+  background: var(--icon-bg); border: 1px solid var(--icon-border);
+  color: var(--text); border-radius: 50%;
+}
+.msg-menu-row svg { color: color-mix(in srgb, var(--accent-2) 72%, var(--text)); stroke-width: 2.1; }
+.select-bar .icon-btn { border-radius: 50%; }
+/* Light themes: safed chip, gehra border, halki shadow */
+html[data-theme="pearl"], html[data-theme="rose"] {
+  --icon-bg: #ffffff;
+  --icon-border: color-mix(in srgb, var(--border) 45%, var(--text) 26%);
+}
+html[data-theme="pearl"] .icon-btn, html[data-theme="rose"] .icon-btn,
+html[data-theme="pearl"] .post-actions button, html[data-theme="rose"] .post-actions button {
+  box-shadow: 0 2px 9px rgba(40,40,90,.14);
+}
+/* Glass: sheeshe par safed kinara, icon safed */
+html[data-theme="glass"] {
+  --icon-bg: rgba(255,255,255,.15);
+  --icon-border: rgba(255,255,255,.42);
+}
+html[data-theme="glass"] .icon-btn, html[data-theme="glass"] .nav-item,
+html[data-theme="glass"] .composer-icon, html[data-theme="glass"] .chip-btn {
+  color: #ffffff;
+}
+html[data-theme="glass"] .nav-item:not(.active) svg {
+  background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.42);
+}
+/* AMOLED: chip halka grey, border saaf — pure kale par dikhe */
+html[data-theme="amoled"] {
+  --icon-bg: #1b1b1b;
+  --icon-border: #3a3a3a;
+}
+
+/* ============================================================
+   v2.4.0 — Feed redesign (modern DM/feed patterns)
+   Header avatar+naam+time, media full-bleed gole kone (4:5 tak),
+   action bar bade icon, like dil animation, caption naam ke
+   saath, comment preview. Card ka dabba hata — saaf divider.
+   ============================================================ */
+.feed-post, .post {
+  background: transparent; border: none; box-shadow: none;
+  border-radius: 0; padding: 14px 0 18px; margin-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.post-head { gap: 11px; margin-bottom: 11px; padding: 0 2px; }
+.post-head .avatar { width: 42px; height: 42px; }
+.post-head b, .post-head .list-name {
+  font-size: calc(15.5px * var(--font-scale, 1)); font-weight: 750;
+  letter-spacing: -.01em;
+}
+.post-head .muted, .post-head .list-sub {
+  font-size: calc(12.5px * var(--font-scale, 1)); color: var(--muted);
+}
+.post-media-wrap {
+  position: relative; overflow: hidden; border-radius: 20px;
+  background: var(--surface-2); margin-bottom: 11px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+.post-media-wrap .post-media, .post > .post-media, .post > video.post-media {
+  width: 100%; max-height: min(78vh, 640px); aspect-ratio: auto;
+  object-fit: cover; border-radius: 20px; margin-bottom: 11px;
+  display: block; background: var(--surface-2);
+}
+.post-media-wrap .post-media { margin-bottom: 0; border-radius: 0; }
+.like-heart-pop {
+  position: absolute; left: 50%; top: 50%; z-index: 3;
+  transform: translate(-50%, -50%) scale(.4);
+  font-size: 92px; line-height: 1; color: #fff;
+  text-shadow: 0 8px 34px rgba(0,0,0,.5);
+  pointer-events: none; opacity: 0;
+}
+.like-heart-pop.pop { animation: heartPop .72s cubic-bezier(.2,.9,.3,1.25) both; }
+@keyframes heartPop {
+  0% { opacity: 0; transform: translate(-50%,-50%) scale(.35) rotate(-9deg); }
+  32% { opacity: 1; transform: translate(-50%,-50%) scale(1.14) rotate(3deg); }
+  58% { opacity: 1; transform: translate(-50%,-54%) scale(.98); }
+  100% { opacity: 0; transform: translate(-50%,-72%) scale(1.02); }
+}
+.post-actions {
+  display: flex; align-items: center; gap: 4px;
+  border-top: none; padding: 2px 0 0; margin: 0;
+}
+.post-actions button {
+  flex: none; min-width: 48px; min-height: 48px; padding: 0 10px;
+  gap: 6px; font-size: calc(14px * var(--font-scale, 1)); font-weight: 750;
+}
+.post-actions button svg { width: 25px; height: 25px; }
+.post-actions .post-save { margin-left: auto; }
+.post-actions button.liked svg { animation: likeBounce .38s cubic-bezier(.2,.9,.3,1.4); }
+@keyframes likeBounce {
+  0% { transform: scale(.72); } 55% { transform: scale(1.28); }
+  100% { transform: scale(1); }
+}
+.post-caption, .post-text {
+  padding: 7px 2px 0; margin-bottom: 0;
+  font-size: calc(15px * var(--font-scale, 1)); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.post-caption b { font-weight: 780; }
+.comment-preview {
+  display: block; width: 100%; text-align: left;
+  padding: 6px 2px 0; min-height: 44px;
+  font-size: calc(14px * var(--font-scale, 1)); line-height: 1.45;
+  color: var(--muted);
+}
+.comment-preview b { color: var(--text); font-weight: 720; }
+.comment-preview .view-all { display: block; margin-top: 2px; font-weight: 650; }
+.post-time {
+  padding: 5px 2px 0; font-size: calc(12px * var(--font-scale, 1));
+  color: var(--muted); letter-spacing: .02em;
+}
+@media (min-width: 900px) {
+  .post > .post-media, .post > video.post-media { width: 100%; margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .like-heart-pop.pop, .post-actions button.liked svg { animation: none; }
+}
+.like-heart-pop.show { animation: heartPop .72s cubic-bezier(.2,.9,.3,1.25) both; }
+.post-actions .post-save-btn { margin-left: auto; }
+.post-actions button.saved { color: var(--accent-2); }
+.post-actions button.saved svg { fill: currentColor; }
+.post-head-meta { font-size: calc(12.5px * var(--font-scale, 1)); color: var(--muted); }
+.comment-preview-first, .comment-preview-all { display: block; }
