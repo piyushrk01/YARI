@@ -40,6 +40,7 @@ import {
 } from "./devices.js";
 import { installBannerHTML, bindInstall } from "./install.js";
 import { loadLocalProfileImages } from "./appearance.js";
+import { syncSnowfall } from "./snowfall.js";
 import {
   loadAndMigratePrivateState, privateStateRef,
 } from "./private-state.js";
@@ -169,6 +170,7 @@ export function startApp() {
     resetHistory(); // login/logout: back-stack root (Home) se shuru
     state.user = user;
     if (!user) {
+      syncSnowfall(false); // logout par barf band
       // Asli logout (pehle user tha): yaad rakha route saaf karo,
       // login screen par kuch restore nahi hoga. Boot par pehle se
       // logout ho to route chhodo — login ke baad uid milne par
@@ -1038,11 +1040,31 @@ function renderShell() {
   });
 
   // Blue tick feature: header me YARI ki jagah apna naam (v2.0.0).
+  // Font hamesha wahi stylish Pacifico rehta hai; lamba naam ho
+  // to sirf size thoda chhota hota hai taaki poora naam dikhe aur
+  // pehla akshar (Y) aadha na kate (v2.1.0 fix).
   const brandWord = document.querySelector("[data-header-logo] .brand-word");
   if (brandWord) {
     const headerName = state.profile.verified === true && state.profile.headerName
       ? String(state.profile.headerName).slice(0, 24) : "YARI";
     if (brandWord.textContent !== headerName) brandWord.textContent = headerName;
+    const len = headerName.length;
+    brandWord.style.fontSize = len <= 6 ? ""
+      : `calc(${len <= 10 ? 22 : len <= 14 ? 19 : 16}px * var(--font-scale, 1))`;
+  }
+  // Blue tick snowfall: sirf verified + setting ON ho tabhi.
+  syncSnowfall(state.profile.verified === true
+    && getSettings().appearance?.snowfall !== false);
+  // Gallery wallpaper + brightness bhi sirf blue tick ke liye:
+  // tick hat jaye to purani custom photo screen par nahi rahegi
+  // (setting yaad rehti hai, tick wapas aane par phir lagegi).
+  if (state.profile.verified !== true) {
+    const rootEl = document.documentElement;
+    if (rootEl.dataset.wallpaper === "custom") {
+      rootEl.dataset.wallpaper = "none";
+      rootEl.style.removeProperty("--chat-wallpaper-image");
+    }
+    rootEl.style.setProperty("--wallpaper-brightness", "1");
   }
   // Header: admin button, active highlight, notif badge, avatar.
   $("[data-header-admin]").classList.toggle("hidden", !state.isAdmin);

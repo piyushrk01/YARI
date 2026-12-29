@@ -21,6 +21,7 @@ import {
   verifiedBadge, bindAutoGrow,
 } from "./core.js";
 import { t } from "./i18n.js";
+import { syncSnowfall } from "./snowfall.js";
 
 // Reject ke baad dobara request bhejne se pehle itne din rukna hai.
 export const VERIFY_RETRY_DAYS = 7;
@@ -69,7 +70,8 @@ export async function openVerificationModal() {
         <div class="section-title">${t("Blue tick ke extra features")}</div>
         <ul class="muted small" style="line-height:1.7;margin:0 0 14px;padding-left:18px">
           <li>${t("Upar YARI ki jagah apna naam")}</li>
-          <li>${t("Chat wallpaper brightness slider (chat ke three-dot me)")}</li>
+          <li>${t("Chat wallpaper gallery photo + brightness slider (chat ke three-dot me)")}</li>
+          <li>${t("App me girti barf (snowfall) — kabhi bhi on/off")}</li>
           <li>${t("Hafte me 20 post, 6 video (double limit)")}</li>
           <li>${t("Story video 30 second, story 48 ghante")}</li>
           <li>${t("5 devices par login")}</li>
@@ -86,7 +88,17 @@ export async function openVerificationModal() {
           <div class="field grow"><label>${t("Accent rang")}</label>
             <input class="input" type="color" data-accent-color value="${esc(accent)}" /></div>
         </div>
+        <div class="setting-row" style="margin:4px 0 14px">
+          <span class="grow"><b>${t("Girti barf (snowfall)")}</b><br>
+          <span class="muted small">${t("App ke upar halki barf dheere-dheere giregi. Kabhi bhi band kar sakte ho.")}</span></span>
+          <label class="switch"><input type="checkbox" data-snowfall-toggle ${getSettings().appearance?.snowfall !== false ? "checked" : ""} aria-label="${esc(t("Girti barf (snowfall)"))}" /><span class="track"></span></label>
+        </div>
         <button class="btn btn-primary btn-block" data-verified-save>${t("Save karo")}</button>`;
+      $("[data-snowfall-toggle]", body).onchange = async (e) => {
+        const on = e.target.checked;
+        syncSnowfall(on); // turant asar, save background me
+        await updateSettings(state.user.uid, { appearance: { snowfall: on } });
+      };
       $("[data-verified-save]", body).onclick = async (e) => {
         e.target.disabled = true;
         try {

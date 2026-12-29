@@ -73,6 +73,9 @@ export const DEFAULT_SETTINGS = {
     wallpaper: "none", wallpaperUrl: "", font: "simple", fontSize: 1,
     glassAlpha: GLASS_ALPHA_DEFAULT,
     wallpaperBrightness: 100, accentColor: "",
+    // snowfall: blue tick walo ki girti barf (default ON, kabhi
+    // bhi Settings -> Blue tick se band kar sakte hain).
+    snowfall: true,
   },
   updatedAt: 0,
 };
@@ -113,6 +116,7 @@ function mergeSettings(base, patch) {
   out.appearance.glassAlpha = normalizeGlassAlpha(out.appearance.glassAlpha);
   out.appearance.wallpaperBrightness = Math.min(150, Math.max(40, Number(out.appearance.wallpaperBrightness) || 100));
   out.appearance.accentColor = /^#[0-9a-f]{6}$/i.test(out.appearance.accentColor || "") ? out.appearance.accentColor : "";
+  out.appearance.snowfall = out.appearance.snowfall !== false;
   out.language = normalizeLanguage(out.language);
   out.theme = normalizeTheme(out.theme);
   out.updatedAt = Number(out.updatedAt) || 0;
