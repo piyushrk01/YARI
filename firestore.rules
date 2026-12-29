@@ -2153,10 +2153,16 @@ service cloud.firestore {
     // hai: create/update par private => audience sirf author
     // (neeche bandha hai), isliye audience me hona hi ijazat hai.
     function storyReadable(data) {
+      // v3.0.6: friends-story asal dost ko audience array me
+      // naam na ho tab bhi padhne do (story lagte samay dost
+      // chhoot gaya ho to story gayab rehti thi). Private story
+      // sirf author — areFriends wahan nahi lagta.
       return hasProfile()
         && (storyVisibility(data) == 'public'
             || request.auth.uid == data.authorId
-            || request.auth.uid in data.get('audience', []));
+            || request.auth.uid in data.get('audience', [])
+            || (storyVisibility(data) == 'friends'
+                && areFriends(data.authorId, request.auth.uid)));
     }
     // 24 ghante pure: expiresAt se, purani stories me createdAt+24h.
     function storyExpired(data) {

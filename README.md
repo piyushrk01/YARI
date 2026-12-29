@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.4
+- **Current version:** 3.0.6
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1173,3 +1173,14 @@ ask the repository owner.
 ## Version 3.0.4 notes
 
 - Admin unlock on phones: proper form (keyboard Go/autofill), error shown above the button with its code, no autofocus covering the button, trailing-space password retry, and the app version shown on the lock screen so a stale cached client is visible.
+
+## Version 3.0.5 notes
+
+- Photo/file send shows the message bubble instantly with a local preview and upload percentage; uploads run in parallel in the background and each message is sent as soon as its own upload finishes. The uploaded file remains original quality; only the on-screen preview is compressed.
+- Liking a post no longer re-renders the feed: the heart and count update in place, so the post does not blink and open comments stay open.
+- Comment section layout aligned: consistent avatar/bubble/input/button sizing, shallower reply indent, and the opened section scrolls into view without a keyboard jump.
+
+## Version 3.0.6 notes
+
+- Story visibility permanent fix: a friends story now reaches friends even if the audience list captured at posting time missed someone — the app also loads friends' stories directly by author and repairs the audience of your own active stories. Private stories remain author-only. Rules publish required (publish rules before/with this version).
+- Snowfall on/off switch is now visible in Settings under Language, theme and look (blue tick feature), and takes effect immediately.

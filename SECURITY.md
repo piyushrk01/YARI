@@ -482,3 +482,11 @@ To add true Firebase Cloud Messaging push later:
 ## v3.0.4 notes
 
 - Admin unlock on phones: proper form (keyboard Go/autofill), error shown above the button with its code, no autofocus covering the button, trailing-space password retry, and the app version shown on the lock screen so a stale cached client is visible.
+
+## v3.0.5 notes
+
+- Optimistic media bubbles are local-only until upload finishes; the pending bubble reuses the final message document id, and no media URL is written to Firestore before the upload completes. Original-quality upload behaviour is unchanged.
+
+## v3.0.6 notes
+
+- Story read rule: a `friends`-visibility story is readable by an actual friend (friendship document check) even when the stored audience array missed them; `private` stories remain author-only and `public` behaviour is unchanged. The client additionally queries friends' stories by author (visibility bound to `friends`, so private stories never enter that query) and the author client repairs its own active stories' audience. Rules publish required.
