@@ -5,26 +5,55 @@
 // icon par unread badge bhi lagta hai (Badging API, jahan support
 // ho). App poori band ho tab wala asal background push isse NAHI
 // hota — uske liye Firebase Cloud Messaging (FCM) + server se
-// bhejna padta hai, jo free static setup me nahi hai. FCM jodne
+// bhejna padta hai, jo current static setup me nahi hai. FCM jodne
 // ke exact steps README/SECURITY me likhe hain. Fake push nahi hai.
 
 import {
-  db, doc, updateDoc, writeBatch,
+  db, doc, writeBatch,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, toast, friendlyError, icon,
 } from "./core.js";
 import { t } from "./i18n.js";
 import { getSettings } from "./settings.js";
+import { avatarUrl } from "./media.js";
 
 // Notification ka title/body type + actor ke naam se current language me
 // banao. Stored title/body purane (Hinglish) hain — unknown type ya actor
 // na mile to wahi dikhao. Message/comment ka preview (user ka likha)
 // stored body se hi aata hai.
+// Group ka naam: pehle apni conversations se (taaza naam), na
+// mile (group chhod diya / purani notification) to stored body
+// ke quotes se — chat.js body me "\"GroupNaam\" group" likhta hai.
+function groupNameOf(n) {
+  const conv = state.conversations.find((c) => c.id === n.refId);
+  if (conv?.type === "group" && conv.name) return conv.name;
+  // Body ke quotes sirf group-add notification me group naam
+  // hain; message preview ke quotes ko naam mat samjho.
+  if (n.type !== "group") return "";
+  const m = String(n.body || "").match(/"([^"]{1,80})"/);
+  return m ? m[1] : "";
+}
+
 function localizedNotif(n) {
+  // Admin notification (v2.3.0 #51): title hamesha paane wale ki
+  // language me, admin ka naam/photo kabhi nahi (pehchan chhupi
+  // rahe). Body admin ka likha hua hai — jaisa likha waisa.
+  if (n.type === "admin") {
+    return { title: t("Admin ka sandesh:"), body: n.body || "" };
+  }
   const actor = state.users.get(n.actorId);
   const name = actor?.name || actor?.username;
-  if (!name) return { title: n.title, body: n.body };
+  const group = groupNameOf(n);
+  if (!name) {
+    // Actor ki profile abhi load nahi (saare users load nahi
+    // hote) — group naam phir bhi title me rakho, baaki stored.
+    if (n.type === "group" && group) {
+      return { title: t("Aapko \"{group}\" group me add kiya gaya", { group }),
+               body: n.body || "" };
+    }
+    return { title: n.title, body: n.body };
+  }
   switch (n.type) {
     case "friend_request":
       return { title: t("{name} ne friend request bheji", { name }),
@@ -33,10 +62,16 @@ function localizedNotif(n) {
       return { title: t("{name} ne request accept kar li", { name }),
                body: t("Ab aap dono dost ho — chat shuru karo!") };
     case "message":
-      return { title: t("{name} ka message", { name }),
+      // Group message: title me group ka naam + bhejne wala,
+      // sirf "X ka message" se pata nahi chalta tha kahan ka hai.
+      return { title: group
+                 ? t("\"{group}\" me {name} ka message", { group, name })
+                 : t("{name} ka message", { name }),
                body: n.body || t("Naya message aaya hai.") };
     case "group":
-      return { title: t("{name} ne aapko group me add kiya", { name }),
+      return { title: group
+                 ? t("{name} ne aapko \"{group}\" group me add kiya", { name, group })
+                 : t("{name} ne aapko group me add kiya", { name }),
                body: n.body || "" };
     case "like":
       return { title: t("{name} ko aapki post pasand aayi", { name }), body: "" };
@@ -58,6 +93,9 @@ function visibleNotifications() {
   const prefs = getSettings().notifications || {};
   const blocked = state.profile?.blocked || [];
   return state.notifications.filter((n) => {
+    // Admin ka sandesh hamesha dikhega — band type ya block se
+    // nahi rukega (account wali zaroori baat ho sakti hai).
+    if (n.type === "admin") return true;
     if (blocked.includes(n.actorId)) return false;
     const key = (n.type === "message" || n.type === "group")
       ? "messages" : "social";
@@ -65,8 +103,41 @@ function visibleNotifications() {
   });
 }
 
+// Per-chat mute: muted chat ki notification center me dikhti hai
+// (muted nishan ke saath) lekin badge/sound/phone-notification
+// me nahi gin-ti — mute ka matlab hi shanti hai.
+export function isMutedNotif(n) {
+  if (n.type !== "message" && n.type !== "group") return false;
+  const conv = state.conversations.find((c) => c.id === n.refId);
+  return !!conv && (conv.mutedBy || []).includes(state.user?.uid);
+}
+const alertable = (list) => list.filter((n) => !isMutedNotif(n));
+
 export const unreadNotifCount = () =>
-  visibleNotifications().filter((n) => !n.read).length;
+  alertable(visibleNotifications()).filter((n) => !n.read).length;
+
+// Grouping: ek hi chat/post ke kai notification ek row me —
+// taaza wala upar, ginti saath me. Duplicate id bhi yahin saaf.
+function groupedNotifications() {
+  const seen = new Set();
+  const groups = new Map();
+  for (const n of visibleNotifications()) {
+    if (seen.has(n.id)) continue;
+    seen.add(n.id);
+    const key = (n.type === "message" || n.type === "group")
+      ? `chat:${n.refId || n.actorId}`
+      : (n.type === "like" || n.type === "comment")
+        ? `post:${n.refId || n.id}`
+        : n.type === "admin" ? `admin:${n.id}` // har sandesh alag row
+        : `${n.type}:${n.actorId || n.id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  return [...groups.values()]
+    .map((items) => ({ items, latest: items[0],
+      unread: items.filter((n) => !n.read).length }))
+    .slice(0, 50);
+}
 
 export async function markAllNotificationsRead() {
   // Sirf dikh rahi (visible) notifications mark karo — band type
@@ -79,6 +150,21 @@ export async function markAllNotificationsRead() {
   await batch.commit();
 }
 
+
+// Purani padhi hui notifications saaf karo (30 din se purani,
+// ya saari padhi hui) — center halka rahe.
+export async function cleanupOldNotifications(allRead = false) {
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const targets = state.notifications.filter((n) => n.read
+    && (allRead || (n.createdAt?.toMillis?.() || 0) < cutoff));
+  for (let i = 0; i < targets.length; i += 400) {
+    const batch = writeBatch(db);
+    targets.slice(i, i + 400).forEach((n) =>
+      batch.delete(doc(db, "notifications", n.id)));
+    await batch.commit();
+  }
+  return targets.length;
+}
 
 // ---------- System notification + app icon badge ----------
 // Permission sirf user ke tap par mangi jati hai (Settings wala
@@ -118,12 +204,16 @@ export function updateAppBadge(count) {
 
 async function showSystemNotification(title, body, data = {}) {
   if (systemNotifPermission() !== "granted") return;
+  const prefs = getSettings().notifications || {};
   const options = {
     body: body || "",
-    icon: "icons/icon-192.png",
+    icon: data.icon || "icons/icon-192.png",
     badge: "icons/icon-192.png",
     tag: data.tag || "yari-notification",
     renotify: true,
+    silent: prefs.sound === false,
+    vibrate: prefs.vibration === false ? [] : [80, 40, 80],
+    timestamp: Date.now(),
     data: { notifType: data.type || "", refId: data.refId || "" },
   };
   try {
@@ -144,6 +234,29 @@ async function showSystemNotification(title, body, data = {}) {
 // tab / dusri app), usi par system notification bajta hai.
 // Settings me band type aur blocked user ki notification yahan
 // bhi nahi aati (visibleNotifications wahi filter hai).
+let audioCtx = null;
+function playNotifSound() {
+  const prefs = getSettings().notifications || {};
+  if (prefs.sound === false) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.08, audioCtx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.25);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+  } catch (_) { /* awaaz na baje to koi baat nahi */ }
+}
+function vibratePhone() {
+  const prefs = getSettings().notifications || {};
+  if (prefs.vibration === false) return;
+  try { navigator.vibrate?.([80, 40, 80]); } catch (_) {}
+}
+
 let seenNotifIds = null;
 export function resetSystemNotifications() {
   seenNotifIds = null;
@@ -157,41 +270,68 @@ export function onNotificationsSnapshot() {
     seenNotifIds = new Set(state.notifications.map((n) => n.id));
     return;
   }
-  const fresh = visible.filter((n) => !seenNotifIds.has(n.id) && !n.read);
+  const fresh = alertable(visible)
+    .filter((n) => !seenNotifIds.has(n.id) && !n.read);
   state.notifications.forEach((n) => seenNotifIds.add(n.id));
   if (!fresh.length) return;
+  playNotifSound();
+  vibratePhone();
   const appInFront = document.visibilityState === "visible" && document.hasFocus();
-  if (appInFront) return; // app saamne hai — in-app badge kaafi hai
-  // Ek saath bahut saari aayi hon to sirf taaza 3 dikhao, shor nahi.
-  fresh.slice(0, 3).forEach((n) => {
+  if (appInFront) return; // app saamne hai — badge + awaaz kaafi hai
+  // Ek hi chat/post ki kai nayi ek saath: ek hi notification,
+  // ginti ke saath (duplicate shor nahi). Zyada se zyada 3 group.
+  const byTag = new Map();
+  for (const n of fresh) {
+    const tag = `yari-${n.type}-${n.refId || n.actorId || n.id}`;
+    if (!byTag.has(tag)) byTag.set(tag, []);
+    byTag.get(tag).push(n);
+  }
+  [...byTag.entries()].slice(0, 3).forEach(([tag, items]) => {
+    const n = items[0];
     const { title, body } = localizedNotif(n);
-    showSystemNotification(title, body,
-      { type: n.type, refId: n.refId || "", tag: `yari-${n.type}-${n.refId || n.id}` });
+    const actor = state.users.get(n.actorId);
+    showSystemNotification(title,
+      items.length > 1
+        ? t("{count} naye notification — {body}", { count: items.length, body })
+        : body,
+      { type: n.type, refId: n.refId || "", tag,
+        // Admin ki photo kabhi nahi — pehchan chhupi rahe.
+        icon: n.type !== "admin" && actor?.photoURL
+          ? avatarUrl(actor.photoURL, 192) : "" });
   });
 }
 
 export function renderNotifications(el) {
+  const groups = groupedNotifications();
   const list = visibleNotifications();
   const prefs = getSettings().notifications || {};
   const someOff = prefs.messages === false || prefs.social === false;
+  const hasRead = list.some((n) => n.read);
   el.innerHTML = `
     <div class="greeting">${t("Notifications")}</div>
     <p class="muted" style="margin-bottom:12px">${t("Message, friend request, like, comment — sab yahan.")}</p>
-    ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all style="margin-bottom:14px">${t("Sab padha hua mark karo")}</button>` : ""}
-    ${!state.loaded.notifications && !list.length
+    <div class="notif-actions">
+      ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all>${t("Sab padha hua mark karo")}</button>` : ""}
+      ${hasRead ? `<button class="btn btn-ghost btn-sm" data-clean-old>${t("Padhi hui saaf karo")}</button>` : ""}
+    </div>
+    ${!state.loaded.notifications && !groups.length
       ? `<div class="empty">${t("Load ho raha hai…")}</div>` : ""}
-    ${list.length ? `<div class="list">${list.map((n) => {
+    ${groups.length ? `<div class="list">${groups.map((g, gi) => {
+      const n = g.latest;
       const actor = state.users.get(n.actorId);
       const { title, body } = localizedNotif(n);
+      const muted = isMutedNotif(n);
       return `
-      <button class="notif-row ${n.read ? "" : "unread"}" data-notif="${esc(n.id)}">
-        ${avatarHTML(actor, "sm")}
+      <button class="notif-row ${g.unread ? "unread" : ""}" data-notif-group="${gi}">
+        ${n.type === "admin"
+          ? `<span class="avatar sm" aria-hidden="true">${icon("shield")}</span>`
+          : avatarHTML(actor, "sm")}
         <span class="grow">
-          <b>${esc(title)}</b>
+          <b>${esc(title)}${g.items.length > 1 ? ` <span class="notif-count">${g.items.length}</span>` : ""}</b>
           ${body ? `<span style="display:block;font-size:13.5px;line-height:1.45;margin-top:2px">${esc(body)}</span>` : ""}
-          <span class="muted small">${esc(fmtAgo(n.createdAt))}</span>
+          <span class="muted small">${esc(fmtAgo(n.createdAt))}${muted ? ` · ${icon("mute")} ${t("Mute hai")}` : ""}</span>
         </span>
-        ${n.read ? "" : `<span class="unread-pill">${t("Naya")}</span>`}
+        ${g.unread ? `<span class="unread-pill">${t("Naya")}</span>` : ""}
       </button>`;
     }).join("")}</div>`
     : state.loaded.notifications ? `<div class="empty"><b>${t("Koi notification nahi hai.")}</b><br>${someOff
@@ -209,11 +349,27 @@ export function renderNotifications(el) {
     try { await markAllNotificationsRead(); toast(t("Sab notifications padhe hue mark kar diye.")); }
     catch (err) { toast(friendlyError(err), true); }
   };
+  const cleanBtn = $("[data-clean-old]", el);
+  if (cleanBtn) cleanBtn.onclick = async () => {
+    cleanBtn.disabled = true;
+    try {
+      const removed = await cleanupOldNotifications(true);
+      toast(t("{count} padhi hui notifications saaf ho gayi.", { count: removed }));
+    } catch (err) { toast(friendlyError(err), true); cleanBtn.disabled = false; }
+  };
 
-  $$("[data-notif]", el).forEach((b) => b.onclick = async () => {
-    const n = list.find((x) => x.id === b.dataset.notif);
-    if (!n) return;
-    if (!n.read) updateDoc(doc(db, "notifications", n.id), { read: true }).catch(() => {});
+  $$("[data-notif-group]", el).forEach((b) => b.onclick = async () => {
+    const g = groups[Number(b.dataset.notifGroup)];
+    if (!g) return;
+    const n = g.latest;
+    // Group ki saari unread ek saath padhi hui mark karo.
+    const unread = g.items.filter((x) => !x.read);
+    if (unread.length) {
+      const batch = writeBatch(db);
+      unread.slice(0, 400).forEach((x) =>
+        batch.update(doc(db, "notifications", x.id), { read: true }));
+      batch.commit().catch(() => {});
+    }
     if (n.type === "message" || n.type === "group") {
       if (n.refId) state.openChat(n.refId);
       else state.navigate("chats");
@@ -224,6 +380,8 @@ export function renderNotifications(el) {
         const { openPostFromNotification } = await import("./social.js");
         openPostFromNotification(n.refId, n.type === "comment");
       } else state.navigate("home");
+    } else {
+      state.navigate("notifications");
     }
   });
 }

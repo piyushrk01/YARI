@@ -11,7 +11,7 @@
 import {
   auth, db, doc, updateDoc, EmailAuthProvider, reauthenticateWithCredential,
   updatePassword, GoogleAuthProvider, linkWithCredential,
-  arrayUnion, arrayRemove,
+  arrayUnion, arrayRemove, deleteField,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, toast, openModal, friendlyError,
@@ -20,6 +20,7 @@ import {
 } from "./core.js";
 import {
   listDevices, activeDevices, removeDevice, getDeviceId, MAX_DEVICES,
+  MAX_DEVICES_VERIFIED,
 } from "./devices.js";
 import { previewUrl, isMediaConfigured } from "./media.js";
 import {
@@ -33,17 +34,19 @@ import {
 import { APP_VERSION, BUILD_DATE } from "./version.js";
 import { t, LANGUAGES, languageLocale } from "./i18n.js";
 import {
-  getSettings, updateSettings, settingsSyncFailed,
+  getSettings, updateSettings, onSettingsSyncFailed,
+  flushSettingsSync, settingsSyncFailed,
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
   normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
-import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter } from "./auth.js";
+import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter, markPasswordStrong, addEmailToProfile, changeEmail, isValidEmail, emailVerificationState, sendVerificationEmail, renderAccountSecuritySection } from "./auth.js";
 import {
   localUsageText, handleDownloadMyData, clearDeviceData, offlineCacheOn,
 } from "./local-data.js";
 import { unblockUser } from "./friends.js";
 import {
   feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
+  postCountFromServer,
 } from "./social.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 import { openVerificationModal } from "./verification.js";
@@ -55,13 +58,108 @@ import {
   cleanSocialUrl, detectPlatformFromUrl, platformIdFromName,
   socialLinksHTML, socialIconHTML,
 } from "./social-links.js";
-export { openInstallHelp } from "./install.js";
+// Setting account me sync na ho to turant batao. Ye event asal
+// write fail hone par aata hai — pehle UI turant flag padhta tha
+// aur warning kabhi dikhti hi nahi thi (race).
+onSettingsSyncFailed(() => {
+  toast(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."), true);
+});
 
-export { currentTheme };
+// #42 Device limit ki sahi sankhya: aam user 3, blue tick 5,
+// admin unlimited. Pehle har jagah 3 likha tha — verified user
+// ko bhi galat sankhya dikhti thi.
+const maxDevicesForMe = () => state.isAdmin ? null
+  : state.profile?.verified === true ? MAX_DEVICES_VERIFIED : MAX_DEVICES;
 
 // Theme badlo: settings ke through (device + account, turant apply).
-export function setTheme(theme) {
+function setTheme(theme) {
   return updateSettings(state.user?.uid, { theme });
+}
+
+// ---- Private profile details (about/bio/cover/social links) ----
+// Ye cheezein pehle public profile doc me thi — profile Private
+// ho tab bhi koi bhi signed-in user raw doc padh kar dekh sakta
+// tha (UI me chhupa tha, data me nahi). Ab asal copy private
+// state ke settings.profileDetails me rehti hai (rules private
+// state me naye top-level field nahi dete, settings map ke andar
+// hi jagah hai). Public profile par ye public doc me bhi rehti
+// hain taaki sabko dikhein; Private karte hi public doc se
+// scrub ho jati hain.
+// Seema (sach): Private profile par DOST ko bhi about/bio/cover/
+// social links ab nahi dikhenge — dost ke liye alag readable doc
+// banane ke liye firestore.rules me naya match chahiye, jo is
+// batch ke scope me nahi hai. Khud ko hamesha dikhega, Public par
+// sabko dikhega.
+export function ownProfileDetails(p = state.profile) {
+  const stash = getSettings().profileDetails;
+  const base = {
+    about: p?.about || "", bio: p?.bio || "",
+    coverURL: p?.coverURL || "", coverPublicId: p?.coverPublicId || "",
+    socialLinks: normalizeSocialLinks(p?.socialLinks),
+  };
+  if (!stash || typeof stash !== "object") return base;
+  return {
+    about: stash.about ?? base.about,
+    bio: stash.bio ?? base.bio,
+    coverURL: stash.coverURL ?? base.coverURL,
+    coverPublicId: stash.coverPublicId ?? base.coverPublicId,
+    socialLinks: Array.isArray(stash.socialLinks)
+      ? normalizeSocialLinks(stash.socialLinks) : base.socialLinks,
+  };
+}
+
+async function saveProfileDetails(partial) {
+  const uid = state.user.uid;
+  const details = {
+    ...ownProfileDetails(), ...partial, updatedAt: Date.now(),
+  };
+  await updateSettings(uid, { profileDetails: details });
+  // Private copy account me pakki ho tabhi public doc scrub karo,
+  // warna sync fail par bio/cover hamesha ke liye ud jayega.
+  await flushSettingsSync();
+  if (settingsSyncFailed) {
+    throw new Error(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."));
+  }
+  const isPublic = getSettings().privacy?.profileVisibility === "public";
+  await updateDoc(doc(db, "users", uid), isPublic
+    ? {
+      about: details.about, bio: details.bio,
+      coverURL: details.coverURL, coverPublicId: details.coverPublicId,
+      socialLinks: details.socialLinks,
+    }
+    : {
+      about: deleteField(), bio: deleteField(),
+      coverURL: deleteField(), coverPublicId: deleteField(),
+      socialLinks: deleteField(),
+    });
+  return details;
+}
+
+// Purane account ki migration: public doc wale details private
+// stash me le jao; Private ho to public doc scrub, Public ho aur
+// public doc khaali ho (stash se) to wapas bhar do. Ek session me
+// ek baar; fail ho to agle render par phir koshish.
+let detailsMigrationUid = "";
+function migrateOwnProfileDetails() {
+  const p = state.profile;
+  if (!p?.uid || detailsMigrationUid === p.uid) return;
+  const stash = getSettings().profileDetails;
+  const hasPublic = !!(p.about || p.bio || p.coverURL || p.coverPublicId
+    || normalizeSocialLinks(p.socialLinks).length);
+  if (!stash && !hasPublic) return; // settings abhi reconcile ho sakti hai
+  detailsMigrationUid = p.uid;
+  const isPublic = getSettings().privacy?.profileVisibility === "public";
+  const work = !stash
+    ? saveProfileDetails({
+      about: p.about || "", bio: p.bio || "",
+      coverURL: p.coverURL || "", coverPublicId: p.coverPublicId || "",
+      socialLinks: normalizeSocialLinks(p.socialLinks),
+    })
+    : (hasPublic !== isPublic) ? saveProfileDetails({}) : null;
+  if (work) {
+    work.then(() => state.refresh())
+      .catch(() => { detailsMigrationUid = ""; });
+  }
 }
 
 // Glass pardarshita slider (theme picker + Settings dono me).
@@ -76,18 +174,20 @@ const GLASS_PRESETS = [
   { value: 80, label: "Zyada" },
 ];
 
+let glassSliderSeq = 0;
 function glassSliderHTML() {
   const value = normalizeGlassAlpha(getSettings().appearance?.glassAlpha);
   const isGlass = getSettings().theme === "glass";
+  const rangeId = `glass-range-${++glassSliderSeq}`;
   return `
     <div class="glass-slider" data-glass-slider ${isGlass ? "" : "hidden"}>
       <div class="glass-slider-head">
-        <span>${t("Glass pardarshita")}</span>
+        <label for="${rangeId}">${t("Glass pardarshita")}</label>
         <span class="glass-slider-value" data-glass-value>${esc(t("{value}% pardarshi", { value }))}</span>
       </div>
       <p class="hint">${t("Slider ghumao — sheesha kitna saaf dikhe, turant badal jayega. Zyada pardarshita matlab peeche ke rang zyada dikhenge.")}</p>
-      <input type="range" min="${GLASS_ALPHA_MIN}" max="${GLASS_ALPHA_MAX}" step="1"
-        value="${value}" data-glass-range aria-label="${t("Glass pardarshita")}" />
+      <input type="range" id="${rangeId}" min="${GLASS_ALPHA_MIN}" max="${GLASS_ALPHA_MAX}" step="1"
+        value="${value}" data-glass-range />
       <div class="glass-slider-labels">
         <span>${t("Kam")} ${GLASS_ALPHA_MIN}%</span><span>${t("Zyada")} ${GLASS_ALPHA_MAX}%</span>
       </div>
@@ -110,10 +210,8 @@ function bindGlassSlider(root) {
       b.classList.toggle("on", Number(b.dataset.glassPreset) === value));
   };
   const persist = async (value) => {
+    // Sync fail ho to upar wala onSettingsSyncFailed toast dega.
     await updateSettings(state.user?.uid, { appearance: { glassAlpha: value } });
-    if (settingsSyncFailed) {
-      toast(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."), true);
-    }
   };
   range.oninput = () => {
     const value = normalizeGlassAlpha(range.value);
@@ -130,7 +228,7 @@ function bindGlassSlider(root) {
   });
 }
 
-export function openThemePicker() {
+function openThemePicker() {
   let current = getSettings().theme || currentTheme();
   let changed = false;
   // Picker khula rehta hai taaki theme try kar sako aur Glass
@@ -190,9 +288,12 @@ const LANGUAGE_SAMPLES = {
   en: "The app will use English",
   hi: "ऐप हिन्दी में चलेगा",
   hinglish: "App Hinglish me chalega",
+  mai: "ऐप मैथिली में चलत",
+  bho: "ऐप भोजपुरी में चली",
+  ru: "Приложение будет на русском",
 };
 
-export function openLanguagePicker() {
+function openLanguagePicker() {
   const current = getSettings().language;
   const { root, close } = openModal(`
     <div class="modal-title">${icon("globe")} ${t("Language choose karo")}</div>
@@ -289,10 +390,11 @@ function openRetentionDefaultPicker() {
 // Settings ki switch wali row. data-setting="privacy.showLastSeen"
 // jaisa path rehta hai; renderProfile ek hi handler se sab bandhta hai.
 function switchRowHTML(iconName, title, desc, settingPath, checked, disabled = false) {
+  const id = `setting-${settingPath.replaceAll(".", "-")}`;
   return `
       <div class="setting-row" ${disabled ? 'style="opacity:.45"' : ""}>${icon(iconName)}
-        <span class="grow"><b>${esc(title)}</b><br><span class="muted small">${esc(desc)}</span></span>
-        <label class="switch"><input type="checkbox" data-setting="${settingPath}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} aria-label="${esc(title)}" /><span class="track"></span></label>
+        <span class="grow"><label class="setting-title-label" for="${id}"><b>${esc(title)}</b></label><br><span class="muted small">${esc(desc)}</span></span>
+        <label class="switch"><input type="checkbox" id="${id}" data-setting="${settingPath}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} /><span class="track"></span></label>
       </div>`;
 }
 
@@ -300,14 +402,14 @@ function switchRowHTML(iconName, title, desc, settingPath, checked, disabled = f
 // sabko dikhti hai; baaki (cover/about/posts) isi choice se chalta
 // hai. Nayi posts ka default bhi yahi choice hota hai; purani
 // posts apni purani visibility par rehti hain.
-export function openProfileVisibilityPicker() {
+function openProfileVisibilityPicker() {
   const current = getSettings().privacy?.profileVisibility === "public"
     ? "public" : "private";
   const options = [
     { id: "public", icon: "globe", title: t("Public profile"),
       desc: t("Koi bhi logged-in user aapka cover, about aur public posts dekh sakta hai. Nayi post ka default bhi Public hoga.") },
     { id: "private", icon: "lock", title: t("Private profile"),
-      desc: t("Sirf dost cover, about aur posts dekh sakte hain. Baaki users ko sirf photo, naam aur username dikhega. Nayi post ka default Sirf dost hoga.") },
+      desc: t("Cover, about, bio aur social links sirf aapko dikhenge. Posts sirf doston ko dikhengi. Baaki users ko sirf photo, naam aur username dikhega. Nayi post ka default Sirf dost hoga.") },
   ];
   const { root, close } = openModal(`
     <div class="modal-title">${icon("eye")} ${t("Profile kaun dekh sakta hai?")}</div>
@@ -324,10 +426,19 @@ export function openProfileVisibilityPicker() {
   $$("[data-vis-pick]", root).forEach((b) => b.onclick = async () => {
     const value = b.dataset.visPick;
     if (value === current) { close(); return; }
-    await updateSettings(state.user?.uid, { privacy: { profileVisibility: value } });
-    close();
-    state.refresh();
-    toast(value === "public" ? t("Profile public ho gayi!") : t("Profile private ho gayi!"));
+    b.disabled = true;
+    try {
+      await updateSettings(state.user?.uid, { privacy: { profileVisibility: value } });
+      // Private = details public doc se scrub; Public = stash se
+      // public doc me wapas. Ye na ho to choice sirf UI ki reh jati.
+      await saveProfileDetails({});
+      close();
+      state.refresh();
+      toast(value === "public" ? t("Profile public ho gayi!") : t("Profile private ho gayi!"));
+    } catch (err) {
+      toast(friendlyError(err), true);
+      b.disabled = false;
+    }
   });
 }
 
@@ -336,7 +447,7 @@ export function openProfileVisibilityPicker() {
 // sirf main). Choice device + account settings me save hoti hai
 // aur nayi stories par lagti hai; kisi purani story ko badalna ho
 // to story viewer ke three-dot menu se hota hai.
-export function openStoryPrivacyPicker(kind) {
+function openStoryPrivacyPicker(kind) {
   const isVis = kind === "visibility";
   const privacy = getSettings().privacy || {};
   const current = isVis
@@ -381,7 +492,7 @@ export function openStoryPrivacyPicker(kind) {
 // kar sakta hai — 3 options. Choice device + account me save hoti
 // hai aur nayi posts par lagti hai; lagi hui post ko uske three-dot
 // menu se badalte hain.
-export function openPostDownloadPicker() {
+function openPostDownloadPicker() {
   const current = normalizePostDownload(getSettings().privacy?.postDownload);
   const options = [
     { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo/video original download kar sakte hain.") },
@@ -415,6 +526,8 @@ let myPostsCache = { uid: "", at: 0, posts: [] };
 export function renderProfile(el) {
   const p = state.profile;
   const settings = getSettings();
+  const details = ownProfileDetails(p);
+  migrateOwnProfileDetails();
   const myPosts = state.posts.filter((post) => post.authorId === state.user.uid);
 
   el.innerHTML = `
@@ -422,7 +535,7 @@ export function renderProfile(el) {
       <div class="cover-wrap">
         <button type="button" class="cover" data-cover-change
           aria-label="${esc(t("Cover photo badlo"))}"
-          ${(p.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(p.coverURL ? previewUrl(p.coverURL, 1600) : localCoverUrl(p.uid))}')"` : ""}></button>
+          ${(details.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(details.coverURL ? previewUrl(details.coverURL, 1600) : localCoverUrl(p.uid))}')"` : ""}></button>
         <button type="button" class="cover-cam" data-cover-change
           aria-label="${esc(t("Cover photo badlo"))}">${icon("camera")}</button>
       </div>
@@ -451,9 +564,9 @@ export function renderProfile(el) {
             ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
           <span class="profile-chip online-chip" data-presence-chip="${esc(p.uid || "")}" ${isOnline(p) ? "" : "hidden"}><i></i>${t("online")}</span>
         </div>
-        ${p.about ? `<div class="profile-about">${esc(p.about)}</div>` : ""}
-        ${p.bio ? `<p class="profile-bio">${esc(p.bio)}</p>` : ""}
-        ${socialLinksHTML(p)}
+        ${details.about ? `<div class="profile-about">${esc(details.about)}</div>` : ""}
+        ${details.bio ? `<p class="profile-bio">${esc(details.bio)}</p>` : ""}
+        ${socialLinksHTML({ ...p, socialLinks: details.socialLinks })}
         <div class="profile-actions">
           <button class="btn btn-primary grow" data-edit-profile>${icon("edit")} ${t("Profile badlo")}</button>
           <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
@@ -496,7 +609,11 @@ export function renderProfile(el) {
     if (!postsHolder?.isConnected) return;
     profilePosts = posts;
     const countEl = $("[data-stat-posts] b", el);
-    if (countEl) countEl.textContent = String(posts.length);
+    // Server count aa chuka ho to list ki lambai (50 tak) use
+    // overwrite na kare.
+    if (countEl && !countEl.dataset.serverCount) {
+      countEl.textContent = String(posts.length);
+    }
     const emptyEl = $("[data-my-posts-empty]", el);
     if (emptyEl) emptyEl.style.display = posts.length ? "none" : "";
     if (!posts.length) { postsHolder.innerHTML = ""; return; }
@@ -535,6 +652,17 @@ export function renderProfile(el) {
     });
   };
   paintPosts(myPosts);
+  // Kul post count server count query se (loaded list 50 tak hi
+  // hai — uski lambai kul ginti nahi hai). Fail ho to list wali
+  // ginti hi rahegi.
+  postCountFromServer(state.user.uid).then((count) => {
+    if (count === null || !el.isConnected) return;
+    const countEl = $("[data-stat-posts] b", el);
+    if (countEl) {
+      countEl.dataset.serverCount = "1";
+      countEl.textContent = String(count);
+    }
+  }).catch(() => {});
   // Feed sirf taaza 60 posts rakhta hai — apni saari posts server
   // se lao taaki purani post profile se gayab na lage aur count
   // sahi rahe. 60 second cache: baar-baar render par reads na badein.
@@ -604,8 +732,22 @@ export function renderSettings(el) {
         { day: "numeric", month: "short", year: "numeric" })
     : "";
 
+  migrateOwnProfileDetails();
+  const maxDevices = maxDevicesForMe();
+  const authEmail = state.user?.email
+    && !state.user.email.toLowerCase().endsWith("@yari.local")
+    ? state.user.email : "";
+  const emailVerified = !!(p.email && authEmail
+    && authEmail.toLowerCase() === p.email.toLowerCase()
+    && state.user?.emailVerified);
   el.innerHTML = `
     <div class="greeting">${t("Settings")}</div>
+    <div class="search-box settings-search">${icon("search")}
+      <label class="sr-only" for="settings-search">${t("Settings me dhundho")}</label>
+      <input class="input" id="settings-search" type="search" data-settings-search
+        autocomplete="off" placeholder="${esc(t("Settings me dhundho…"))}" />
+    </div>
+    <div class="settings-no-result" data-settings-no-result hidden>${t("Is naam ki koi setting nahi mili. Dusra shabd try karo.")}</div>
     <div class="section-title">${t("Language, theme aur look")}</div>
     <div class="settings-list">
       <button class="setting-row" data-language-picker>${icon("globe")}
@@ -624,7 +766,7 @@ export function renderSettings(el) {
       <button class="setting-row" data-profile-visibility>${icon(settings.privacy?.profileVisibility === "public" ? "globe" : "lock")}
         <span class="grow"><b>${t("Profile kaun dekh sakta hai?")}</b><br><span class="muted small">${settings.privacy?.profileVisibility === "public"
           ? t("Abhi: Public — sab cover, about aur public posts dekh sakte hain. Photo to hamesha sabko dikhti hai.")
-          : t("Abhi: Private — sirf dost cover, about aur posts dekh sakte hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
+          : t("Abhi: Private — cover, about aur bio sirf aapko, posts sirf doston ko dikhti hain. Photo hamesha sabko dikhti hai.")}</span></span></button>
       <button class="setting-row" data-story-visibility>${icon("eye")}
         <span class="grow"><b>${t("Story kaun dekh sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyVisibilityLabel(normalizeStoryVisibility(settings.privacy?.storyVisibility)) }))}</span></span></button>
       <button class="setting-row" data-story-download>${icon("download")}
@@ -649,6 +791,12 @@ export function renderSettings(el) {
       ${switchRowHTML("bell", t("Social notifications"),
         t("Post par like/comment aur friend request par notification dikhao"),
         "notifications.social", settings.notifications.social)}
+      ${switchRowHTML("bell", t("Notification sound"),
+        t("Nayi notification par halki si awaaz"),
+        "notifications.sound", settings.notifications.sound)}
+      ${switchRowHTML("phone", t("Notification vibration"),
+        t("Nayi notification par phone halka vibrate kare"),
+        "notifications.vibration", settings.notifications.vibration)}
       <button class="setting-row" data-phone-notifs>${icon("bell")}
         <span class="grow"><b>${t("Phone par notification")}</b><br><span class="muted small">${esc(phoneNotifStatusText())}</span></span></button>
     </div>
@@ -680,12 +828,14 @@ export function renderSettings(el) {
         <span class="grow"><b>${t("Blue tick (verified badge)")}</b><br><span class="muted small">${p.verified === true
           ? t("Aapke naam ke saath blue tick laga hai")
           : t("Request bhejo — admin approve karega to naam ke saath neela tick lagega")}</span></span></button>
-      <div class="setting-row">${icon("mail")}
-        <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email ? esc(p.email) : t("Email nahi joda")}</span></span></div>
+      <button class="setting-row" data-email-settings>${icon("mail")}
+        <span class="grow"><b>${t("Email")}</b><br><span class="muted small">${p.email
+          ? `${esc(p.email)}${emailVerified ? ` · ${t("Verify ho chuka hai")}` : ""} · ${t("Badalna / verify karna")}`
+          : t("Email nahi joda — tap karke jodo")}</span></span></button>
       <button class="setting-row" data-my-devices>${icon("phone")}
-        <span class="grow"><b>${t("Meri devices")}</b><br><span class="muted small">${state.isAdmin
+        <span class="grow"><b>${t("Meri devices")}</b><br><span class="muted small">${maxDevices === null
           ? t("Admin account par device limit nahi hai")
-          : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: MAX_DEVICES })}</span></span></button>
+          : t("Ek account zyada se zyada {count} devices par chal sakta hai", { count: maxDevices })}</span></span></button>
       <button class="setting-row" data-change-password>${icon("lock")}
         <span class="grow"><b>${t("Password badlo")}</b><br><span class="muted small">${t("Mazboot naya password rakho — kam se kam 8 characters, letter + number")}</span></span></button>
       ${isAppInstalled() ? "" : `<button class="setting-row" data-install>${icon("download")}
@@ -696,6 +846,7 @@ export function renderSettings(el) {
         <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></div>
       <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
         <span class="grow"><b>${t("Logout")}</b></span></button>
+      <div data-account-security></div>
     </div>
 
     <div class="section-title">${t("Mera data is device par")}</div>
@@ -716,6 +867,42 @@ export function renderSettings(el) {
     ${joined ? `<div class="profile-joined">${esc(t("YARI par {time} se hai", { time: joined }))}</div>` : ""}
   `;
 
+  // Account security (email verification + account delete)
+  // auth.js ka tayyar section yahan lagao.
+  const securityEl = $("[data-account-security]", el);
+  if (securityEl) {
+    renderAccountSecuritySection(securityEl, {
+      onDeleted: () => state.refresh(),
+    });
+  }
+  // #43 Settings search: likhte hi rows filter hon, khaali section
+  // chhup jaye. Section ke naam se search karne par uski saari
+  // settings dikhti hain.
+  const searchInput = $("[data-settings-search]", el);
+  searchInput.oninput = () => {
+    const q = searchInput.value.trim().toLowerCase();
+    let anyVisible = false;
+    $$(".section-title", el).forEach((title) => {
+      const list = title.nextElementSibling;
+      if (!list?.classList.contains("settings-list")) return;
+      const sectionMatch = !q || title.textContent.toLowerCase().includes(q);
+      let sectionVisible = false;
+      [...list.children].forEach((row) => {
+        if (!row.classList.contains("setting-row")
+            && !row.classList.contains("glass-slider")
+            && !row.hasAttribute("data-account-security")) return;
+        const match = sectionMatch
+          || row.textContent.toLowerCase().includes(q);
+        row.hidden = !match;
+        if (match) sectionVisible = true;
+      });
+      title.hidden = !sectionVisible;
+      list.hidden = !sectionVisible;
+      if (sectionVisible) anyVisible = true;
+    });
+    $("[data-settings-no-result]", el).hidden = anyVisible;
+  };
+  $("[data-email-settings]", el).onclick = openEmailSettings;
   $("[data-language-picker]", el).onclick = openLanguagePicker;
   $("[data-theme-picker]", el).onclick = openThemePicker;
   bindGlassSlider(el); // Glass ho tabhi slider hai, warna no-op
@@ -737,10 +924,8 @@ export function renderSettings(el) {
   $$("[data-setting]", el).forEach((input) => {
     input.onchange = async () => {
       const [group, key] = input.dataset.setting.split(".");
+      // Sync fail ho to onSettingsSyncFailed wala toast aayega.
       await updateSettings(state.user.uid, { [group]: { [key]: input.checked } });
-      if (settingsSyncFailed) {
-        toast(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."), true);
-      }
       // Auto-download band ho to Wi-Fi wala switch bekaar hai —
       // use halka/disabled dikhao taaki dead na lage.
       if (input.dataset.setting === "chat.autoDownload") state.refresh();
@@ -796,16 +981,23 @@ async function changeProfileImage(kind) {
     aspect: isPhoto ? 1 : 3, round: isPhoto,
     outW: isPhoto ? 800 : 1600,
     quality: 0.85, format: "image/jpeg",
-    maxInputBytes: 50 * 1024 * 1024,
+    maxInputBytes: 25 * 1024 * 1024,
     localKey: `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`,
     folder: "yari/profiles",
     title: isPhoto ? t("Profile photo set karo") : t("Cover photo set karo"),
   });
   if (!picked) return false;
   if (!picked.local) {
-    await updateDoc(doc(db, "users", state.user.uid), isPhoto
-      ? { photoURL: picked.url, photoPublicId: picked.publicId || "" }
-      : { coverURL: picked.url, coverPublicId: picked.publicId || "" });
+    if (isPhoto) {
+      await updateDoc(doc(db, "users", state.user.uid),
+        { photoURL: picked.url, photoPublicId: picked.publicId || "" });
+    } else {
+      // Cover private details me hai — Private profile par public
+      // doc me nahi jayega, Public par jayega.
+      await saveProfileDetails({
+        coverURL: picked.url, coverPublicId: picked.publicId || "",
+      });
+    }
   } else {
     await loadLocalProfileImages(state.user.uid);
   }
@@ -821,10 +1013,13 @@ async function removeProfileImage(kind) {
   const p = state.profile;
   await localImageDelete(
     `${isPhoto ? "profile-photo" : "profile-cover"}-${state.user.uid}`).catch(() => {});
-  if (isPhoto ? p.photoURL : p.coverURL) {
-    await updateDoc(doc(db, "users", state.user.uid), isPhoto
-      ? { photoURL: "", photoPublicId: "" }
-      : { coverURL: "", coverPublicId: "" });
+  if (isPhoto ? p.photoURL : ownProfileDetails(p).coverURL) {
+    if (isPhoto) {
+      await updateDoc(doc(db, "users", state.user.uid),
+        { photoURL: "", photoPublicId: "" });
+    } else {
+      await saveProfileDetails({ coverURL: "", coverPublicId: "" });
+    }
   }
   setLocalImageOverride(state.user.uid, {});
   await loadLocalProfileImages(state.user.uid);
@@ -838,7 +1033,7 @@ function openImageMenu(kind) {
   const p = state.profile;
   const has = isPhoto
     ? !!(p.photoURL || localPhotoUrl(p.uid))
-    : !!(p.coverURL || localCoverUrl(p.uid));
+    : !!(ownProfileDetails(p).coverURL || localCoverUrl(p.uid));
   const { root, close } = openModal(`
     <div class="modal-title">${icon("camera")} ${isPhoto
       ? t("Profile photo badlo") : t("Cover photo badlo")}</div>
@@ -868,34 +1063,34 @@ function openImageMenu(kind) {
 }
 
 function openEditProfile(focusBio = false, draft = null) {
-  const p = state.profile;
+  const p = { ...state.profile, ...ownProfileDetails() };
   // draft = photo badalne se pehle ke unsaved values (modal ek hi
   // hai, crop khulte hi edit modal hat jata hai — draft wapas
   // bharne se likha hua bio/naam/link udta nahi).
   const val = (key) => draft?.[key] ?? p[key] ?? "";
   const { root, close } = openModal(`
     <div class="modal-title">${t("Profile badlo")}</div>
-    <div class="field"><label>${t("Poora naam")}</label>
-      <input class="input" data-p-name maxlength="60" value="${esc(val("name"))}" /><div class="hint" data-count-for="data-p-name"></div></div>
-    <div class="field"><label>${t("Username")}</label>
-      <input class="input" value="@${esc(p.username)}" disabled />
-      <div class="hint">${t("Username badla nahi ja sakta — yahi aapki pehchan hai, aur har username sirf ek hi hota hai.")}</div></div>
-    <div class="field"><label>${t("About / status")}</label>
-      <input class="input" data-p-about maxlength="80" placeholder="${esc(t("Jaise: Busy hoon, baad me baat karte hain"))}" value="${esc(val("about"))}" /><div class="hint" data-count-for="data-p-about"></div>
-      <div class="hint">${t("Ye doston ko aapki profile aur chat info me dikhega.")}</div></div>
+    <div class="field"><label for="p-name">${t("Poora naam")}</label>
+      <input class="input" id="p-name" data-p-name maxlength="60" value="${esc(val("name"))}" /><div class="hint" data-count-for="data-p-name"></div></div>
+    <div class="field"><label for="p-username">${t("Username")}</label>
+      <input class="input" id="p-username" value="@${esc(p.username)}" maxlength="21" disabled />
+      <div class="hint">${t("Username badla nahi ja sakta — yahi aapki pehchan hai, aur har username sirf ek hi hota hai.")} ${t("Har username sirf ek hi banda le sakta hai. 3-20 characters, letters/numbers/./_")}</div></div>
+    <div class="field"><label for="p-about">${t("About / status")}</label>
+      <input class="input" id="p-about" data-p-about maxlength="80" placeholder="${esc(t("Jaise: Busy hoon, baad me baat karte hain"))}" value="${esc(val("about"))}" /><div class="hint" data-count-for="data-p-about"></div>
+      <div class="hint">${t("Private profile par ye sirf aapko dikhega; public profile par sabko dikhega.")}</div></div>
     <div class="bio-card" data-bio-card>
       <div class="bio-card-title">${icon("globe")} ${t("Bio aur social links")}</div>
-      <div class="field"><label>${t("Bio")}</label>
-        <textarea class="input" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(val("bio"))}</textarea><div class="hint" data-count-for="data-p-bio"></div></div>
-      <div class="field"><label>${t("Pronouns")}</label>
-        <input class="input" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(val("pronouns"))}" />
+      <div class="field"><label for="p-bio">${t("Bio")}</label>
+        <textarea class="input" id="p-bio" data-p-bio maxlength="160" placeholder="${esc(t("Ek line apne baare me"))}">${esc(val("bio"))}</textarea><div class="hint" data-count-for="data-p-bio"></div></div>
+      <div class="field"><label for="p-pronouns">${t("Pronouns")}</label>
+        <input class="input" id="p-pronouns" data-p-pronouns maxlength="30" placeholder="${esc(t("Jaise: he/him, she/her, they/them"))}" value="${esc(val("pronouns"))}" />
         <div class="hint">${t("Optional hai — profile par username ke saath dikhega.")}</div></div>
       <div class="bio-social-head">${t("Dusre social media links")}</div>
       <div class="hint" style="margin-bottom:10px">${esc(t("Zyada se zyada {count} links. Platform choose karo, niche link dalo — save karne par us platform ka icon khud lag jayega. Dost wahan bhi follow kar sakenge.", { count: MAX_SOCIAL_LINKS }))}</div>
       <div data-social-rows></div>
       <button type="button" class="btn btn-ghost btn-block social-add-btn" data-social-add>${t("+ Link jodo")}</button>
     </div>
-    <div class="field"><label>${t("Profile photo")}</label>
+    <div class="field"><span class="field-label">${t("Profile photo")}</span>
       <div class="profile-photo-actions">
         <button type="button" class="btn btn-ghost" data-p-photo-btn>${icon("image")} ${t("Gallery se photo lagao")}</button>
         ${(p.photoURL || localPhotoUrl(p.uid)) ? `<button type="button" class="btn btn-ghost" data-p-photo-remove style="color:var(--danger)">${t("Photo hatao")}</button>` : ""}
@@ -904,7 +1099,7 @@ function openEditProfile(focusBio = false, draft = null) {
         ? t("Photo crop karke account me save hogi — sab doston ko dikhegi.")
         : t("Abhi media storage connect nahi hai, isliye photo sirf is device par save hogi aur sirf aapko dikhegi.")}
         ${t("Photo halki si compress hogi taaki jaldi load ho — quality lagbhag waisi hi rahegi.")}</div></div>
-    <div class="field"><label>${t("Cover photo (profile ke peeche)")}</label>
+    <div class="field"><span class="field-label">${t("Cover photo (profile ke peeche)")}</span>
       <div class="profile-photo-actions">
         <button type="button" class="btn btn-ghost" data-p-cover-btn>${icon("image")} ${t("Gallery se cover lagao")}</button>
         ${(p.coverURL || localCoverUrl(p.uid)) ? `<button type="button" class="btn btn-ghost" data-p-cover-remove style="color:var(--danger)">${t("Cover hatao")}</button>` : ""}
@@ -919,19 +1114,23 @@ function openEditProfile(focusBio = false, draft = null) {
   // Social links rows: platform choose + niche link. Icon link ke
   // domain se khud badalta hai (instagram.com -> Instagram).
   const socialRows = $("[data-social-rows]", root);
+  let socialRowSeq = 0;
   const addSocialRow = (link = { platform: "instagram", url: "" }) => {
     if (socialRows.children.length >= MAX_SOCIAL_LINKS) return;
     const row = document.createElement("div");
     row.className = "social-edit-row";
+    const n = ++socialRowSeq;
     row.innerHTML = `
       <div class="social-edit-head">
         <span data-social-icon>${socialIconHTML(link.platform)}</span>
-        <select class="input" data-social-platform aria-label="${esc(t("Social media ka naam"))}">
+        <label class="sr-only" for="social-platform-${n}">${t("Social media ka naam")}</label>
+        <select class="input" id="social-platform-${n}" data-social-platform>
           ${SOCIAL_PLATFORMS.map((pl) => `<option value="${pl.id}"${pl.id === link.platform ? " selected" : ""}>${esc(pl.label)}</option>`).join("")}
         </select>
         <button type="button" class="social-remove" data-social-remove aria-label="${esc(t("Link hatao"))}">✕</button>
       </div>
-      <input class="input" data-social-url inputmode="url" autocomplete="off"
+      <label class="sr-only" for="social-url-${n}">${t("Link dalo — jaise instagram.com/username")}</label>
+      <input class="input" id="social-url-${n}" data-social-url inputmode="url" autocomplete="off"
         placeholder="${esc(t("Link dalo — jaise instagram.com/username"))}" value="${esc(link.url)}" />`;
     const select = $("[data-social-platform]", row);
     const urlInput = $("[data-social-url]", row);
@@ -1037,14 +1236,17 @@ function openEditProfile(focusBio = false, draft = null) {
     e.target.disabled = true;
     e.target.textContent = t("Save ho raha hai…");
     try {
-      const updates = {
+      await updateDoc(doc(db, "users", state.user.uid), {
         name,
+        pronouns: $("[data-p-pronouns]", root).value.trim(),
+      });
+      // About/bio/social links private details me (Private par
+      // public doc scrub, Public par public doc me bhi).
+      await saveProfileDetails({
         bio: $("[data-p-bio]", root).value.trim(),
         about: $("[data-p-about]", root).value.trim(),
-        pronouns: $("[data-p-pronouns]", root).value.trim(),
         socialLinks: socialLinks.slice(0, MAX_SOCIAL_LINKS),
-      };
-      await updateDoc(doc(db, "users", state.user.uid), updates);
+      });
       toast(t("Profile update ho gayi."));
       close();
     } catch (err) {
@@ -1055,7 +1257,107 @@ function openEditProfile(focusBio = false, draft = null) {
   };
 }
 
-function openChangePassword() {
+// Email: jodna addEmailToProfile se, badalna changeEmail se,
+// verify sendVerificationEmail se (sab auth.js me hain).
+function openEmailSettings() {
+  const p = state.profile;
+  const authEmail = state.user?.email
+    && !state.user.email.toLowerCase().endsWith("@yari.local")
+    ? state.user.email : "";
+  const verifyState = emailVerificationState(state.user);
+  const verified = !!(p.email && verifyState.verified
+    && verifyState.email.toLowerCase() === p.email.toLowerCase());
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("mail")} ${t("Email")}</div>
+    <p class="muted" style="line-height:1.55;margin-bottom:14px">
+      ${p.email
+        ? `${esc(t("Abhi wala email: {email}", { email: p.email }))}${verified ? ` · ${t("Verify ho chuka hai")}` : ""}`
+        : t("Abhi koi email nahi joda hai. Email jodne se password bhoolne par reset link mil sakega.")}
+    </p>
+    <div class="field"><label for="email-new">${p.email ? t("Naya email") : t("Email")}</label>
+      <input class="input" id="email-new" type="email" data-email-new
+        autocomplete="email" autocapitalize="none" spellcheck="false"
+        placeholder="you@example.com" value="${esc(p.email ? "" : authEmail)}" /></div>
+    <div class="field"><label for="email-password">${t("Abhi wala password")}</label>
+      <div class="input-wrap">
+        <input class="input" id="email-password" type="password" data-email-password autocomplete="current-password" />
+        <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
+      </div>
+      <div class="hint">${t("Suraksha ke liye password se confirm hota hai ki account aapka hi hai.")}</div></div>
+    <div data-email-error></div>
+    ${p.email ? `
+    <button class="btn btn-primary btn-block" data-email-change>${t("Email badal do")}</button>
+    ${verifyState.applicable && !verified
+      ? `<button class="btn btn-ghost btn-block" data-email-verify style="margin-top:10px">${t("Verification email bhejo")}</button>`
+      : verified ? ""
+      : `<div class="hint" style="margin-top:10px">${t("Is account ka login username se hai, isliye verification email nahi bheja ja sakta. Aapka email profile me save hai.")}</div>`}`
+    : `<button class="btn btn-primary btn-block" data-email-add>${t("Email jod do")}</button>`}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  $$("[data-pw]", root).forEach((btn) => btn.onclick = () => {
+    const input = btn.parentElement.querySelector("input");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    btn.textContent = show ? t("Chhupao") : t("Dikhao");
+  });
+  const errBox = $("[data-email-error]", root);
+  const fail = (msg) => {
+    errBox.innerHTML = `<div class="form-error">${esc(msg)}</div>`;
+  };
+  const readForm = () => ({
+    email: $("[data-email-new]", root).value.trim(),
+    password: $("[data-email-password]", root).value,
+  });
+  const addBtn = $("[data-email-add]", root);
+  if (addBtn) addBtn.onclick = async (e) => {
+    const { email, password } = readForm();
+    if (!isValidEmail(email)) { fail(t("Email sahi nahi lag raha. Dobara check karo.")); return; }
+    e.target.disabled = true;
+    try {
+      const { warning } = await addEmailToProfile({ email, password });
+      toast(warning || t("Email jud gaya!"));
+      close();
+      state.refresh();
+    } catch (err) {
+      fail(friendlyError(err));
+      e.target.disabled = false;
+    }
+  };
+  const changeBtn = $("[data-email-change]", root);
+  if (changeBtn) changeBtn.onclick = async (e) => {
+    const { email, password } = readForm();
+    if (!isValidEmail(email)) { fail(t("Email sahi nahi lag raha. Dobara check karo.")); return; }
+    if (email.toLowerCase() === (p.email || "").toLowerCase()) {
+      fail(t("Ye wahi email hai jo pehle se laga hai. Naya email likho.")); return;
+    }
+    e.target.disabled = true;
+    try {
+      const result = await changeEmail({ email, password });
+      toast(result?.warning
+        || t("Email badal gaya! Naye email par verification link gaya hoga — use khol kar verify kar lo."));
+      close();
+      state.refresh();
+    } catch (err) {
+      fail(friendlyError(err));
+      e.target.disabled = false;
+    }
+  };
+  const verifyBtn = $("[data-email-verify]", root);
+  if (verifyBtn) verifyBtn.onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const result = await sendVerificationEmail();
+      toast(result?.alreadyVerified
+        ? t("Verify ho chuka hai")
+        : t("Verification email bhej diya. Inbox aur spam folder check karo."));
+      close();
+    } catch (err) {
+      fail(friendlyError(err));
+      e.target.disabled = false;
+    }
+  };
+}
+
+export function openChangePassword() {
   // Reauth provider ke hisaab se — pehle sirf synthetic
   // (username@yari.local) credential try hota tha, isliye email
   // aur Google users ke liye password change hamesha fail tha.
@@ -1100,9 +1402,9 @@ function openChangePassword() {
         ? `<div class="form-error">${esc(t("Pehle login karo."))}</div>`
         : "";
   const oldField = mode === "password" ? `
-    <div class="field"><label>${t("Abhi wala password")}</label>
+    <div class="field"><label for="cp-old">${t("Abhi wala password")}</label>
       <div class="input-wrap">
-        <input class="input" type="password" data-cp-old autocomplete="current-password" />
+        <input class="input" id="cp-old" type="password" data-cp-old autocomplete="current-password" />
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
       </div>
       <div class="hint">${esc(syntheticEmail && !realPasswordEmail
@@ -1111,15 +1413,15 @@ function openChangePassword() {
           ? t("Username ya {email} — jis login ka password yaad ho, wahi likho.", { email: realPasswordEmail })
           : t("Ye {email} wale login ka password hai.", { email: realPasswordEmail || realEmail }))}</div></div>` : "";
   const newFields = (mode === "password" || mode === "google") ? `
-    <div class="field"><label>${t("Naya password")}</label>
+    <div class="field"><label for="cp-new">${t("Naya password")}</label>
       <div class="input-wrap">
-        <input class="input" type="password" data-cp-new autocomplete="new-password" />
+        <input class="input" id="cp-new" type="password" data-cp-new autocomplete="new-password" />
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
       </div>
       <div class="hint">${t("Kam se kam 8 characters, letter aur number dono. Aam password nahi chalega.")}</div>${strengthMeterHTML()}</div>
-    <div class="field"><label>${t("Naya password dobara")}</label>
+    <div class="field"><label for="cp-new2">${t("Naya password dobara")}</label>
       <div class="input-wrap">
-        <input class="input" type="password" data-cp-new2 autocomplete="new-password" />
+        <input class="input" id="cp-new2" type="password" data-cp-new2 autocomplete="new-password" />
         <button type="button" class="pw-toggle" data-pw>${t("Dikhao")}</button>
       </div></div>
     <div data-cp-error></div>
@@ -1182,8 +1484,10 @@ function openChangePassword() {
           if (err?.code !== "auth/provider-already-linked") throw err;
           await updatePassword(user, newPw);
         }
+        await markPasswordStrong(user.uid);
         toast(t("Password set ho gaya. Ab Google se bhi aur email + password se bhi login kar sakte ho."));
         close();
+        state.refresh();
         return;
       }
       const oldPw = $("[data-cp-old]", root).value;
@@ -1216,8 +1520,10 @@ function openChangePassword() {
       }
       if (!reauthed) throw lastErr || new Error(t("Password likho."));
       await updatePassword(user, newPw);
+      await markPasswordStrong(user.uid);
       toast(t("Password badal gaya. Agli baar naye password se login karna."));
       close();
+      state.refresh();
     } catch (err) {
       fail(friendlyError(err));
       e.target.disabled = false;
@@ -1267,9 +1573,9 @@ function openAbout() {
 async function openMyDevices() {
   const { root } = openModal(`
     <div class="modal-title">${icon("phone")} ${t("Meri devices")}</div>
-    <p class="muted" style="line-height:1.55;margin-bottom:12px">${state.isAdmin
+    <p class="muted" style="line-height:1.55;margin-bottom:12px">${maxDevicesForMe() === null
       ? t("Admin account par device limit nahi hai.")
-      : t("Ek account zyada se zyada {count} devices par chal sakta hai. Koi device hataoge to wahan logout ho jayega aur slot free ho jayega.", { count: MAX_DEVICES })}</p>
+      : t("Ek account zyada se zyada {count} devices par chal sakta hai. Koi device hataoge to wahan logout ho jayega aur slot free ho jayega.", { count: maxDevicesForMe() })}</p>
     <div data-devices-list><div class="muted">${t("Load ho rahi hain…")}</div></div>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
   const holder = $("[data-devices-list]", root);
@@ -1277,13 +1583,15 @@ async function openMyDevices() {
     try {
       const devices = activeDevices(await listDevices(state.user.uid));
       const myId = getDeviceId();
-      holder.innerHTML = devices.length ? devices.map((d) => `
+      holder.innerHTML = (devices.length
+        ? `<div class="hint" style="margin-bottom:8px">${esc(t("Abhi {count} device active hai", { count: devices.length }))}</div>` : "")
+        + (devices.length ? devices.map((d) => `
         <div class="setting-row">${icon("phone")}
           <span class="grow"><b>${esc(d.label || t("Device"))}</b>${d.id === myId ? ` <span class="admin-tag">${t("Ye device")}</span>` : ""}<br>
           <span class="muted small">${t("Aakhri baar active: {time}", { time: fmtAgo(d.lastSeen) })}</span></span>
           ${d.id === myId ? "" : `<button class="btn btn-ghost btn-sm" data-remove-device="${esc(d.id)}">${t("Hatao")}</button>`}
         </div>`).join("")
-        : `<div class="empty">${t("Koi device nahi mili.")}</div>`;
+        : `<div class="empty">${t("Koi device nahi mili.")}</div>`);
       holder.querySelectorAll("[data-remove-device]").forEach((b) => {
         b.onclick = async () => {
           if (!(await confirmModal(t("Device hatao?"),

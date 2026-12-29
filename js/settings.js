@@ -55,7 +55,7 @@ export const DEFAULT_SETTINGS = {
     // admin Admin Panel se download karta hai, normal UI me nahi).
     postDownload: "friends",
   },
-  notifications: { messages: true, social: true },
+  notifications: { messages: true, social: true, sound: true, vibration: true },
   chat: {
     enterToSend: false, readReceipts: true, disappearingDefault: 0,
     // retentionDefaultDays: nayi chat ke messages kitne din rahenge
@@ -103,6 +103,8 @@ function mergeSettings(base, patch) {
   out.privacy.storyDownload = normalizeStoryDownload(out.privacy.storyDownload);
   out.privacy.postDownload = normalizePostDownload(out.privacy.postDownload);
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
+  out.notifications.sound = out.notifications.sound !== false;
+  out.notifications.vibration = out.notifications.vibration !== false;
   out.chat = { ...base.chat, ...(patch?.chat || {}) };
   out.chat.retentionDefaultDays =
     normalizeRetentionDays(out.chat.retentionDefaultDays);
@@ -264,9 +266,26 @@ async function writeProfile(uid, rawSettings) {
 // Account sync fail hua ya nahi — UI isse dekh kar user ko bata
 // sakta hai (privacy setting chup-chaap fail nahi honi chahiye).
 export let settingsSyncFailed = false;
+// Sync fail ki khabar sunne wale (profile.js toast dikhata hai).
+// Pehle UI updateSettings() ke turant baad settingsSyncFailed
+// padhta tha — write background me chalta hai, isliye us pal flag
+// hamesha false hota tha aur warning kabhi dikhti hi nahi thi.
+// Ab warning write ke asal result par, event se aati hai.
+const syncFailListeners = new Set();
+export function onSettingsSyncFailed(cb) {
+  syncFailListeners.add(cb);
+  return () => syncFailListeners.delete(cb);
+}
+// Har write ka number: purani write ka result nayi write ki
+// haalat na badle (race). Sirf sabse nayi write hi flag/warning
+// tay karti hai, aur account badal gaya ho to purani warning
+// naye user ko nahi dikhti.
+let syncSeq = 0;
 // Tez-tez toggle par purani async write nayi ko overwrite na kare:
 // writes ek queue me ek ke baad ek chalte hain.
 let writeQueue = Promise.resolve();
+// Saari pending writes khatm hone ka intezaar (logout/test ke liye).
+export function flushSettingsSync() { return writeQueue; }
 function queueWrite(uid, settings) {
   const run = writeQueue.then(() => writeProfile(uid, settings));
   writeQueue = run.catch(() => {});
@@ -287,14 +306,21 @@ export async function updateSettings(uid, patch) {
   const next = mergeSettings(base, patch);
   next.updatedAt = Date.now();
   applySettings(next);
-  settingsSyncFailed = false;
   if (uid) {
     // ATKA SCREEN FIX: account write ka intezaar mat karo.
     // Firestore write slow/offline ho to promise der tak atka
     // rehta tha aur modal/screen wahi ruk jati thi. Setting
     // device par turant lag chuki hai; account sync background
-    // me hoga, fail ho to nishan lag jayega.
-    queueWrite(uid, next).catch(() => { settingsSyncFailed = true; });
+    // me hoga. Flag pehle se false NAHI karte — purani fail
+    // haalat tabhi mitegi jab nayi write sach me sync ho jaye.
+    const seq = ++syncSeq;
+    queueWrite(uid, next).then(() => {
+      if (seq === syncSeq && uid === currentUid) settingsSyncFailed = false;
+    }).catch(() => {
+      if (seq !== syncSeq || uid !== currentUid) return; // purani write
+      settingsSyncFailed = true;
+      syncFailListeners.forEach((cb) => { try { cb(); } catch (_) {} });
+    });
   }
   return next;
 }

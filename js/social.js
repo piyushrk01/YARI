@@ -2,9 +2,9 @@
 // 24-hour stories (viewers, reply, delete).
 
 import {
-  db, collection, doc, addDoc, updateDoc, deleteDoc, query, orderBy,
+  db, collection, doc, updateDoc, deleteDoc, query, orderBy,
   limitToLast, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
-  getDocs, where, limit, increment,
+  getDoc, getDocs, getCountFromServer, writeBatch, where, limit, increment,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
@@ -22,11 +22,11 @@ import {
   originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import {
-  ensureDM, sendMessage, convTitle, convTitleHTML, fmtExactDateTime,
+  ensureDM, sendMessage, convTitleHTML, fmtExactDateTime,
   localizedLastMessage, isBlockedDM,
 } from "./chat.js";
 import { openUserProfile } from "./friends.js";
-import { savePrivateState } from "./private-state.js";
+import { savePrivateState, privateStateRef } from "./private-state.js";
 import { t } from "./i18n.js";
 
 const audience = () => [state.user.uid, ...state.friends];
@@ -96,7 +96,7 @@ export function activeStories() {
 }
 
 // 24 ghante purani stories ko Firestore se delete karo (database
-// khaali rahe, free plan par load na pade). App load / story list
+// khaali rahe, backend halka rahe). App load / story list
 // aane par ye sweep chalta hai: jo expired story mujhe dikh rahi
 // hai (meri ya audience wali) use delete karne ki koshish hoti
 // hai — rules expired story ko koi bhi signed-in user delete
@@ -188,7 +188,7 @@ function preloadStory(s) {
 }
 function preloadFirstStories() {
   const me = state.user?.uid;
-  let budget = 6; // free plan/data ka dhyan: ek baar me 6 hi
+  let budget = 6; // data ka dhyan: ek baar me 6 hi
   for (const [uid, list] of storiesByAuthor()) {
     if (budget <= 0) break;
     const first = list.find((x) => uid === me || !(x.viewers || []).includes(me)) || list[0];
@@ -340,7 +340,10 @@ export function openStoryComposer() {
         mediaUrl = up.url;
         if (!duration && up.duration) duration = up.duration;
       }
-      await addDoc(collection(db, "stories"), {
+      // Story + rate-limit nishan ek batch me (v2.3.0 rules:
+      // 20 second me ek story; rlStoryAt usi batch me chahiye).
+      const storyBatch = writeBatch(db);
+      storyBatch.set(doc(collection(db, "stories")), {
         authorId: state.user.uid,
         text: file ? (caption || text) : (text || caption),
         mediaUrl, mediaType,
@@ -356,6 +359,9 @@ export function openStoryComposer() {
         createdAt: serverTimestamp(),
         expiresAt: Timestamp.fromMillis(Date.now() + (state.profile?.verified === true ? 2 * DAY_MS : DAY_MS)),
       });
+      storyBatch.set(privateStateRef(state.user.uid),
+        { rlStoryAt: serverTimestamp() }, { merge: true });
+      await storyBatch.commit();
       close();
       toast(t("Story lag gayi! 24 ghante me khud hat jayegi."));
       state.refresh();
@@ -625,7 +631,20 @@ function openStoryViewer(authorId) {
         <span class="grow"><b>${esc(label)}</b>${sub ? `<br><span class="muted small">${esc(sub)}</span>` : ""}</span>
       </button>`;
 
-    const openViewersSheet = () => {
+    const openViewersSheet = (fetched = false) => {
+      // Viewers dost na bhi hon (public story) to unki profile
+      // on-demand lao (saare users ab load nahi hote — main.js).
+      // Aane par sheet khuli ho to dobara banao (ek hi baar —
+      // delete ho chuka viewer baar-baar fetch nahi hoga).
+      const missing = (s.viewers || []).filter((uid) => !state.users.has(uid));
+      if (!fetched && missing.length && state.ensureUsers) {
+        state.ensureUsers(missing, { rerender: false }).then(() => {
+          if (!closed && sheetOpen
+              && viewerEl.querySelector(".story-sheet-backdrop")) {
+            openViewersSheet(true);
+          }
+        }).catch(() => {});
+      }
       const viewers = (s.viewers || []).map((uid) => state.users.get(uid)).filter(Boolean);
       openSheet(`
         <div class="modal-title">${icon("eye")} ${t("Story kisne dekhi ({count})", { count: viewers.length })}</div>
@@ -789,6 +808,7 @@ function openStoryViewer(authorId) {
 // ---------- Feed ----------
 
 let composerFile = null;
+let composerPreviewUrl = ""; // ek hi ObjectURL, kaam khatm par revoke
 // Is post ki visibility: default user ki profile privacy choice se
 // aata hai (profile public -> post public, private -> sirf dost).
 // Composer me har post ke liye alag se badal sakte ho.
@@ -804,6 +824,58 @@ let composerDownload = "friends";
 let composerHideCounts = false;
 const defaultPostDownload = () =>
   normalizePostDownload(getSettings().privacy?.postDownload);
+// Composer options re-render par reset NAHI hote (v2.3.0 #24):
+// pehle feedComposerHTML/bindFeedComposer har snapshot re-render
+// par visibility/download ko default par wapas kar dete the —
+// user Public chun kar kuch likhta, beech me snapshot aata, aur
+// post chup-chaap "Sirf dost" ho jati thi. Ab default sirf tab
+// lagta hai jab (a) is user ke liye pehli baar composer bane, ya
+// (b) post ho jaye (nayi post = taazi choice, privacy-safe).
+// User badle (shared device) to purane user ki file/options
+// bilkul saaf — dusre account me leak nahi.
+let composerUid = null;
+let composerOptionsOpen = false; // <details> khula tha ya nahi
+function resetComposerOptions() {
+  composerVisibility = defaultPostVisibility();
+  composerDownload = defaultPostDownload();
+  composerHideCounts = false;
+}
+function clearComposerFile() {
+  composerFile = null;
+  if (composerPreviewUrl) {
+    URL.revokeObjectURL(composerPreviewUrl);
+    composerPreviewUrl = "";
+  }
+}
+function ensureComposerForUser() {
+  const uid = state.user?.uid || null;
+  if (composerUid === uid) return;
+  composerUid = uid;
+  clearComposerFile();
+  composerOptionsOpen = false;
+  resetComposerOptions();
+}
+// Post draft UID-wali key me (v2.3.0 #18): shared device par
+// dusra account login kare to pehle ka aadha likha post use
+// nahi dikhega. Purani bina-UID key ka malik pata nahi, isliye
+// use kisi ko nahi dikhate — saaf kar dete hain.
+export const postDraftKey = (uid = state.user?.uid) =>
+  `yari-post-draft:${uid || "anon"}`;
+function readPostDraft() {
+  try {
+    localStorage.removeItem("yari-post-draft"); // purani shared key
+    return localStorage.getItem(postDraftKey()) || "";
+  } catch (_) { return ""; }
+}
+function savePostDraft(value) {
+  try { localStorage.setItem(postDraftKey(), value); } catch (_) {}
+}
+function clearPostDraft() {
+  try {
+    localStorage.removeItem(postDraftKey());
+    localStorage.removeItem("yari-post-draft");
+  } catch (_) {}
+}
 
 // ---------- Post limits (hafta) ----------
 // Rolling 7 din me zyada se zyada 10 post, unme zyada se zyada
@@ -819,13 +891,76 @@ export const postLimits = () => state.profile?.verified === true
 const WEEK_MS = 7 * DAY_MS;
 
 // Pichhle 7 din ki apni posts (server se taaza ginti).
-export async function myPostsThisWeek() {
-  const snap = await getDocs(query(collection(db, "posts"),
-    where("authorId", "==", state.user.uid), limit(50)));
-  const since = Date.now() - WEEK_MS;
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-    .filter((p) => toMillis(p.createdAt) > since)
+// Pehle bina order ke limit(50) tha: 50 se zyada kul posts hon to
+// Firestore koi si bhi 50 deta tha aur is hafte ki posts ginne
+// se reh jati thi — limit galat lagti thi (v2.3.0 #20). Ab
+// createdAt ki seema ke saath query hai (composite index
+// authorId+createdAt chahiye); index na bana ho to fallback:
+// author ki taaza-si 500 posts client par chhano (purani ginti
+// se phir bhi sahi, bas 500+ posts par seema hai).
+// 30 second cache: composer har re-render par query nahi marega.
+// Post karte waqt force=true — limit ka faisla taaza data par.
+let weekPostsCache = { uid: null, at: 0, posts: null };
+export function invalidatePostCounts() {
+  weekPostsCache = { uid: null, at: 0, posts: null };
+  postCountCache = { uid: null, at: 0, count: null };
+}
+export async function myPostsThisWeek(force = false) {
+  const uid = state.user.uid;
+  const now = Date.now();
+  if (!force && weekPostsCache.uid === uid && weekPostsCache.posts
+      && now - weekPostsCache.at < 30 * 1000) {
+    return weekPostsCache.posts;
+  }
+  const since = now - WEEK_MS;
+  let docs;
+  try {
+    const snap = await getDocs(query(collection(db, "posts"),
+      where("authorId", "==", uid),
+      where("createdAt", ">", Timestamp.fromMillis(since)),
+      orderBy("createdAt", "asc"), limit(100)));
+    docs = snap.docs;
+  } catch (err) {
+    if (err?.code !== "failed-precondition") throw err;
+    const snap = await getDocs(query(collection(db, "posts"),
+      where("authorId", "==", uid), limit(500)));
+    docs = snap.docs;
+  }
+  const posts = docs.map((d) => ({ id: d.id, ...d.data() }))
+    // createdAt abhi server se nahi aaya (pending post) = abhi ki
+    // post maano, warna post karke turant dusri post par ginti
+    // ek kam dikhegi.
+    .filter((p) => !p.createdAt || toMillis(p.createdAt) > since)
     .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+  weekPostsCache = { uid, at: now, posts };
+  return posts;
+}
+
+// Kul post count server count query se (v2.3.0 #26): loaded feed
+// ki lambai (page-size tak seemit) count nahi hai. Apni posts
+// saari gini jati hain; dusre user ki sirf public — private
+// posts ginna rules bhi nahi dete aur privacy bhi yahi hai.
+// Fail ho to null (UI purani ginti par rahega, jhooth nahi).
+// 60 second cache — profile/composer re-render par read nahi.
+let postCountCache = { uid: null, at: 0, count: null };
+export async function postCountFromServer(uid = state.user?.uid) {
+  if (!uid) return null;
+  const now = Date.now();
+  if (postCountCache.uid === uid && postCountCache.count !== null
+      && now - postCountCache.at < 60 * 1000) {
+    return postCountCache.count;
+  }
+  try {
+    const q = uid === state.user?.uid
+      ? query(collection(db, "posts"), where("authorId", "==", uid))
+      : query(collection(db, "posts"), where("authorId", "==", uid),
+          where("visibility", "==", "public"));
+    const count = (await getCountFromServer(q)).data().count;
+    postCountCache = { uid, at: now, count };
+    return count;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Limit check: { ok } ya { ok:false, message } exact date/time ke
@@ -850,14 +985,15 @@ export function postLimitCheck(weekPosts, isVideo) {
 }
 
 export function feedComposerHTML() {
-  composerVisibility = defaultPostVisibility();
-  composerDownload = defaultPostDownload();
+  // Options yahan reset NAHI hote (#24) — sirf user badalne par
+  // default lagta hai (ensureComposerForUser).
+  ensureComposerForUser();
   return `
   <div class="composer">
     <div class="row" style="align-items:flex-start">
       ${avatarHTML(state.profile, "sm")}
       <textarea class="input grow auto-grow" data-post-text rows="1" maxlength="1000"
-        placeholder="${esc(t("Doston ke saath kuch share karo, {name}…", { name: state.profile.name.split(" ")[0] }))}">${esc(localStorage.getItem("yari-post-draft") || "")}</textarea>
+        placeholder="${esc(t("Doston ke saath kuch share karo, {name}…", { name: state.profile.name.split(" ")[0] }))}">${esc(readPostDraft())}</textarea>
     </div>
     <div data-post-preview></div>
     <div class="composer-actions">
@@ -869,7 +1005,7 @@ export function feedComposerHTML() {
       <span class="muted small" data-post-status aria-live="polite"></span>
       <button class="btn btn-primary btn-sm" data-post-submit>${t("Post karo")}</button>
     </div>
-    <details class="composer-options">
+    <details class="composer-options" data-composer-options ${composerOptionsOpen ? "open" : ""}>
       <summary>${t("Post options")} · <span data-post-options-summary>${composerVisibility === "public" ? t("Public") : t("Sirf dost")}</span></summary>
     <div class="visibility-picker" role="group" aria-label="${esc(t("Post kaun dekh sakta hai?"))}">
       <button type="button" data-post-vis="public" class="${composerVisibility === "public" ? "on" : ""}" aria-pressed="${composerVisibility === "public"}">${icon("globe")} ${t("Public")}</button>
@@ -898,7 +1034,12 @@ export function feedComposerHTML() {
 function paintComposerPreview(root) {
   const preview = $("[data-post-preview]", root);
   if (!preview || !composerFile) return;
-  const url = URL.createObjectURL(composerFile);
+  // Ek hi ObjectURL reuse karo (#48): pehle har re-render par
+  // naya URL banta tha aur purana kabhi revoke nahi hota tha —
+  // badi video file memory me atki rehti thi. Revoke file
+  // hatne/post hone/user badalne par clearComposerFile karta hai.
+  if (!composerPreviewUrl) composerPreviewUrl = URL.createObjectURL(composerFile);
+  const url = composerPreviewUrl;
   preview.innerHTML = `
     <div class="media-preview">
       ${mediaKind(composerFile) === "video"
@@ -907,38 +1048,48 @@ function paintComposerPreview(root) {
       <button class="media-remove" data-post-remove aria-label="${esc(t("Hatao"))}">×</button>
     </div>`;
   $("[data-post-remove]", preview).onclick = () => {
-    composerFile = null;
+    clearComposerFile();
     preview.innerHTML = "";
     $$("[data-post-file]", root).forEach((i) => { i.value = ""; });
   };
 }
 
 export function bindFeedComposer(root) {
+  ensureComposerForUser();
   // composerFile yahan saaf NAHI karte: snapshot re-render par
   // choose ki hui photo/video ka preview dobara ban jaye, warna
   // user ko lagega file gayab ho gayi (atka-screen fix ka hissa).
   if (composerFile) paintComposerPreview(root);
-  // Post draft refresh par bhi bache — likhte hi save, post hone par saaf.
+  // Options panel khula tha to re-render ke baad bhi khula rahe.
+  const optionsEl = $("[data-composer-options]", root);
+  if (optionsEl) optionsEl.addEventListener("toggle", () => {
+    composerOptionsOpen = optionsEl.open;
+  });
+  // Post draft refresh par bhi bache — likhte hi save (UID key),
+  // post hone par saaf.
   const postText = $("[data-post-text]", root);
   // Box lines ke saath khud bada ho (max ~6 lines), draft bhi bache.
   bindAutoGrow(postText, 180);
   if (postText) postText.addEventListener("input", () => {
-    try { localStorage.setItem("yari-post-draft", postText.value); } catch (_) {}
+    savePostDraft(postText.value);
   });
-  // Composer me bacha hua count dikhao (server ginti se).
+  // Composer me bacha hua count dikhao (server ginti se) + kul
+  // posts server count query se (#26 — feed ki lambai nahi).
   const limitNote = $("[data-post-limit-note]", root);
   if (limitNote) {
-    myPostsThisWeek().then((week) => {
-      if (!limitNote.isConnected) return;
-      const videos = week.filter((p) => p.mediaType === "video").length;
-      limitNote.textContent = t(
-        "Is hafte {left}/{total} post bache hain (video {vleft}/{vtotal} bache).",
-        { left: Math.max(0, postLimits().posts - week.length), total: postLimits().posts,
-          vleft: Math.max(0, postLimits().videos - videos), vtotal: postLimits().videos });
-    }).catch(() => { limitNote.textContent = ""; });
+    Promise.all([myPostsThisWeek(), postCountFromServer()])
+      .then(([week, total]) => {
+        if (!limitNote.isConnected) return;
+        const videos = week.filter((p) => p.mediaType === "video").length;
+        limitNote.textContent = t(
+          "Is hafte {left}/{total} post bache hain (video {vleft}/{vtotal} bache).",
+          { left: Math.max(0, postLimits().posts - week.length), total: postLimits().posts,
+            vleft: Math.max(0, postLimits().videos - videos), vtotal: postLimits().videos })
+          + (total !== null ? ` · ${t("Posts")}: ${total}` : "");
+      }).catch(() => { limitNote.textContent = ""; });
   }
-  composerVisibility = defaultPostVisibility();
-  composerDownload = defaultPostDownload();
+  // Options yahan bhi reset NAHI hote (#24) — user ki chuni hui
+  // visibility/download/count-choice re-render par waisi rahegi.
   $$("[data-post-counts]", root).forEach((b) => b.onclick = () => {
     composerHideCounts = b.dataset.postCounts === "hide";
     $$("[data-post-counts]", root).forEach((x) => {
@@ -975,6 +1126,7 @@ export function bindFeedComposer(root) {
       const file = input.files[0];
       if (!file) return;
       try { validateFile(file); } catch (err) { toast(err.message, true); return; }
+      clearComposerFile(); // purani file ka ObjectURL revoke (#48)
       composerFile = file;
       paintComposerPreview(root);
     };
@@ -990,7 +1142,7 @@ export function bindFeedComposer(root) {
       // Hafta limit pehle check karo — upload se pehle, taaki
       // limit puri ho to media upload hi na ho.
       const isVideo = !!composerFile && mediaKind(composerFile) === "video";
-      const check = postLimitCheck(await myPostsThisWeek(), isVideo);
+      const check = postLimitCheck(await myPostsThisWeek(true), isVideo);
       if (!check.ok) {
         toast(check.message, true);
         submit.disabled = false;
@@ -1006,7 +1158,10 @@ export function bindFeedComposer(root) {
         });
         mediaUrl = up.url;
       }
-      const addPromise = addDoc(collection(db, "posts"), {
+      // Post + rate-limit nishan ek batch me (v2.3.0 rules:
+      // 20 second me ek post; rlPostAt usi batch me chahiye).
+      const postBatch = writeBatch(db);
+      postBatch.set(doc(collection(db, "posts")), {
         authorId: state.user.uid, text, mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
@@ -1015,6 +1170,9 @@ export function bindFeedComposer(root) {
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
       });
+      postBatch.set(privateStateRef(state.user.uid),
+        { rlPostAt: serverTimestamp() }, { merge: true });
+      const addPromise = postBatch.commit();
       // Upload ke baad screen atki na rahe: server ack slow ho to
       // post device cache se feed me dikh hi jayegi (Firestore
       // latency compensation); ack background me pura hoga.
@@ -1028,9 +1186,13 @@ export function bindFeedComposer(root) {
       toast(composerVisibility === "public"
         ? t("Post ho gayi! Sabko dikhegi.")
         : t("Post ho gayi! Doston ko dikhegi."));
-      composerFile = null;
-      composerHideCounts = false;
-      try { localStorage.removeItem("yari-post-draft"); } catch (_) {}
+      clearComposerFile(); // ObjectURL bhi revoke (#48)
+      // Post ho gayi — agli post ke liye options default par
+      // (privacy-safe), draft saaf, count cache taaza hoga.
+      resetComposerOptions();
+      composerOptionsOpen = false;
+      clearPostDraft();
+      invalidatePostCounts();
       // Composer abhi saaf karo taaki refresh par purana text/
       // preview wapas na aaye aur nayi post turant dikhe.
       const box = $("[data-post-text]", root);
@@ -1072,18 +1234,23 @@ function postHTML(post) {
     ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : ""}
     ${media}
     <div class="post-actions">
-      <button data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}">
+      <button data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}" aria-pressed="${liked}">
         ${icon("heart")} ${post.hideCounts && !mine ? "" : ((post.likes || []).length || "")} ${t("Pasand")}</button>
-      <button data-post-comments="${esc(post.id)}">
+      <button data-post-comments="${esc(post.id)}" aria-expanded="false">
         ${icon("comment")} ${post.hideCounts && !mine ? "" : (post.commentCount || "")} ${t("Comment")}</button>
       <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Share")}</button>
-      <button data-post-save="${esc(post.id)}" class="${(state.profile?.savedPosts || []).includes(post.id) ? "liked" : ""}">${icon("bookmark")} ${t("Save")}</button>
+      <button data-post-save="${esc(post.id)}" class="${(state.profile?.savedPosts || []).includes(post.id) ? "liked" : ""}" aria-pressed="${(state.profile?.savedPosts || []).includes(post.id)}">${icon("bookmark")} ${t("Save")}</button>
     </div>
     <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
   </article>`;
 }
 
-export function feedHTML() {
+// showLoadMore sirf Home feed par true (profile par feedHTML
+// dobara use hota hai — wahan "aur posts" button nahi aana
+// chahiye). Pagination ka data main.js rakhta hai: state.posts
+// ek page (20) hai, state.feedHasMore batata hai aur bachi hain
+// ya nahi, state.loadMoreFeed agli page ke listeners lagata hai.
+export function feedHTML(showLoadMore = false) {
   if (!state.loaded.posts && !state.posts.length) {
     return `<div class="empty">${t("Load ho raha hai…")}</div>`;
   }
@@ -1092,7 +1259,10 @@ export function feedHTML() {
   }
   const sorted = [...state.posts].sort((a, b) =>
     ((b.adminPinned ? 2 : b.featured ? 1 : 0) - (a.adminPinned ? 2 : a.featured ? 1 : 0)));
-  return sorted.map(postHTML).join("");
+  return sorted.map(postHTML).join("")
+    + (showLoadMore && state.feedHasMore
+      ? `<button class="btn btn-ghost btn-block" data-feed-more style="margin-top:14px">${t("Aur posts dikhao")}</button>`
+      : "");
 }
 
 const commentUnsubs = new Map();
@@ -1113,16 +1283,15 @@ function closeAllCommentListeners() {
   [...commentUnsubs.keys()].forEach(closeCommentListener);
 }
 
-// Notification se post par jao: feed me ho to scroll+highlight,
-// comment notification ho to comments kholo. Na mile to saaf batao.
+// Notification/search se post par jao: feed page me ho to
+// scroll+highlight, na ho (purani post, pagination ke peeche)
+// to server se laakar feed me jod kar dikhao. Sach me na mile /
+// permission na ho tabhi "available nahi" batao.
 export function openPostFromNotification(postId, openComments = false) {
   state.navigate("home");
-  setTimeout(() => {
+  const show = () => {
     const el = document.getElementById(`post-${postId}`);
-    if (!el) {
-      toast(t("Ye post ab available nahi hai."), true);
-      return;
-    }
+    if (!el) return false;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
     el.classList.add("post-flash");
     setTimeout(() => el.classList.remove("post-flash"), 1600);
@@ -1132,7 +1301,63 @@ export function openPostFromNotification(postId, openComments = false) {
         el.querySelector(`[data-post-comments="${CSS.escape(postId)}"]`)?.click();
       }
     }
+    return true;
+  };
+  setTimeout(async () => {
+    if (show()) return;
+    try {
+      const snap = await getDoc(doc(db, "posts", postId));
+      if (!snap.exists()) throw new Error("missing");
+      const post = { id: snap.id, ...snap.data() };
+      if (post.authorId) state.ensureUsers?.([post.authorId]);
+      if (!state.posts.some((p) => p.id === postId)) {
+        state.posts = [post, ...state.posts];
+      }
+      state.refresh();
+      setTimeout(() => { if (!show()) toast(t("Ye post ab available nahi hai."), true); }, 120);
+    } catch (_) {
+      toast(t("Ye post ab available nahi hai."), true);
+    }
   }, 120);
+}
+
+// Post delete = comments bhi saaf (v2.3.0 #22). Firestore
+// subcollection parent ke saath khud delete nahi hoti — pehle
+// comments orphan reh jate the (database me kachra, count bhi
+// jhootha). Tarika: saare comments batch me (400-400), aakhri
+// batch me post khud. v2.3.0 rules post-author ko apni post ke
+// saare comments delete karne dete hain, isliye batch aam taur
+// par chalega; commentCount yahan nahi ghataate kyunki post khud
+// ja raha hai. Batch phir bhi fail ho (purane rules) to ek-ek
+// karke jitne delete hon utne karo, phir post delete karo.
+export async function deletePostWithComments(postId) {
+  const commentRefs = [];
+  for (;;) {
+    const snap = await getDocs(query(
+      collection(db, "posts", postId, "comments"), limit(400)));
+    commentRefs.push(...snap.docs.map((d) => d.ref));
+    if (snap.docs.length < 400) break;
+    // 400 se zyada comments: pehle ye batch saaf karo, phir aage.
+    try {
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      commentRefs.length = 0;
+    } catch (_) { break; } // neeche wala ek-ek raasta sambhalega
+  }
+  try {
+    const batch = writeBatch(db);
+    commentRefs.forEach((ref) => batch.delete(ref));
+    batch.delete(doc(db, "posts", postId));
+    await batch.commit();
+  } catch (_) {
+    // Batch fail (aksar dusre ke comment par permission): jitne
+    // comments delete ho sakein karo, phir post har haal me.
+    await Promise.allSettled(commentRefs.map((ref) => deleteDoc(ref)));
+    await deleteDoc(doc(db, "posts", postId));
+  }
+  closeCommentListener(postId);
+  invalidatePostCounts();
 }
 
 // Apni post ka three-dot menu: download permission badlo ya post
@@ -1203,7 +1428,7 @@ function openPostMenu(post) {
   on("[data-pm-delete]", async () => {
     if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;
     try {
-      await deleteDoc(doc(db, "posts", post.id));
+      await deletePostWithComments(post.id);
       close(); toast(t("Post delete ho gayi.")); state.refresh();
     } catch (err) { toast(friendlyError(err), true); }
   });
@@ -1324,6 +1549,12 @@ export function bindFeed(root) {
   // Naya feed DOM bind ho raha hai — purane DOM ke comment
   // listeners ab kisi kaam ke nahi, band karo.
   closeAllCommentListeners();
+  const moreBtn = $("[data-feed-more]", root);
+  if (moreBtn) moreBtn.onclick = () => {
+    moreBtn.disabled = true;
+    moreBtn.textContent = t("Load ho raha hai…");
+    state.loadMoreFeed?.();
+  };
   $$("[data-author]", root).forEach((b) => b.onclick = () => openUserProfile(b.dataset.author));
   $$("[data-post-media]", root).forEach((img) => {
     img.onclick = () => {
@@ -1341,6 +1572,12 @@ export function bindFeed(root) {
       await updateDoc(doc(db, "posts", post.id), {
         likes: liked ? arrayRemove(state.user.uid) : arrayUnion(state.user.uid),
       });
+      // Snapshot aane se pehle hi haalat sahi dikhao (aria bhi).
+      post.likes = liked
+        ? (post.likes || []).filter((uid) => uid !== state.user.uid)
+        : [...(post.likes || []), state.user.uid];
+      b.classList.toggle("liked", !liked);
+      b.setAttribute("aria-pressed", String(!liked));
       if (!liked) {
         try {
           await notify(post.authorId, "like", "Post pasand aayi",
@@ -1353,21 +1590,6 @@ export function bindFeed(root) {
   $$("[data-post-menu]", root).forEach((b) => b.onclick = () => {
     const post = state.posts.find((p) => p.id === b.dataset.postMenu);
     if (post) openPostMenu(post);
-  });
-  $$("[data-post-delete]", root).forEach((b) => b.onclick = async () => {
-    if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;
-    try {
-      await deleteDoc(doc(db, "posts", b.dataset.postDelete));
-      toast(t("Post delete ho gayi."));
-    } catch (err) { toast(friendlyError(err), true); }
-  });
-  $$("[data-post-report]", root).forEach((b) => b.onclick = () => {
-    const post = state.posts.find((p) => p.id === b.dataset.postReport);
-    if (post) openReportModal({
-      targetType: "post", targetId: post.id,
-      targetAuthorId: post.authorId,
-      preview: post.text || `${post.mediaType} post`,
-    });
   });
   $$("[data-post-share]", root).forEach((b) => b.onclick = () => {
     const post = state.posts.find((p) => p.id === b.dataset.postShare);
@@ -1423,14 +1645,77 @@ function openSharePost(post) {
   });
 }
 
+// Comment delete = uske replies bhi, aur commentCount race-safe
+// (v2.3.0 #22). Pehle: sirf parent delete hota tha (replies
+// orphan, count me bache rehte) aur count purani local value se
+// absolute likha jata tha — do log ek saath delete/comment karein
+// to ginti galat ho jati thi. Ab:
+//  - Replies pehle, phir parent (server se taaza list, sirf
+//    screen wali nahi — nayi reply bhi saaf hogi).
+//  - Har delete ek batch me: comment delete + post par
+//    commentCount increment(-1) + lastCommentActionId wahi
+//    comment (v2.3.0 rules count sirf isi batch me ghatne dete
+//    hain; increment(-N) ek saath rules rok dete).
+//  - Post-author apni post ke dusro ke comment/reply bhi delete
+//    kar sakta hai (rules). Comment-author dusre ke reply ko
+//    nahi hata sakta — wo reply orphan reh jayegi lekin count
+//    sirf utna ghatega jitna asal delete hua, jhooth nahi.
+//  - Purani post par commentCount field na ho ya ginti 0 par
+//    atki ho to count wala batch fail hoga; tab comment akela
+//    delete karo (delete ki ijazat rules dete hain) — count
+//    purana reh sakta hai, lekin comment atka nahi rahega.
+export async function deleteCommentWithReplies(postId, commentId, known = []) {
+  let replies = known.filter((c) => c.parentId === commentId);
+  try {
+    const snap = await getDocs(query(
+      collection(db, "posts", postId, "comments"),
+      where("parentId", "==", commentId), limit(200)));
+    const byId = new Map(replies.map((c) => [c.id, c]));
+    snap.docs.forEach((d) => byId.set(d.id, { id: d.id, ...d.data() }));
+    replies = [...byId.values()];
+  } catch (_) { /* screen wali list se kaam chalao */ }
+  const targets = [...replies.map((c) => c.id), commentId];
+  let deleted = 0;
+  let parentError = null;
+  for (const id of targets) {
+    const commentRef = doc(db, "posts", postId, "comments", id);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(commentRef);
+      batch.update(doc(db, "posts", postId), {
+        commentCount: increment(-1), lastCommentActionId: id,
+      });
+      await batch.commit();
+      deleted += 1;
+    } catch (err) {
+      // Count wala hissa fail hua ho sakta hai (purani post) —
+      // comment akela delete karke dekho. Wo bhi fail ho to asal
+      // wajah wahi hai (permission), use hi aage batao.
+      try {
+        await deleteDoc(commentRef);
+        deleted += 1;
+      } catch (err2) {
+        if (id === commentId) parentError = err2;
+        // Reply delete na ho paya (dusre ka hai) — aage badho.
+      }
+    }
+  }
+  if (parentError) throw parentError;
+  return deleted;
+}
+
 function toggleComments(postId, root) {
   const holder = root.querySelector(`[data-comments-holder="${CSS.escape(postId)}"]`);
   if (!holder) return;
+  const toggleBtn = root.querySelector(
+    `[data-post-comments="${CSS.escape(postId)}"]`);
   if (!holder.classList.contains("hidden")) {
     holder.classList.add("hidden");
+    toggleBtn?.setAttribute("aria-expanded", "false");
     closeCommentListener(postId);
     return;
   }
+  toggleBtn?.setAttribute("aria-expanded", "true");
   // Isi post ka purana listener (purane DOM wala) bacha ho to
   // pehle band karo, warna do listener ek saath chalenge.
   closeCommentListener(postId);
@@ -1453,17 +1738,20 @@ function toggleComments(postId, root) {
   });
   const listEl = holder.querySelector("[data-comments-list]");
   const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"), limitToLast(200));
-  const unsub = onSnapshot(q, (snap) => {
-    // Holder DOM se hat gaya (feed re-render / dusra tab) to
-    // listener khud band kar do — detached DOM par likhna aur
-    // reads kharch karna dono band.
-    if (!listEl.isConnected) { closeCommentListener(postId); return; }
-    const comments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  let latestComments = [];
+  const paintComments = (comments) => {
+    if (!listEl.isConnected) return;
     // Top-level comments aur unke replies alag karo.
     const tops = comments.filter((c) => !c.parentId);
     const repliesOf = (id) => comments.filter((c) => c.parentId === id);
+    // Post-author apni post ke har comment ko hata sakta hai
+    // (v2.3.0 rules) — button use bhi dikhe, sirf comment wale
+    // ko nahi.
+    const postAuthorId = state.posts.find((p) => p.id === postId)?.authorId;
     const commentRow = (c, isReply = false) => {
       const author = state.users.get(c.authorId);
+      const canDelete = c.authorId === state.user.uid
+        || postAuthorId === state.user.uid;
       return `
       <div class="comment" style="${isReply ? "margin-left:44px" : ""}">
         ${avatarHTML(author, "sm")}
@@ -1473,7 +1761,7 @@ function toggleComments(postId, root) {
           <div>${esc(c.text)}</div>
           <div style="margin-top:4px;display:flex;gap:12px">
             ${!isReply ? `<button class="muted small comment-act" data-reply-to="${esc(c.id)}"><b>${t("Reply")}</b></button>` : ""}
-            ${c.authorId === state.user.uid ? `<button class="muted small comment-act" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
+            ${canDelete ? `<button class="muted small comment-act" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
           </div>
         </div>
       </div>`;
@@ -1483,11 +1771,11 @@ function toggleComments(postId, root) {
       : `<div class="muted small">${t("Abhi koi comment nahi. Pehla comment aap karo!")}</div>`;
 
     $$("[data-comment-delete]", listEl).forEach((b) => b.onclick = async () => {
+      if (b.disabled) return;
+      b.disabled = true;
       try {
-        await deleteDoc(doc(db, "posts", postId, "comments", b.dataset.commentDelete));
-        const post = state.posts.find((p) => p.id === postId);
-        if (post) await updateDoc(doc(db, "posts", postId), { commentCount: Math.max(0, (post.commentCount || 1) - 1) });
-      } catch (err) { toast(friendlyError(err), true); }
+        await deleteCommentWithReplies(postId, b.dataset.commentDelete, comments);
+      } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
     });
     $$("[data-reply-to]", listEl).forEach((b) => b.onclick = () => {
       const input = holder.querySelector("[data-comment-input]");
@@ -1496,6 +1784,27 @@ function toggleComments(postId, root) {
       input.placeholder = t("{name} ko reply…", { name: userName(parent?.authorId) });
       input.focus();
     });
+  };
+  const unsub = onSnapshot(q, (snap) => {
+    // Holder DOM se hat gaya (feed re-render / dusra tab) to
+    // listener khud band kar do — detached DOM par likhna aur
+    // reads kharch karna dono band.
+    if (!listEl.isConnected) { closeCommentListener(postId); return; }
+    latestComments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    paintComments(latestComments);
+    // Comment karne wale dost na bhi hon (public post) to naam/
+    // photo on-demand lao, aane par yahi list dobara banao —
+    // poora view re-render karne se khule comments band ho jate.
+    const missing = [...new Set(latestComments.map((c) => c.authorId))]
+      .filter((uid) => uid && !state.users.has(uid));
+    if (missing.length && state.ensureUsers) {
+      const snapshotAt = latestComments;
+      state.ensureUsers(missing, { rerender: false }).then(() => {
+        if (listEl.isConnected && latestComments === snapshotAt) {
+          paintComments(latestComments);
+        }
+      }).catch(() => {});
+    }
   }, (err) => {
     if (!listEl.isConnected) { closeCommentListener(postId); return; }
     listEl.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
@@ -1512,20 +1821,52 @@ function toggleComments(postId, root) {
     if (submitBtn?.disabled) return;
     if (submitBtn) submitBtn.disabled = true;
     try {
-      await addDoc(collection(db, "posts", postId, "comments"), {
+      // Comment + count + rate-limit ek hi batch me (v2.3.0
+      // rules: commentCount +1 sirf usi batch me jisme asal
+      // comment bana ho, lastCommentActionId wahi comment, aur
+      // rlCommentAt 3 second wala cooldown).
+      const commentRef = doc(collection(db, "posts", postId, "comments"));
+      const batch = writeBatch(db);
+      batch.set(commentRef, {
         authorId: state.user.uid, text, parentId, createdAt: serverTimestamp(),
       });
+      batch.update(doc(db, "posts", postId), {
+        commentCount: increment(1), lastCommentActionId: commentRef.id,
+      });
+      batch.set(privateStateRef(state.user.uid),
+        { rlCommentAt: serverTimestamp() }, { merge: true });
+      try {
+        await batch.commit();
+      } catch (err) {
+        if (err?.code !== "permission-denied") throw err;
+        // Purani post par commentCount field hi na ho to count
+        // wala hissa rules rok dete hain aur comment bhi ruk
+        // jata. Tab comment + rate-limit akela bhejo (rules use
+        // dete hain); count purana reh sakta hai. Block/cooldown
+        // wali permission-denied par ye bhi fail hoga aur asal
+        // error hi dikhega.
+        const retry = writeBatch(db);
+        retry.set(commentRef, {
+          authorId: state.user.uid, text, parentId,
+          createdAt: serverTimestamp(),
+        });
+        retry.set(privateStateRef(state.user.uid),
+          { rlCommentAt: serverTimestamp() }, { merge: true });
+        await retry.commit();
+      }
       input.value = "";
       fitAutoGrow(input, 150);
       delete input.dataset.parentId;
       input.placeholder = t("Comment likho…");
-      const post = state.posts.find((p) => p.id === postId);
-      if (post) {
+      let authorId = state.posts.find((p) => p.id === postId)?.authorId;
+      if (!authorId) {
         try {
-          await updateDoc(doc(db, "posts", postId), { commentCount: increment(1) });
+          authorId = (await getDoc(doc(db, "posts", postId))).data()?.authorId;
         } catch (_) {}
+      }
+      if (authorId) {
         try {
-          await notify(post.authorId, "comment", "Post par comment",
+          await notify(authorId, "comment", "Post par comment",
             `${state.profile.name}: ${text.slice(0, 80)}`, postId);
         } catch (_) {}
       }
@@ -1584,15 +1925,14 @@ export function renderHome(el) {
       </div>` : ""}
     <div class="section-title">${t("Feed")}</div>
     ${feedComposerHTML()}
-    ${feedHTML()}
+    ${feedHTML(true)}
   `;
 
   bindStories(el);
   bindFeedComposer(el);
   bindFeed(el);
   $$("[data-qa]", el).forEach((b) => b.onclick = () => {
-    if (b.dataset.qa === "story") openStoryComposer();
-    else state.navigate(b.dataset.qa);
+    state.navigate(b.dataset.qa);
   });
   $$("[data-open-chat]", el).forEach((b) => b.onclick = () => state.openChat(b.dataset.openChat));
   $$("[data-online-friend]", el).forEach((b) => b.onclick = async () => {
