@@ -67,7 +67,7 @@ function loadAdminModule() {
       // Phone par purana HTTP/SW cache kabhi-kabhi aadha-purana
       // module de deta tha aur panel sirf generic error dikhata
       // tha. Ek baar version-wala fresh import khud try karo.
-      .catch(() => import("./admin.js?v=3.0.3"))
+      .catch(() => import("./admin.js?v=3.0.4"))
       .catch((err) => {
         adminModule = null; // offline fail ho to dobara koshish ho sake
         throw err;

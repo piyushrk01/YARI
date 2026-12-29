@@ -21,6 +21,7 @@ import {
   verifiedBadge,
 } from "./core.js";
 import { t } from "./i18n.js";
+import { APP_VERSION } from "./version.js";
 import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 import { sweepExpiredStories, isStoryExpired } from "./social.js";
 import { originalDownloadUrl } from "./media.js";
@@ -140,16 +141,30 @@ async function ensureAdminUnlock(el) {
     return [...new Set([...fresh, synthetic, usernameSynthetic,
       real, auth.currentUser?.email, user.email].filter(Boolean))];
   };
+  // Mobile (v3.0.4): form rakha hai taaki phone keyboard ka
+  // Go/Enter aur password-manager autofill dono kaam karein.
+  // Error button se UPAR hai — pehle error button ke neeche tha
+  // aur phone par keyboard/bottom-nav use dhak deta tha, isliye
+  // user ko lagta tha "kuch hua hi nahi". Version bhi dikhta hai
+  // taaki purana cached client turant pehchana jaye.
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel lock")}</div>
     <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par app band hone tak dobara nahi maangega.")}</p>
-    ${hasPassword ? `<div class="field"><label>${t("Password")}</label>
-      <input class="input" type="password" data-admin-pass autocomplete="current-password" /></div>
-      <button class="btn btn-primary btn-block" data-admin-unlock>${t("Panel kholo")}</button>` : ""}
-    ${hasGoogle ? `<button class="btn ${hasPassword ? "btn-ghost" : "btn-primary"} btn-block" data-admin-google style="margin-top:10px">${t("Google se confirm karo")}</button>` : ""}
-    <div data-admin-lock-error style="margin-top:10px"></div>`;
-  const err = (m) => { $("[data-admin-lock-error]", el).innerHTML =
-    `<div class="form-error">${esc(m)}</div>`; };
+    <div data-admin-lock-error role="alert" aria-live="assertive"></div>
+    ${hasPassword ? `<form data-admin-form autocomplete="on">
+      <div class="field"><label for="admin-pass">${t("Password")}</label>
+      <input class="input" id="admin-pass" name="password" type="password" data-admin-pass autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" /></div>
+      <button type="submit" class="btn btn-primary btn-block" data-admin-unlock style="min-height:52px">${t("Panel kholo")}</button></form>` : ""}
+    ${hasGoogle ? `<button type="button" class="btn ${hasPassword ? "btn-ghost" : "btn-primary"} btn-block" data-admin-google style="margin-top:10px;min-height:52px">${t("Google se confirm karo")}</button>` : ""}
+    <p class="muted" style="text-align:center;font-size:12px;margin-top:14px">YARI v${esc(APP_VERSION)}</p>`;
+  const liveEl = () => (el.isConnected ? el
+    : (document.getElementById("view") || el));
+  const err = (m, code) => {
+    const box = $("[data-admin-lock-error]", liveEl());
+    if (!box) return;
+    box.innerHTML = `<div class="form-error" style="margin-bottom:12px">${esc(m)}${code ? `<br><small>${esc(code)}</small>` : ""}</div>`;
+    box.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
   const done = () => {
     adminUnlockedUid = (auth.currentUser || user).uid;
     adminUnlockedAt = Date.now();
@@ -157,44 +172,55 @@ async function ensureAdminUnlock(el) {
     renderAdmin(el.isConnected ? el
       : (document.getElementById("view") || el));
   };
-  const btn = $("[data-admin-unlock]", el);
+  let unlocking = false;
   const unlockWithPassword = async () => {
-    if (!btn || btn.disabled) return;
-    const password = $("[data-admin-pass]", el).value;
-    if (!password) { err(friendlyError({ code: "auth/missing-password" })); return; }
-    btn.disabled = true;
-    btn.textContent = t("Check ho raha hai…");
+    if (unlocking) return;
+    const input = $("[data-admin-pass]", liveEl());
+    const password = input?.value || "";
+    if (!password) { err(friendlyError({ code: "auth/missing-password" })); input?.focus(); return; }
+    unlocking = true;
+    const btn = $("[data-admin-unlock]", liveEl());
+    if (btn) { btn.disabled = true; btn.textContent = t("Check ho raha hai…"); }
     let lastErr = null;
-    try { await user.reload(); } catch (_) { /* providerData taaza */ }
-    // reload ke baad auth.currentUser hi taaza object hai; purana
-    // `user` reference kabhi-kabhi stale hokar sahi password par
-    // bhi user-mismatch deta tha — hamesha currentUser use karo.
-    const freshUser = auth.currentUser || user;
-    for (const email of emailCandidates()) {
-      try {
-        await reauthenticateWithCredential(freshUser,
-          EmailAuthProvider.credential(email, password));
-        done();
-        return;
-      } catch (e) {
-        lastErr = e;
-        // Galat password har candidate par fail hoga; network/
-        // rate-limit par baaki candidate try karna bekaar hai.
-        if (!["auth/invalid-credential", "auth/wrong-password",
-              "auth/user-mismatch", "auth/invalid-login-credentials"]
-              .includes(e?.code)) break;
+    try {
+      try { await user.reload(); } catch (_) { /* providerData taaza */ }
+      // reload ke baad auth.currentUser hi taaza object hai; purana
+      // `user` reference stale hokar sahi password par bhi
+      // user-mismatch deta tha — hamesha currentUser use karo.
+      const freshUser = auth.currentUser || user;
+      // Phone keyboard kabhi aakhir me space jod deta hai: pehle
+      // jaisa likha waisa, fail ho to trim karke ek baar aur.
+      const variants = [...new Set([password, password.trim()])].filter(Boolean);
+      outer: for (const pw of variants) {
+        for (const email of emailCandidates()) {
+          try {
+            await reauthenticateWithCredential(freshUser,
+              EmailAuthProvider.credential(email, pw));
+            done();
+            return;
+          } catch (e) {
+            lastErr = e;
+            if (!["auth/invalid-credential", "auth/wrong-password",
+                  "auth/user-mismatch", "auth/invalid-login-credentials"]
+                  .includes(e?.code)) break outer;
+          }
+        }
       }
+      err(friendlyError(lastErr), lastErr?.code || "");
+    } finally {
+      unlocking = false;
+      const b2 = $("[data-admin-unlock]", liveEl());
+      if (b2) { b2.disabled = false; b2.textContent = t("Panel kholo"); }
     }
-    err(friendlyError(lastErr));
-    btn.disabled = false;
-    btn.textContent = t("Panel kholo");
   };
-  if (btn) btn.onclick = unlockWithPassword;
+  const form = $("[data-admin-form]", el);
+  if (form) form.addEventListener("submit", (e) => {
+    e.preventDefault(); unlockWithPassword();
+  });
   const passInput = $("[data-admin-pass]", el);
-  if (passInput) {
-    passInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); unlockWithPassword(); }
-    });
+  // Phone par autofocus keyboard khol kar button/error dhak deta
+  // tha — sirf mouse wale device par autofocus karo.
+  if (passInput && window.matchMedia?.("(pointer:fine)").matches) {
     setTimeout(() => passInput.focus(), 60);
   }
   const gbtn = $("[data-admin-google]", el);
@@ -205,7 +231,7 @@ async function ensureAdminUnlock(el) {
       if (user.email) provider.setCustomParameters({ login_hint: user.email });
       await reauthenticateWithPopup(auth.currentUser || user, provider);
       done();
-    } catch (e) { err(friendlyError(e)); gbtn.disabled = false; }
+    } catch (e) { err(friendlyError(e), e?.code || ""); gbtn.disabled = false; }
   };
   return false;
 }
