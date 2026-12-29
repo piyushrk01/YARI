@@ -429,6 +429,12 @@ To add true Firebase Cloud Messaging push later:
 
 - UI-only fixes (bubble contrast, reaction tap, download button, header size, recording bar). No rules change.
 
+## v2.7.0 notes
+
+- Admin re-authentication now tries the account's actual password-provider emails (including the username-login email) before the linked email, and offers Google confirmation when that provider exists.
+- Firestore rules block video messages and video/text-only posts. New posts require 1–3 Cloudinary image items. Story video is the only video exception: Cloudinary video URL, duration at most 15 seconds, file size under 100 MB, and expiry within 24 hours (plus the existing one-hour clock allowance) for every account.
+- External post links do not bypass Firestore permissions; friends-only captions/photos are not included in external share text.
+
 ## v2.6.1 notes
 
 - UI-only header/navigation cleanup. No rules change.

@@ -205,6 +205,49 @@ service cloud.firestore {
       return v == '' || (v is string
         && v.matches('https://res[.]cloudinary[.]com/t2iwpfad/.*'));
     }
+    // v2.7.0: video upload band. Photo hamesha Cloudinary image
+    // resource se; voice audio Cloudinary me video resource type
+    // me jata hai, isliye voice ke liye alag function hai.
+    function imageUrlOk(v) {
+      return v == '' || (v is string
+        && v.matches('https://res[.]cloudinary[.]com/t2iwpfad/image/upload/.*'));
+    }
+    function voiceUrlOk(v) {
+      return v is string
+        && v.matches('https://res[.]cloudinary[.]com/t2iwpfad/video/upload/.*');
+    }
+    function rawUrlOk(v) {
+      return v is string
+        && v.matches('https://res[.]cloudinary[.]com/t2iwpfad/raw/upload/.*');
+    }
+    function postPhotoOk(items, i) {
+      return items.size() <= i
+        || (items[i] is map
+            && items[i].keys().hasOnly(['mediaUrl', 'mediaPublicId',
+                                         'fileName', 'fileSize'])
+            && imageUrlOk(items[i].get('mediaUrl', ''))
+            && items[i].get('mediaUrl', '') != ''
+            && strMax(items[i].get('mediaPublicId', ''), 200)
+            && strMax(items[i].get('fileName', ''), 200)
+            && items[i].get('fileSize', 0) is number
+            && items[i].get('fileSize', 0) > 0
+            && items[i].get('fileSize', 0) <= 26214400);
+    }
+    function postPhotosOk(data) {
+      return data.get('mediaItems', []) is list
+        && data.get('mediaItems', []).size() >= 1
+        && data.get('mediaItems', []).size() <= 3
+        && postPhotoOk(data.mediaItems, 0)
+        && postPhotoOk(data.mediaItems, 1)
+        && postPhotoOk(data.mediaItems, 2)
+        && data.get('mediaUrl', '') == data.mediaItems[0].mediaUrl
+        && data.get('mediaPublicId', '')
+             == data.mediaItems[0].get('mediaPublicId', '')
+        && data.get('fileName', '')
+             == data.mediaItems[0].get('fileName', '')
+        && data.get('fileSize', 0)
+             == data.mediaItems[0].get('fileSize', 0);
+    }
     // fileSize cap type ke hisab se (app wali LIMITS jaisi).
     // fileSize jhootha likha ja sakta hai, lekin cap se bada daava
     // aur bina-media ke size dono band hain.
@@ -250,9 +293,9 @@ service cloud.firestore {
         // aur 220 se badi na ho — doc phula kar storage kharch band.
         && data.get('searchGrams', []) is list
         && data.get('searchGrams', []).size() <= 220
-        && (mediaUrlOk(data.get('photoURL', ''))
+        && (imageUrlOk(data.get('photoURL', ''))
             || data.get('photoURL', '').matches('https://lh3[.]googleusercontent[.]com/.*'))
-        && mediaUrlOk(data.get('coverURL', ''));
+        && imageUrlOk(data.get('coverURL', ''));
     }
     // Post/story audience: pehla naam khud author (client hamesha
     // [me, ...dost] bhejta hai), duplicate naam nahi, size cap.
@@ -395,7 +438,7 @@ service cloud.firestore {
              .get('about', ''), 200)
         && strMax(data.get('settings', {}).get('profileDetails', {})
              .get('bio', ''), 600)
-        && mediaUrlOk(data.get('settings', {}).get('profileDetails', {})
+        && imageUrlOk(data.get('settings', {}).get('profileDetails', {})
              .get('coverURL', ''))
         && strMax(data.get('settings', {}).get('profileDetails', {})
              .get('coverPublicId', ''), 200)
@@ -447,7 +490,7 @@ service cloud.firestore {
           'socialLinks', 'pronouns', 'updatedAt'])
         && strMax(data.get('about', ''), 200)
         && strMax(data.get('bio', ''), 600)
-        && mediaUrlOk(data.get('coverURL', ''))
+        && imageUrlOk(data.get('coverURL', ''))
         && strMax(data.get('coverPublicId', ''), 200)
         && socialLinksOk(data.get('socialLinks', []))
         && strMax(data.get('pronouns', ''), 40);
@@ -1187,7 +1230,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && strMax(request.resource.data.get('name', ''), 80)
         && strMax(request.resource.data.get('description', ''), 300)
-        && mediaUrlOk(request.resource.data.get('photoURL', ''))
+        && imageUrlOk(request.resource.data.get('photoURL', ''))
         && request.resource.data.get('inviteCode', '') == ''
         && request.resource.data.get('unread', {}).size() == 0
         && request.resource.data.get('mutedBy', []).size() == 0
@@ -1296,7 +1339,7 @@ service cloud.firestore {
             && request.resource.data.type == resource.data.type
             && strMax(request.resource.data.get('name', ''), 80)
             && strMax(request.resource.data.get('description', ''), 300)
-            && mediaUrlOk(request.resource.data.get('photoURL', ''))
+            && imageUrlOk(request.resource.data.get('photoURL', ''))
             && strMax(request.resource.data.get('lastMessage', ''), 500)
             && (request.resource.data.get('locked', false)
                   == resource.data.get('locked', false)
@@ -1467,6 +1510,8 @@ service cloud.firestore {
           && request.resource.data.get('duration', 0) is number
           && request.resource.data.get('duration', 0) >= 0
           && request.resource.data.get('duration', 0) <= 3600
+          && (request.resource.data.get('type', 'text') == 'voice'
+              || request.resource.data.get('duration', 0) == 0)
           && (request.resource.data.get('expiresAt', null) == null
               || (request.resource.data.expiresAt is timestamp
                   && request.resource.data.expiresAt > request.time
@@ -1477,9 +1522,18 @@ service cloud.firestore {
           && (request.resource.data.get('type', 'text') == 'system'
               || rateOk('rlMessageAt', 700))
           && strMax(request.resource.data.get('text', ''), 4000)
-          && mediaUrlOk(request.resource.data.get('mediaUrl', ''))
+          && (request.resource.data.get('type', 'text') == 'photo'
+                ? imageUrlOk(request.resource.data.get('mediaUrl', ''))
+                  && request.resource.data.get('mediaResourceType', '') == 'image'
+                : request.resource.data.get('type', 'text') == 'voice'
+                ? voiceUrlOk(request.resource.data.get('mediaUrl', ''))
+                  && request.resource.data.get('mediaResourceType', '') == 'video'
+                : request.resource.data.get('type', 'text') == 'file'
+                ? rawUrlOk(request.resource.data.get('mediaUrl', ''))
+                  && request.resource.data.get('mediaResourceType', '') == 'raw'
+                : request.resource.data.get('mediaUrl', '') == '')
           && request.resource.data.get('type', 'text')
-               in ['text', 'photo', 'video', 'voice', 'file', 'poll', 'system']
+               in ['text', 'photo', 'voice', 'file', 'poll', 'system']
           && fileSizeOk(request.resource.data,
                request.resource.data.get('type', 'text'))
           && request.resource.data.createdAt == request.time
@@ -1490,15 +1544,14 @@ service cloud.firestore {
           && request.resource.data.get('forwarded', false) is bool
           && request.resource.data.get('viewOnce', false) is bool
           && (request.resource.data.get('viewOnce', false) == false
-              || request.resource.data.get('type', 'text')
-                   in ['photo', 'video'])
+              || request.resource.data.get('type', 'text') == 'photo')
           && strMax(request.resource.data.get('mediaResourceType', ''), 20)
           && strMax(request.resource.data.get('mediaFormat', ''), 20)
           // Type/media mel: media type par mediaUrl zaroori,
           // text/poll/system par media khaali. Khaali message
           // (na text, na media, na poll) band.
           && (request.resource.data.get('type', 'text')
-                in ['photo', 'video', 'voice', 'file']
+                in ['photo', 'voice', 'file']
                 ? request.resource.data.get('mediaUrl', '') != ''
                 : request.resource.data.get('mediaUrl', '') == '')
           && (request.resource.data.get('text', '').size() > 0
@@ -1777,11 +1830,9 @@ service cloud.firestore {
       allow create: if canCreate()
         && request.resource.data.authorId == request.auth.uid
         && audienceOk(request.resource.data)
-        && (request.resource.data.get('mediaType', 'text') == 'text'
-              ? request.resource.data.get('mediaUrl', '') == ''
-              : request.resource.data.get('mediaUrl', '') != '')
-        && (request.resource.data.get('text', '').size() > 0
-            || request.resource.data.get('mediaUrl', '') != '')
+        && request.resource.data.get('mediaType', '') == 'photo'
+        && postPhotosOk(request.resource.data)
+        && request.resource.data.get('duration', 0) == 0
         && request.resource.data.get('visibility', 'friends')
              in ['public', 'friends']
         && request.resource.data.get('download', 'friends')
@@ -1792,16 +1843,13 @@ service cloud.firestore {
         && request.resource.data.get('adminPinned', false) == false
         && (request.resource.data.get('featured', false) == false || isVerified())
         && strMax(request.resource.data.get('text', ''), 2000)
-        && mediaUrlOk(request.resource.data.get('mediaUrl', ''))
-        && request.resource.data.get('mediaType', 'text')
-             in ['text', 'photo', 'video']
-        && fileSizeOk(request.resource.data,
-             request.resource.data.get('mediaType', 'text'))
+        && imageUrlOk(request.resource.data.get('mediaUrl', ''))
+        && fileSizeOk(request.resource.data, 'photo')
         && request.resource.data.get('likes', []) is list
         && request.resource.data.get('likes', []).size() == 0
         && request.resource.data.get('commentCount', 0) == 0
         && request.resource.data.keys().hasOnly([
-             'authorId', 'text', 'mediaUrl', 'mediaType',
+             'authorId', 'text', 'mediaUrl', 'mediaType', 'mediaItems',
              'mediaPublicId', 'fileName', 'fileSize', 'audience',
              'visibility', 'download', 'hideCounts', 'likes',
              'commentCount', 'createdAt', 'featured', 'adminPinned', 'duration'])
@@ -2006,7 +2054,8 @@ service cloud.firestore {
         && audienceOk(request.resource.data)
         && (request.resource.data.get('mediaType', 'text') == 'text'
               ? request.resource.data.get('mediaUrl', '') == ''
-              : request.resource.data.get('mediaUrl', '') != '')
+              : request.resource.data.get('mediaType', 'text') in ['photo', 'video']
+                && request.resource.data.get('mediaUrl', '') != '')
         && (request.resource.data.get('text', '').size() > 0
             || request.resource.data.get('mediaUrl', '') != '')
         && storyVisibility(request.resource.data)
@@ -2016,19 +2065,23 @@ service cloud.firestore {
         // Private story ki audience sirf khud.
         && (storyVisibility(request.resource.data) != 'private'
             || request.resource.data.audience.size() == 1)
-        // Video story max 10 second (duration field ho to).
         && strMax(request.resource.data.get('text', ''), 500)
-        && mediaUrlOk(request.resource.data.get('mediaUrl', ''))
+        && (request.resource.data.get('mediaType', 'text') == 'video'
+              ? voiceUrlOk(request.resource.data.get('mediaUrl', ''))
+              : imageUrlOk(request.resource.data.get('mediaUrl', '')))
         && request.resource.data.get('mediaType', 'text')
              in ['text', 'photo', 'video']
         && request.resource.data.get('fileSize', 0) is number
         && request.resource.data.get('fileSize', 0) >= 0
-        && request.resource.data.get('fileSize', 0)
-             <= (request.resource.data.get('mediaType', 'text') == 'video'
-                   ? 26214400 : 15728640)
+        && (request.resource.data.get('mediaType', 'text') == 'video'
+              ? request.resource.data.get('fileSize', 0) > 0
+                && request.resource.data.get('fileSize', 0) < 104857600
+              : request.resource.data.get('fileSize', 0) <= 15728640)
         && request.resource.data.get('duration', 0) is number
-        && request.resource.data.get('duration', 0) >= 0
-        && request.resource.data.get('duration', 0) <= (isVerified() ? 30.5 : 10.5)
+        && (request.resource.data.get('mediaType', 'text') == 'video'
+              ? request.resource.data.get('duration', 0) > 0
+                && request.resource.data.get('duration', 0) <= 15.05
+              : request.resource.data.get('duration', 0) == 0)
         && request.resource.data.get('featured', false) == false
         // Expiry 24 ghante se zyada aage nahi (1 ghante ki chhoot
         // ghadi ke farak ke liye) — story hamesha ke liye nahi.
@@ -2047,7 +2100,7 @@ service cloud.firestore {
             && request.resource.data.expiresAt > request.time
             && request.resource.data.expiresAt
                  <= request.time
-                    + duration.value(isVerified() ? 49 : 25, 'h'));
+                    + duration.value(25, 'h'));
       // Author apni story ki visibility/download/audience badal
       // sakta hai (expiry nahi badha sakta). Baaki jo story padh
       // sakte hain wo sirf viewers list badal sakte hain.
@@ -2062,7 +2115,9 @@ service cloud.firestore {
           && request.resource.data.authorId == resource.data.authorId
           && request.resource.data.get('mediaUrl', '')
                == resource.data.get('mediaUrl', '')
-          && mediaUrlOk(request.resource.data.get('mediaUrl', ''))
+          && (resource.data.get('mediaType', 'text') == 'video'
+                ? voiceUrlOk(request.resource.data.get('mediaUrl', ''))
+                : imageUrlOk(request.resource.data.get('mediaUrl', '')))
           && request.resource.data.get('mediaType', 'text')
                == resource.data.get('mediaType', 'text')
           && request.resource.data.get('text', '')

@@ -1,7 +1,7 @@
 # YARI — A Private Social App for Friends
 
 **YARI** is a social networking and messaging web app built for a small,
-closed circle of friends: private and group chat, photos, videos, voice
+closed circle of friends: private and group chat, photos, voice
 messages, a friends-only feed, and 24-hour stories. It runs in the browser
 as an installable Progressive Web App (PWA) — no app store required — and
 can be added to a phone's home screen like a native app.
@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.6.1
+- **Current version:** 2.7.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -30,7 +30,7 @@ friends, their chats, their photos, and their stories.
 | **Browser PWA** (this repo) | The whole app — screens, chat UI, feed, stories, admin panel. Served as static files. |
 | **The user's device** | Local cache of chats, messages, and viewed photos (IndexedDB). Old chats open offline. |
 | **Firebase** | Login and real-time sync (Firestore), so messages reach a friend's phone. |
-| **Cloudinary** | The **original** photo/video/voice/file. Previews are lightweight; downloads are always the original file. |
+| **Cloudinary** | The **original** photo/voice/file and story video. Previews are lightweight; downloads are always the original file. |
 
 ---
 
@@ -191,9 +191,9 @@ account.
 ### Chat (private and group)
 
 - Real-time text messages, typing indicator, read ticks, unread counts.
-- **Photos/videos in original quality** — no compression. The receiver
+- **Photos in original quality** (up to 3 at a time; video is not allowed in chat) — no compression. The receiver
   gets a preview plus an **"Original download"** link for the untouched file.
-- **Captions** on photos/videos, and a **view-once** option (opens once,
+- **Captions** on photos, and a **view-once** option (opens once,
   then never again, with no download link; screenshots still cannot be
   prevented in a browser).
 - **Voice messages** — tap the mic, speak, send; they play inside the chat.
@@ -220,15 +220,14 @@ account.
 - **Chat PDF export** from chat info: names, dates/times, messages, photo
   previews with original-download links, via the browser's "Save as PDF".
 - **Media auto-download** (Settings → Chat, off by default): incoming
-  photos/videos save to the device automatically, with a "Wi-Fi only"
+  photos save to the device automatically, with a "Wi-Fi only"
   option. Honestly noted in the UI: browsers sometimes block downloads
   without a tap, and files may land in the Download folder rather than
   the gallery.
 - In-chat search and auto-saved drafts.
 
-Media limits: photo **25 MB**, video **100 MB**, document **25 MB**,
-voice **10 MB**. Files travel in original quality, so large videos
-should be sent thoughtfully.
+Media limits: photo **25 MB**, document **25 MB**, voice **10 MB**.
+Video uploads are allowed only in stories (see below).
 
 ### Groups
 
@@ -236,17 +235,19 @@ should be sent thoughtfully.
 - **Invite link / code** — an admin creates a link; friends join by
   opening it or entering the 8-character code. Nobody can enter without
   the correct code (enforced by the security rules).
-- Polls, voice, photos/videos — all chat features; mute, leave, and
+- Polls, voice and photos — all chat features; mute, leave, and
   group deletion for admins.
 
 ### Feed and stories
 
-- **Feed:** text / photo / video posts (original quality, with download
-  link), likes, comments with replies, share a post to a friend. Each
+- **Feed:** photo posts with **1–3 photos** (original quality, with
+  download links), likes, comments with replies, and sharing inside the
+  app or to other apps with a copyable post link. Video and text-only
+  posts are not allowed. Each
   post is **Public** (all signed-in users) or **Friends only** — chosen in
   the composer, defaulting from your profile privacy.
 - **Post download permission (the user's choice):** for every post, choose
-  who may download the original photo/video — **Friends only / Anyone /
+  who may download the original photos — **Friends only / Anyone /
   No one**. Chosen in the composer; the default comes from Settings →
   Privacy (**"Who can download my posts?"**) and persists on device and
   account. Changing it from a post's **three-dot menu** also makes it the
@@ -273,8 +274,10 @@ should be sent thoughtfully.
 - **Stories:** photo, video, or text — after **24 hours** the story
   document is deleted from the Firestore database automatically (a
   cleanup sweep on app load removes expired stories). Photo stories show for **7 seconds**; video
-  stories are **10 seconds maximum** (longer videos are rejected with a
-  clear message — trim and resend; photo max 15 MB, video max 25 MB).
+  stories are **15 seconds maximum** and must be **under 100 MB**
+  (longer/larger videos are rejected with a clear message — trim and
+  resend; photo max 15 MB). Stories last **24 hours for everyone**,
+  including verified accounts.
   **Long-press** holds a story paused; releasing resumes. Left/right tap
   goes to the previous/next story. Viewers list, private reply, and
   original download live in the story's **three-dot menu** (delete too,
@@ -290,8 +293,8 @@ should be sent thoughtfully.
   app-level: anyone with the direct Cloudinary link can open the file, so
   "No one" means no download button in the app (your own story is always
   downloadable by you).
-- **Weekly post limit:** at most **10 posts** in any rolling 7 days, of
-  which at most **3 may be video posts** (still original quality). It
+- **Weekly post limit:** at most **10 posts** in any rolling 7 days
+  (20 for verified accounts), each with 1–3 photos. It
   applies to everyone, including the admin. The composer shows how many
   remain; at the limit, a clear message gives the exact date/time when
   posting opens again. This is an **app-level** restriction — Firestore
@@ -418,7 +421,7 @@ The admin can:
   too). There is no server job, so hard deletion happens when a member
   opens the chat — until then the message is invisible to everyone.
 - **Offline:** Firestore persistent cache (IndexedDB) plus a service
-  worker (app shell and viewed photos). Video/voice always stream from
+  worker (app shell and viewed photos). Story video/voice always stream from
   the network.
 
 ---
@@ -458,7 +461,7 @@ The admin can:
 1. Open the YARI link in Chrome.
 2. **Create an account** — name, unique username, email, your password.
 3. In the **Friends** tab, search friends by username and send requests.
-4. Once a request is accepted, chat, photos, videos, and voice all work.
+4. Once a request is accepted, chat, photos, and voice all work.
 5. Install it on your phone: tap **Install YARI app** on the login screen
    or Home tab — the phone's install dialog opens in one tap. If no
    button shows, use Settings (gear icon) → Account → **Install YARI app**, or the
@@ -518,7 +521,7 @@ Within a few minutes the site is live at
 ### Step 5 — Become the admin and test
 Follow **"Becoming the admin"** above. Then test with two accounts (a
 second browser or incognito): sign-up, duplicate-username rejection,
-friend request, text/photo/video/voice chat, a poll, a group invite link,
+friend request, text/photo/voice chat, a poll, a group invite link,
 a feed post, a story, an announcement, a report, and restricting a test
 user to see the restricted screen.
 
@@ -526,15 +529,15 @@ user to see the restricted screen.
 - Presence heartbeat runs only while the app is on screen; typing is
   throttled, listeners are capped, and chat retention plus story
   expiry keep old data from piling up.
-- Original-quality video is the heaviest media — the per-file limits
-  above keep uploads sensible.
+- Story video is the heaviest media — the 15-second / under-100 MB
+  limit keeps uploads sensible.
 - **Stories** are deleted from Firestore after 24 hours by a cleanup
   sweep when the app loads / the story list arrives (the rules let any
   signed-in user delete an expired story; no server job needed). The
   media **file** may remain on Cloudinary — unsigned uploads cannot
   delete files. Once the document is gone, the link appears nowhere
-  in the app. Story limits are strict (photo 15 MB, video 10 seconds /
-  25 MB), and story video plays as a light compressed stream (720px,
+  in the app. Story limits are strict (photo 15 MB, video 15 seconds /
+  under 100 MB), and story video plays as a light compressed stream (720px,
   q_auto) while the original file remains for download. Old story
   files can be cleaned up occasionally from the Cloudinary dashboard.
 
@@ -1108,6 +1111,14 @@ ask the repository owner.
 - Reaction emoji taps now apply immediately with an optimistic chip.
 - Removed the large in-chat "Download original" button; download stays in the long-press menu, with a small icon on photo/video.
 - Larger header wordmark and a cleaner recording pill.
+
+## Version 2.7.0 notes
+
+- Admin Panel unlock fixed for accounts whose password credential uses a different email than the linked profile email; Google confirmation is offered when available.
+- Long-pressing a chat photo opens reactions without also opening the image. Long-press no longer opens the browser copy/search menu outside text fields.
+- Header search pill removed; the name/logo is slightly larger and bolder. Long-pressing it opens the verified header-name setting.
+- Video uploads are blocked in posts, chat and profile areas. Posts require 1–3 photos. Video remains allowed only in stories: maximum 15 seconds, under 100 MB, and every story lasts 24 hours.
+- Posts can be shared to other apps or by copying a direct post link; friends-only links still require login and permission.
 
 ## Version 2.6.1 notes
 
