@@ -21,9 +21,8 @@ const MEDIA_PENDING_KEY =
 export let MEDIA_PENDING_MSG = t(MEDIA_PENDING_KEY);
 onLanguageChange(() => { MEDIA_PENDING_MSG = t(MEDIA_PENDING_KEY); });
 
-// Free tier ke hisaab se samajhdari wali limits. Original quality
-// jaati hai, isliye video ki limit zyada rakhi hai lekin free
-// storage/bandwidth jaldi bhar sakta hai — bade video soch kar bhejo.
+// Har file ki size limit. Original quality jaati hai, isliye
+// video ki limit zyada rakhi hai — bade video soch kar bhejo.
 export const LIMITS = {
   photo: 25 * 1024 * 1024,
   video: 100 * 1024 * 1024,
@@ -32,9 +31,9 @@ export const LIMITS = {
 };
 
 // Story ki alag, sakht limits: story 24 ghante me database se hat
-// jati hai lekin media file Cloudinary par reh sakti hai (unsigned
-// upload se delete possible nahi), isliye free quota bachane ke liye
-// story photo/video chhota rakha hai. Video story max 10 second.
+// jati hai lekin media file media account par reh sakti hai
+// (unsigned upload se delete possible nahi), isliye story
+// photo/video chhota rakha hai. Video story max 10 second.
 export const STORY_LIMITS = {
   photo: 15 * 1024 * 1024,
   video: 25 * 1024 * 1024,
@@ -51,7 +50,7 @@ export function mediaKind(file) {
 
 // Sirf ye types allowed hain (v1.6.1 abuse hardening). Executable,
 // script, HTML, SVG jaise types band — wo dusre ke phone par khulkar
-// nuksan kar sakte hain aur media quota bhi khate hain. Extension +
+// nuksan kar sakte hain. Extension +
 // MIME dono check hote hain; asal signature upload se pehle
 // sniffFileSignature() me milaya jata hai.
 const ALLOWED = {
@@ -94,8 +93,8 @@ export function validateFile(file, kindHint) {
   if (file.size > limit) {
     const label = { photo: t("Photo"), video: t("Video"), file: t("File"), voice: t("Voice message") }[kind];
     const tip = kind === "video"
-      ? t("Chhota video bhejo — original quality jaati hai, free storage jaldi bharta hai.")
-      : t("Chhoti file bhejo — free storage ke liye ye limit hai.");
+      ? t("Chhota video bhejo — original quality jaati hai.")
+      : t("Chhoti file bhejo.");
     throw new Error(
       t("{label} bahut badi hai. Limit {limit} hai, ye {size} ki hai.", {
         label, limit: fmtSize(limit), size: fmtSize(file.size),
@@ -147,10 +146,9 @@ async function sniffFileSignature(file, kind) {
   }
 }
 
-// Upload rate limit (app-side, v1.6.1): ek device se 10 minute me
-// 12 upload aur 1 ghante me 250 MB se zyada nahi; ek saath 3 se
-// zyada upload nahi. Ye sirf app ka brake hai — unsigned preset
-// jaanne wala bahar se phir bhi upload kar sakta hai (SECURITY.md).
+// Upload rate limit (app-side): thode samay me bahut zyada upload
+// rokta hai. Ye sirf app ka brake hai — unsigned preset jaanne
+// wala bahar se phir bhi upload kar sakta hai (SECURITY.md).
 const RATE_KEY = "yari-upload-rate";
 let activeUploads = 0;
 function checkUploadRate(file) {
@@ -223,7 +221,7 @@ function uploadMediaNow(file, k, folder, onProgress) {
           /preset/i.test(msg)
             ? t("Media setup me gadbad hai (upload preset nahi mila). Admin ko Cloudinary settings check karni hongi.")
             : /file size|too large/i.test(msg)
-              ? t("File Cloudinary ki free limit se badi hai. Chhoti file bhejo.")
+              ? t("File bahut badi hai. Chhoti file bhejo.")
               : t("Upload nahi ho paya. Internet check karke dobara try karo.")
               + (msg ? ` (${msg})` : "")));
       }
