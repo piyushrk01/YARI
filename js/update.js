@@ -28,6 +28,13 @@ import { APP_VERSION, isNewerVersion } from "./version.js";
 
 const DISMISSED_KEY = "yari-update-dismissed";
 const APPLIED_KEY = "yari-update-applied";
+// v3.0.8 hard-kill guard: mismatch par cache/SW saaf karke
+// reload, lekin loop na bane isliye ek version par kill ke
+// beech kam se kam 5 minute ka antar (deploy lag me version.json
+// pehle aur files baad me aa sakti hain).
+const KILL_KEY = "yari-update-kill";
+const RUNNING_KEY = "yari-running-version";
+const KILL_GAP_MS = 5 * 60 * 1000;
 
 let registration = null;
 let bannerEl = null;
@@ -36,7 +43,6 @@ let updateReady = false;
 let pendingVersion = null; // live version jo banner dikha raha hai
 
 const DISMISS_QUIET_MS = 24 * 60 * 60 * 1000; // "Baad me" = 1 din chup
-const APPLIED_QUIET_MS = 60 * 60 * 1000; // refresh ke baad deploy lag = 1 ghanta
 
 // { version, at } save hota hai. Purana format sirf version
 // string tha — use at=0 maano, matlab quiet samay khatm, banner
@@ -65,9 +71,9 @@ function shouldShowFor(version) {
   const dismissed = storedMark(DISMISSED_KEY);
   if (dismissed.version && !isNewerVersion(version, dismissed.version)
       && Date.now() - dismissed.at < DISMISS_QUIET_MS) return false;
-  const applied = storedMark(APPLIED_KEY);
-  if (applied.version && !isNewerVersion(version, applied.version)
-      && Date.now() - applied.at < APPLIED_QUIET_MS) return false;
+  // v3.0.8: applied mark banner nahi rokega. Pehle refresh ke
+  // baad bhi purana version chalta raha to banner 1 ghanta chup
+  // rehta tha aur user purane version par atka rehta tha.
   return true;
 }
 
@@ -96,15 +102,71 @@ function showUpdateBanner(version) {
   };
 }
 
-function applyUpdate() {
+// Naya worker installed (waiting) hone tak ruko. Pehle bina
+// ruke reload ho jata tha: slow phone par shell download pura
+// hone se pehle reload, purana shell phir chal gaya, aur
+// applied mark ki wajah se 1 ghanta koi banner bhi nahi —
+// yahi "reinstall ke baad bhi purana version" wala atka tha.
+function waitForWaitingWorker(timeoutMs) {
+  return new Promise((resolve) => {
+    if (!registration) return resolve(null);
+    if (registration.waiting) return resolve(registration.waiting);
+    let done = false;
+    const finish = (w) => { if (!done) { done = true; resolve(w); } };
+    const watch = (worker) => {
+      if (!worker) return;
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "installed") finish(registration.waiting || worker);
+        if (worker.state === "redundant") finish(null);
+      });
+    };
+    watch(registration.installing);
+    registration.addEventListener("updatefound", () => watch(registration.installing));
+    setTimeout(() => finish(registration.waiting || null), timeoutMs);
+  });
+}
+
+// Permanent kill: SW unregister + saare yari caches delete +
+// cache-bust reload. Agla load seedha network se taaza shell
+// laayega. Guard: ek version par 5 minute me ek hi kill.
+async function hardKillUpdate(version) {
+  const kill = storedMark(KILL_KEY);
+  if (kill.version === version && Date.now() - kill.at < KILL_GAP_MS) {
+    showUpdateBanner(version);
+    return;
+  }
+  storeVersion(KILL_KEY, version);
+  try {
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+  } catch (_) { /* phir bhi cache saaf karke reload karo */ }
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith("yari-"))
+      .map((k) => caches.delete(k).catch(() => {})));
+  } catch (_) { /* ignore */ }
+  const url = new URL(location.href);
+  url.searchParams.set("v", version);
+  location.replace(url.toString());
+}
+
+async function applyUpdate() {
   if (reloading) return;
   reloading = true;
-  if (pendingVersion) storeVersion(APPLIED_KEY, pendingVersion);
+  const version = pendingVersion;
+  if (version) storeVersion(APPLIED_KEY, version);
   hideBanner();
-  const waiting = registration?.waiting;
+  try { await registration?.update(); } catch (_) {}
+  const waiting = await waitForWaitingWorker(20000);
   if (waiting) {
     try { waiting.postMessage({ type: "SKIP_WAITING" }); } catch (_) {}
-    setTimeout(() => location.reload(), 3000);
+    // controllerchange par reload hoga; na aaye to fallback.
+    setTimeout(() => location.reload(), 4000);
+  } else if (version) {
+    // Naya worker mila hi nahi (install fail / atka cache):
+    // purana shell zabardasti saaf karke taaza load karo.
+    reloading = false;
+    await hardKillUpdate(version);
   } else {
     location.reload();
   }
@@ -148,13 +210,16 @@ async function checkForUpdate() {
   // chat band nahi karega. Banner sirf tab jab auto-apply usi
   // version par pehle try ho chuka ho.
   const applied = storedMark(APPLIED_KEY);
-  if (!(applied.version && !isNewerVersion(live, applied.version)
-        && Date.now() - applied.at < APPLIED_QUIET_MS)) {
-    pendingVersion = live;
-    setTimeout(applyUpdate, 1500);
+  pendingVersion = live;
+  if (applied.version && !isNewerVersion(live, applied.version)) {
+    // Is version ko lagane ki koshish pehle ho chuki, phir bhi
+    // purana version chal raha hai = atka hua cache. Banner ke
+    // peeche mat chhupo — hard kill karo (5-min guard ke saath;
+    // guard rokhe to banner dikhega).
+    setTimeout(() => hardKillUpdate(live), 800);
     return;
   }
-  showUpdateBanner(live);
+  setTimeout(applyUpdate, 800);
 }
 
 let updateFlowStarted = false;
@@ -162,6 +227,7 @@ let updateFlowStarted = false;
 export function initUpdateFlow() {
   if (!("serviceWorker" in navigator) || updateFlowStarted) return;
   updateFlowStarted = true;
+  try { localStorage.setItem(RUNNING_KEY, APP_VERSION); } catch (_) {}
 
   let controllerChanged = false;
   const hadController = !!navigator.serviceWorker.controller;
@@ -176,7 +242,9 @@ export function initUpdateFlow() {
 
   const startRegistration = async () => {
     try {
-      registration = await navigator.serviceWorker.register("sw.js");
+      // updateViaCache none: sw.js kabhi HTTP cache se na aaye,
+// warna naya worker dikhega hi nahi aur purana shell atka rahega.
+      registration = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
     } catch (err) {
       console.warn("Service worker register nahi hua:", err);
       return;
@@ -226,8 +294,10 @@ export async function checkForUpdateNow() {
     return { status: "latest", version: APP_VERSION };
   }
   try { localStorage.removeItem(DISMISSED_KEY); } catch (_) {}
-  registration?.update().catch(() => {});
+  // Haath se check = user abhi update chahta hai: banner ke
+  // bajaye turant apply, atke to hard kill (guard yahan bhi hai).
+  pendingVersion = live;
   hideBanner();
-  showUpdateBanner(live);
+  applyUpdate().catch(() => {});
   return { status: "update", version: live };
 }

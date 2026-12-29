@@ -93,3 +93,59 @@ document.addEventListener("DOMContentLoaded", function () {
         if (el) el.textContent = tags[document.documentElement.dataset.lang] || tags.en;
       })();
 });
+
+// v3.0.8 atka-cache kill switch (app module se pehle): live
+// version chal rahe version se naya ho AUR use lagane ki
+// koshish pehle ho chuki ho (applied mark) phir bhi purana
+// chal raha ho, to SW unregister + yari caches saaf + reload.
+// Pehli baar mismatch par update.js ka normal flow chalega.
+// Guard: ek version par 5 minute me ek hi kill (loop nahi).
+(function () {
+  try {
+    if (!("serviceWorker" in navigator) || !("caches" in window)) return;
+    var running = localStorage.getItem("yari-running-version") || "";
+    if (!running) return;
+    var newer = function (a, b) {
+      var pa = String(a).split("."), pb = String(b).split(".");
+      for (var i = 0; i < 3; i++) {
+        var x = parseInt(pa[i], 10) || 0, y = parseInt(pb[i], 10) || 0;
+        if (x !== y) return x > y;
+      }
+      return false;
+    };
+    var mark = function (k) {
+      try {
+        var raw = localStorage.getItem(k) || "";
+        if (raw.charAt(0) === "{") { var d = JSON.parse(raw); return { v: d.version || "", at: Number(d.at) || 0 }; }
+        return { v: raw, at: 0 };
+      } catch (e) { return { v: "", at: 0 }; }
+    };
+    fetch("version.json?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        var live = data && data.version;
+        if (!live || !newer(live, running)) return;
+        var applied = mark("yari-update-applied");
+        if (!applied.v || newer(live, applied.v)) return; // pehli koshish update.js karega
+        var kill = mark("yari-update-kill");
+        if (kill.v === live && Date.now() - kill.at < 5 * 60 * 1000) return;
+        localStorage.setItem("yari-update-kill",
+          JSON.stringify({ version: live, at: Date.now() }));
+        return navigator.serviceWorker.getRegistrations()
+          .then(function (regs) {
+            return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+          })
+          .then(function () { return caches.keys(); })
+          .then(function (keys) {
+            return Promise.all(keys.filter(function (k) { return k.indexOf("yari-") === 0; })
+              .map(function (k) { return caches.delete(k).catch(function () {}); }));
+          })
+          .then(function () {
+            var url = new URL(location.href);
+            url.searchParams.set("v", live);
+            location.replace(url.toString());
+          });
+      })
+      .catch(function () { /* offline — chup raho */ });
+  } catch (e) { /* kill switch app ko kabhi na roke */ }
+})();
