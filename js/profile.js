@@ -685,7 +685,7 @@ export function renderProfile(el) {
         ${socialLinksHTML({ ...p, socialLinks: details.socialLinks })}
         <div class="profile-actions">
           <button class="btn btn-primary grow" data-edit-profile>${icon("edit")} ${t("Profile badlo")}</button>
-          <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
+          <button class="btn btn-ghost grow" data-edit-bio>${t("Bio + social links")}</button>
         </div>
         <button class="btn btn-ghost btn-block" data-copy-username style="margin-top:10px">${icon("share")} ${t("Mera username copy karo")} (@${esc(p.username)})</button>
         <button class="btn btn-ghost btn-block" data-saved-posts style="margin-top:10px">${icon("bookmark")} ${t("Save ki hui posts dekho")}</button>

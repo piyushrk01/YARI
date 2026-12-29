@@ -37,6 +37,23 @@ const blockedIds = () => new Set(state.profile?.blocked || []);
 // Nayi post/story ki audience me block kiye log kabhi nahi.
 const audience = () => [state.user.uid,
   ...[...state.friends].filter((uid) => !blockedIds().has(uid))];
+// v3.0.0: app khulte hi story/post lagao to dost-list listener ka
+// pehla snapshot aaya hi nahi hota tha — audience me sirf khud
+// reh jata tha aur doston ko story/post dikhti hi nahi thi.
+// Create se pehle dost list server se taaza le lo (ek chhoti query).
+async function freshAudience() {
+  try {
+    const snap = await getDocs(query(collection(db, "friendships"),
+      where("users", "array-contains", state.user.uid), limit(500)));
+    const friends = new Set(snap.docs
+      .flatMap((d) => (Array.isArray(d.data().users) ? d.data().users : []))
+      .filter((u) => u !== state.user.uid));
+    if (friends.size || state.friends.size) {
+      state.friends = friends.size ? friends : state.friends;
+    }
+  } catch (_) { /* listener wali list se kaam chalao */ }
+  return audience();
+}
 // Purani audience me ex-friend/blocked reh gaya ho to client par
 // saaf: blocked author ki cheez nahi dikhegi, aur friends-only
 // post/story sirf tab jab author ab bhi dost ho (ya khud ho).
@@ -433,9 +450,11 @@ export function openStoryComposer() {
         : (text || caption)).slice(0, 500);
       // Story + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek story; rlStoryAt usi batch me chahiye).
+      const storyAudience = vis === "private" ? [state.user.uid]
+        : await freshAudience();
       const mentions = resolveMentions(storyText,
         vis === "private" ? [state.user.uid]
-          : vis === "public" ? null : audience());
+          : vis === "public" ? null : storyAudience);
       const storyRef = doc(collection(db, "stories"));
       const storyBatch = writeBatch(db);
       storyBatch.set(storyRef, {
@@ -446,7 +465,7 @@ export function openStoryComposer() {
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
         duration: Math.round(duration * 10) / 10,
         visibility: vis, download: dl,
-        audience: vis === "private" ? [state.user.uid] : audience(),
+        audience: storyAudience,
         viewers: [],
         createdAt: serverTimestamp(),
         expiresAt: Timestamp.fromMillis(Date.now() + DAY_MS),
@@ -1414,15 +1433,16 @@ export function bindFeedComposer(root) {
       const first = mediaItems[0];
       // Post + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek post; rlPostAt usi batch me chahiye).
+      const postAudience = await freshAudience();
       const mentions = resolveMentions(text,
-        composerVisibility === "public" ? null : audience());
+        composerVisibility === "public" ? null : postAudience);
       const postRef = doc(collection(db, "posts"));
       const postDoc = {
         authorId: state.user.uid, text, mentions,
         mediaUrl: first.mediaUrl, mediaType, mediaItems,
         mediaPublicId: first.mediaPublicId,
         fileName: first.fileName, fileSize: first.fileSize,
-        audience: audience(), visibility: composerVisibility,
+        audience: postAudience, visibility: composerVisibility,
         download: composerDownload, hideCounts: composerHideCounts,
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),

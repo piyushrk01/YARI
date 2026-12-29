@@ -151,7 +151,7 @@ async function ensureAdminUnlock(el) {
   const err = (m) => { $("[data-admin-lock-error]", el).innerHTML =
     `<div class="form-error">${esc(m)}</div>`; };
   const done = () => {
-    adminUnlockedUid = user.uid;
+    adminUnlockedUid = (auth.currentUser || user).uid;
     adminUnlockedAt = Date.now();
     adminLastActivity = Date.now();
     renderAdmin(el.isConnected ? el
@@ -163,11 +163,16 @@ async function ensureAdminUnlock(el) {
     const password = $("[data-admin-pass]", el).value;
     if (!password) { err(friendlyError({ code: "auth/missing-password" })); return; }
     btn.disabled = true;
+    btn.textContent = t("Check ho raha hai…");
     let lastErr = null;
     try { await user.reload(); } catch (_) { /* providerData taaza */ }
+    // reload ke baad auth.currentUser hi taaza object hai; purana
+    // `user` reference kabhi-kabhi stale hokar sahi password par
+    // bhi user-mismatch deta tha — hamesha currentUser use karo.
+    const freshUser = auth.currentUser || user;
     for (const email of emailCandidates()) {
       try {
-        await reauthenticateWithCredential(user,
+        await reauthenticateWithCredential(freshUser,
           EmailAuthProvider.credential(email, password));
         done();
         return;
@@ -182,6 +187,7 @@ async function ensureAdminUnlock(el) {
     }
     err(friendlyError(lastErr));
     btn.disabled = false;
+    btn.textContent = t("Panel kholo");
   };
   if (btn) btn.onclick = unlockWithPassword;
   const passInput = $("[data-admin-pass]", el);
@@ -197,7 +203,7 @@ async function ensureAdminUnlock(el) {
     try {
       const provider = new GoogleAuthProvider();
       if (user.email) provider.setCustomParameters({ login_hint: user.email });
-      await reauthenticateWithPopup(user, provider);
+      await reauthenticateWithPopup(auth.currentUser || user, provider);
       done();
     } catch (e) { err(friendlyError(e)); gbtn.disabled = false; }
   };

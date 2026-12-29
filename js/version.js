@@ -4,7 +4,7 @@
 // ki naya version aa gaya hai. sw.js ka SHELL_CACHE bhi saath
 // me bump karna hai (README "Update & Rollback" dekho).
 
-export const APP_VERSION = "2.9.4";
+export const APP_VERSION = "3.0.0";
 export const BUILD_DATE = "2026-12-29";
 
 // "1.2.3" style compare: a > b ho to true.
