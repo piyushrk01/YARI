@@ -2244,9 +2244,6 @@ html[data-custom-accent="1"] {
   --grad-btn: linear-gradient(135deg,
     color-mix(in srgb, var(--accent-custom) 45%, #000),
     color-mix(in srgb, var(--accent-2) 55%, #000));
-  --grad-btn: linear-gradient(135deg,
-    hsl(from var(--accent-custom) h s min(l, 24%)),
-    hsl(from var(--accent-2) h s min(l, 24%)));
   --bubble-me: var(--grad-btn);
 }
 .btn-primary, .chip-btn.on, .auth-tabs button.active, .nav-item.active,
@@ -2876,3 +2873,68 @@ html[data-theme="amoled"] {
 .post-actions button.saved svg { fill: currentColor; }
 .post-head-meta { font-size: calc(12.5px * var(--font-scale, 1)); color: var(--muted); }
 .comment-preview-first, .comment-preview-all { display: block; }
+
+/* ============================================================
+   v2.4.1 — bubble merge fix, header bada, recording saaf
+   Asal wajah: custom accent par naya relative-colour syntax
+   kuch phone par invalid tha, gradient gayab, bubble kala par
+   kala merge. Upar wo line hatayi; neeche har theme me bubble
+   pakka alag: apna solid+gradient, dusre ka border ke saath.
+   ============================================================ */
+.msg-row.me .bubble {
+  background-color: #6d28d9;
+  background-image: var(--bubble-me);
+  color: #ffffff;
+  border: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 3px 14px rgba(0,0,0,.28);
+}
+.msg-row.them .bubble {
+  background-color: var(--bubble-them);
+  border: 1px solid var(--icon-border, var(--border));
+  box-shadow: 0 3px 12px rgba(0,0,0,.20);
+}
+html[data-theme="pearl"] .msg-row.them .bubble,
+html[data-theme="rose"] .msg-row.them .bubble {
+  background-color: #eef1f8; color: #15151f;
+  border-color: #c9d2e8;
+}
+html[data-theme="rose"] .msg-row.them .bubble { background-color: #fbe9ee; border-color: #efc3d2; }
+html[data-theme="glass"] .msg-row.them .bubble {
+  background-color: rgba(30,41,59,.72); color: #f2f7ff;
+  border-color: rgba(255,255,255,.35);
+}
+html[data-theme="amoled"] .msg-row.them .bubble {
+  background-color: #232323; border-color: #3d3d3d;
+}
+html[data-theme="royal"] .msg-row.me .bubble { color: #1a1200; }
+.bubble { position: relative; }
+.msg-row.first.me .bubble::before { background: #6d28d9; }
+.msg-row.first.them .bubble::before { background: var(--bubble-them); }
+html[data-theme="amoled"] .msg-row.first.them .bubble::before { background: #232323; }
+/* Chhota download icon photo/video ke kone par */
+.media-dl-icon {
+  position: absolute; top: 10px; right: 10px; z-index: 3;
+  width: 38px; height: 38px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.55); color: #fff;
+  border: 1px solid rgba(255,255,255,.45);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  text-decoration: none;
+}
+.media-dl-icon svg { width: 19px; height: 19px; stroke-width: 2.2; }
+.bubble .orig-download { display: none !important; }
+/* Header naam/icon bada aur saaf */
+.brand { min-height: 52px; padding: 4px 10px 4px 6px; }
+.brand-word { font-size: calc(32px * var(--font-scale, 1)); line-height: 1.25; }
+@media (max-width: 400px) {
+  .brand-word { font-size: calc(29px * var(--font-scale, 1)); }
+}
+/* Recording bar: composer se alag gol pill, chipka nahi */
+.recording-bar {
+  width: min(100% - 20px, 740px);
+  margin: 0 auto 8px; padding: 8px 10px 8px 16px;
+  border-radius: 999px; border: 1px solid var(--icon-border, var(--border));
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.recording-bar .btn { min-height: 44px; border-radius: 999px; }
+.reaction-choice { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
