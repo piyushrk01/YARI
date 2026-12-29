@@ -3,28 +3,31 @@
 
 import {
   auth, db, onAuthStateChanged, collection, doc, query, where,
-  limit, onSnapshot, updateDoc, serverTimestamp, enableNetwork,
+  limit, orderBy, onSnapshot, updateDoc, serverTimestamp, enableNetwork,
+  getDocs, Timestamp,
 } from "./firebase-init.js";
 import {
-  state, $, esc, avatarHTML, icon, toast, friendlyError, toMillis,
-  isModalOpen, clearModalLayer, isOnline, chatPref,
+  state, $, $$, esc, avatarHTML, icon, toast, friendlyError, toMillis,
+  isModalOpen, clearModalLayer, isOnline, chatPref, openModal, nameHTML,
 } from "./core.js";
 import {
   initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
   clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
 } from "./history.js";
-import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, profileHasEmail, handleRedirectResult } from "./auth.js";
+import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, needsPasswordReminder, profileHasEmail, handleRedirectResult } from "./auth.js";
 import { renderFriends, renderUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
-  refreshRoomHeader, isBlockedDM,
+  refreshRoomHeader, isBlockedDM, convTitle, convTitleHTML,
 } from "./chat.js";
-import { renderHome, sweepExpiredStories } from "./social.js";
+import {
+  renderHome, sweepExpiredStories, openPostFromNotification, postDraftKey,
+} from "./social.js";
 import {
   renderNotifications, unreadNotifCount, onNotificationsSnapshot,
   updateAppBadge, resetSystemNotifications,
 } from "./notifications.js";
-import { renderProfile, renderSettings } from "./profile.js";
+import { renderProfile, renderSettings, openChangePassword } from "./profile.js";
 // admin.js yahan static import NAHI hai — wo sirf admin login par
 // dynamic import hota hai (neeche loadAdminModule), taaki normal
 // user ke phone par admin panel ka code download hi na ho.
@@ -42,7 +45,7 @@ import { installBannerHTML, bindInstall } from "./install.js";
 import { loadLocalProfileImages } from "./appearance.js";
 import { syncSnowfall } from "./snowfall.js";
 import {
-  loadAndMigratePrivateState, privateStateRef,
+  loadAndMigratePrivateState, privateStateRef, savePrivateState,
 } from "./private-state.js";
 import { markBootOk } from "./safety.js";
 import {
@@ -102,8 +105,16 @@ let setPasswordPending = false; // Google user, password abhi banana hai
 let deviceLimitDevices = [];
 let profileSetupTimer = null;
 let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings)
+let ownPrivateLoaded = false; // password reminder flash rokne ke liye
 let prevUid = null;        // logout pehchanne ke liye (route clear)
 let routeRestoredFor = null; // kis uid ke liye refresh-restore ho gaya
+// Dynamic listeners (friends ke profile chunks, admin ka all-users,
+// feed pagination pages) — friend list/page badalne par purane
+// band karke naye lagte hain; logout par teardown sab band karta hai.
+let friendListenerStoppers = [];
+let friendListenerSig = "";
+let adminUsersStopper = null;
+let feedListenerStoppers = [];
 
 let swClickListenerOn = false;
 function listenNotificationClicks() {
@@ -366,6 +377,14 @@ function teardownSubscriptions() {
   if (profileSetupTimer) { clearTimeout(profileSetupTimer); profileSetupTimer = null; }
   state.unsubscribers.forEach((u) => { try { u(); } catch (_) {} });
   state.unsubscribers = [];
+  friendListenerStoppers = [];
+  friendListenerSig = "";
+  adminUsersStopper = null;
+  feedListenerStoppers = [];
+  state.feedHasMore = false;
+  state.loadMoreFeed = null;
+  state.ensureUsers = null;
+  state.searchUsers = null;
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
   if (presenceTick) { clearInterval(presenceTick); presenceTick = null; }
   if (presenceHandler) {
@@ -387,6 +406,7 @@ function teardownSubscriptions() {
   resetSystemNotifications();
   state.loaded = { conversations: false, posts: false, notifications: false };
   ownPrivate = {};
+  ownPrivateLoaded = false;
 }
 
 
@@ -444,6 +464,17 @@ function subscribeAll(uid) {
       const start = () => {
         if (stopped) return;
         unsub = onSnapshot(q, (snap) => { retries = 0; handler(snap); }, (err) => {
+          // Index na bana ho (failed-precondition) aur fallback
+          // query di gayi ho to usi par chale jao — ordered query
+          // ko baar-baar retry karke reads/error spam nahi.
+          if (err?.code === "failed-precondition" && opts.fallbackQuery
+              && q !== opts.fallbackQuery) {
+            console.warn("Composite index nahi hai, fallback query chalegi:", err);
+            q = opts.fallbackQuery;
+            retries = 0;
+            retryTimer = setTimeout(start, 300);
+            return;
+          }
           // silent listener (public posts): nayi rules publish hone se
           // pehle permission-denied aayega — toast spam nahi, bas retry.
           if (!opts.silent) onError(err); else console.warn(err);
@@ -454,11 +485,13 @@ function subscribeAll(uid) {
         });
       };
       start();
-      state.unsubscribers.push(() => {
+      const stop = () => {
         stopped = true;
         if (retryTimer) clearTimeout(retryTimer);
         if (unsub) { try { unsub(); } catch (_) {} }
-      });
+      };
+      state.unsubscribers.push(stop);
+      return stop;
     };
     let rerenderQueued = false;
     const rerender = () => {
@@ -468,6 +501,167 @@ function subscribeAll(uid) {
         rerenderQueued = false;
         if (state.profile) { renderShell(); renderView(); }
       });
+    };
+
+    // ---- Users loading (v2.3.0 #21) ----
+    // Pehle SAARRE users (limit 500) ka live listener tha: har
+    // user ka 10-second heartbeat har phone par read banta tha,
+    // chahe dost ho ya ajnabi. Ab:
+    //  - Live listener sirf DOSTON ka (30-30 ke chunks) — online/
+    //    naam/photo taaza, heartbeat reads sirf doston tak.
+    //  - Baaki zaroori profiles (chat members, post/story/comment
+    //    authors, request bhejne wale, notification actors) ek
+    //    baar on-demand fetch hokar cache me rehte hain.
+    //  - Naye log sirf SEARCH query se aate hain (neeche
+    //    searchUsersRemote; header search + state.searchUsers se
+    //    Friends page bhi use kar sakta hai).
+    //  - Admin ko panel ke liye saare users chahiye — all-users
+    //    listener sirf admin login par lagta hai.
+    const userFetchAttempted = new Map(); // uid -> samay (delete hue user baar-baar nahi)
+    const userFetchInFlight = new Set();
+    const upsertUser = (profile) => {
+      if (!profile?.uid && !profile?.id) return false;
+      const id = profile.uid || profile.id;
+      const next = { ...profile, id, uid: id };
+      const changed = profileSignature(state.users.get(id))
+        !== profileSignature(next);
+      // Map order taaza rakho (prune purane pehle hatayega).
+      state.users.delete(id);
+      state.users.set(id, next);
+      return changed;
+    };
+    const pruneUsers = () => {
+      if (state.users.size <= 600) return;
+      for (const knownUid of [...state.users.keys()]) {
+        if (state.users.size <= 600) break;
+        if (knownUid !== uid && !state.friends.has(knownUid)) {
+          state.users.delete(knownUid);
+        }
+      }
+    };
+    // Diye gaye uids ki profile cache me lao (jo pehle se hain
+    // unke liye koi read nahi). opts.rerender=false par screen
+    // dobara nahi banti (comments/story sheet khud repaint karein).
+    const ensureUsers = async (uids, opts = {}) => {
+      const now = Date.now();
+      const missing = [...new Set(uids || [])].filter((id) => id
+        && id !== uid && !state.users.has(id)
+        && !userFetchInFlight.has(id)
+        && now - (userFetchAttempted.get(id) || 0) > 5 * 60 * 1000);
+      if (!missing.length) return;
+      missing.forEach((id) => {
+        userFetchInFlight.add(id);
+        userFetchAttempted.set(id, now);
+      });
+      let changed = false;
+      try {
+        for (let i = 0; i < missing.length; i += 30) {
+          const chunk = missing.slice(i, i + 30);
+          const snap = await getDocs(query(collection(db, "users"),
+            where("uid", "in", chunk), limit(30)));
+          snap.docs.forEach((d) => {
+            if (upsertUser({ id: d.id, ...d.data() })) changed = true;
+          });
+        }
+      } catch (_) { /* naam baad me aa jayega, app nahi rukega */ }
+      missing.forEach((id) => userFetchInFlight.delete(id));
+      pruneUsers();
+      if (changed && opts.rerender !== false
+          && state.user?.uid === uid) rerender();
+    };
+    state.ensureUsers = ensureUsers;
+    // Search par query: usernameLower prefix + naam prefix.
+    // Naam ka lowercase field nahi hai, isliye jaisa likha aur
+    // Capitalized dono try hote hain (beech ka substring server
+    // par nahi mil sakta — cache wale matches bhi mila lete hain).
+    // "Search me dikho" OFF wala sirf exact username par milega
+    // (Friends page wala hi niyam).
+    const searchUsersRemote = async (rawQuery) => {
+      const q = String(rawQuery || "").trim().toLowerCase();
+      if (q.length < 2) return [];
+      const cap = q.charAt(0).toUpperCase() + q.slice(1);
+      const queries = [
+        query(collection(db, "users"),
+          where("usernameLower", ">=", q),
+          where("usernameLower", "<", `${q}\uf8ff`), limit(20)),
+        query(collection(db, "users"),
+          where("name", ">=", cap),
+          where("name", "<", `${cap}\uf8ff`), limit(20)),
+      ];
+      const byId = new Map();
+      const snaps = await Promise.allSettled(queries.map((qq) => getDocs(qq)));
+      snaps.forEach((r) => {
+        if (r.status !== "fulfilled") return;
+        r.value.docs.forEach((d) => byId.set(d.id, { id: d.id, ...d.data() }));
+      });
+      // Cache me pehle se hain (dost/members) unme substring bhi.
+      for (const p of state.users.values()) {
+        if ((p.name || "").toLowerCase().includes(q)
+            || (p.usernameLower || (p.username || "").toLowerCase()).includes(q)) {
+          byId.set(p.uid, p);
+        }
+      }
+      const results = [...byId.values()].filter((p) => p.uid !== uid
+        && (p.privacy?.discoverable !== false
+          || (p.usernameLower || "") === q));
+      results.forEach((p) => upsertUser(p));
+      pruneUsers();
+      return results.sort((a, b) =>
+        (a.name || "").localeCompare(b.name || "")).slice(0, 20);
+    };
+    state.searchUsers = searchUsersRemote;
+    // Users snapshot (dost chunks / admin all) screen par lagao:
+    // sirf lastSeen badla ho to poora re-render nahi, sirf dot.
+    const applyUsersSnapshot = (snap, authoritativeUids = null) => {
+      let changed = false;
+      const seen = new Set();
+      snap.docs.forEach((d) => {
+        seen.add(d.id);
+        if (upsertUser({ id: d.id, ...d.data() })) changed = true;
+      });
+      // Snapshot se gayab = delete ho chuka. Sirf un uids ko
+      // hatao jinke liye ye snapshot zimmedaar hai (chunk ke
+      // dost / admin ke saare) — cache wale baaki bache rahein.
+      const scope = authoritativeUids || [...state.users.keys()];
+      for (const knownUid of scope) {
+        if (!seen.has(knownUid) && knownUid !== uid
+            && state.users.has(knownUid)) {
+          state.users.delete(knownUid);
+          changed = true;
+        }
+      }
+      if (changed) rerender();
+      else paintPresence();
+      if (isChatOpen()) refreshRoomHeader();
+    };
+    // Doston ke live profile listeners (friend list badle tabhi
+    // dobara bante hain — signature guard).
+    const syncFriendListeners = () => {
+      const friends = [...state.friends].sort();
+      const sig = friends.join(",");
+      if (sig === friendListenerSig) return;
+      friendListenerSig = sig;
+      friendListenerStoppers.forEach((stop) => stop());
+      friendListenerStoppers = [];
+      for (let i = 0; i < friends.length; i += 30) {
+        const chunk = friends.slice(i, i + 30);
+        friendListenerStoppers.push(sub(
+          query(collection(db, "users"), where("uid", "in", chunk), limit(30)),
+          (snap) => applyUsersSnapshot(snap, chunk)));
+      }
+      if (friends.length) ensureUsers(friends);
+    };
+    // Admin panel ko saare users chahiye — ye listener sirf
+    // admin ke apne login par lagta hai, normal user par kabhi nahi.
+    const syncAdminUsersListener = () => {
+      if (state.isAdmin && !adminUsersStopper) {
+        adminUsersStopper = sub(
+          query(collection(db, "users"), limit(500)),
+          (snap) => applyUsersSnapshot(snap));
+      } else if (!state.isAdmin && adminUsersStopper) {
+        adminUsersStopper();
+        adminUsersStopper = null;
+      }
     };
 
     // Meri profile — pehli baar aate hi app dikhao.
@@ -539,6 +733,7 @@ function subscribeAll(uid) {
           try {
             const priv = await loadAndMigratePrivateState(uid, snap.data());
             ownPrivate = { ...ownPrivate, ...priv.data };
+            ownPrivateLoaded = true;
             if (state.profile) {
               state.profile.blocked = ownPrivate.blocked || [];
               state.profile.starredMessages = ownPrivate.starredMessages || [];
@@ -610,37 +805,14 @@ function subscribeAll(uid) {
       }
     });
 
-    // Saare users (search / naam / photo ke liye). Free plan ke liye
-    // limit rakhi hai — dost-circle ke liye 500 kaafi hai.
-    sub(query(collection(db, "users"), limit(500)), (snap) => {
-      let changed = false;
-      const seen = new Set();
-      snap.docs.forEach((d) => {
-        seen.add(d.id);
-        const next = { id: d.id, ...d.data() };
-        if (profileSignature(state.users.get(d.id)) !== profileSignature(next)) changed = true;
-        state.users.set(d.id, next);
-      });
-      // Snapshot se gayab user = delete ho chuka user. Map se bhi
-      // hatao, warna wo search/list me zinda dikhta rehta tha.
-      // Apna uid chhodo — apni profile alag listener se aati hai.
-      for (const knownUid of [...state.users.keys()]) {
-        if (!seen.has(knownUid) && knownUid !== uid) {
-          state.users.delete(knownUid);
-          changed = true;
-        }
-      }
-      // Sirf lastSeen/online badla ho to poori screen dobara mat
-      // banao — sirf online dot/chip taaza karo (blink fix).
-      if (changed) rerender();
-      else paintPresence();
-      if (isChatOpen()) refreshRoomHeader();
-    });
+    // Saare users ka listener NAHI hai (#21) — dost live
+    // (syncFriendListeners), baaki on-demand/search se.
 
     // Dosti
     sub(query(collection(db, "friendships"), where("users", "array-contains", uid), limit(500)), (snap) => {
       state.friends = new Set(
         snap.docs.flatMap((d) => asArray(d.data().users)).filter((u) => u !== uid));
+      syncFriendListeners();
       if (dataChanged("friends", [...state.friends].sort())) rerender();
     });
 
@@ -648,11 +820,13 @@ function subscribeAll(uid) {
     sub(query(collection(db, "friendRequests"), where("to", "==", uid), limit(100)), (snap) => {
       state.requestsIn = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
+      ensureUsers(state.requestsIn.map((r) => r.from));
       if (dataChanged("reqIn", state.requestsIn)) rerender();
     });
     sub(query(collection(db, "friendRequests"), where("from", "==", uid), limit(100)), (snap) => {
       state.requestsOut = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .filter((r) => r.status === "pending");
+      ensureUsers(state.requestsOut.map((r) => r.to));
       if (dataChanged("reqOut", state.requestsOut)) rerender();
     });
 
@@ -660,69 +834,160 @@ function subscribeAll(uid) {
     sub(query(collection(db, "conversations"), where("members", "array-contains", uid), limit(200)), (snap) => {
       state.conversations = snap.docs.map((d) => normalizeConversation({ id: d.id, ...d.data() }));
       state.loaded.conversations = true;
+      // Group ke non-friend members ke naam/photo ke liye.
+      ensureUsers(state.conversations.flatMap((c) => c.members));
       if (dataChanged("convs", state.conversations)) rerender();
       if (isChatOpen()) refreshRoomHeader();
     });
 
-    // Feed / stories / notifications: orderBy query me nahi lagaya taaki
-    // Firestore composite index banane ki zaroorat na pade — sorting
-    // yahin client par ho jati hai.
+    // Feed / stories / notifications (v2.3.0 #20): orderBy
+    // createdAt desc + limit server par — pehle bina order ke
+    // limit lagta tha, isliye 100 se zyada docs hon to taaza
+    // post/story/notification aana hi band ho sakta tha (Firestore
+    // koi si bhi docs deta tha, client sort baad me hota tha).
+    // Iske liye composite indexes chahiye (report me list hai):
+    // posts(audience,createdAt), posts(visibility,createdAt),
+    // stories(audience,createdAt), stories(visibility,createdAt),
+    // notifications(to,createdAt). Index banne tak fallback query
+    // (bina orderBy, client sort) chalti hai — app rukta nahi.
     const byNewest = (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt);
     // Feed = doston ki posts (audience query) + sabki PUBLIC posts
     // (visibility query). Do alag rules-compatible queries, phir
     // merge + dedupe + sort. Private posts of non-friends kabhi
     // aati hi nahi (rules bhi yahi enforce karte hain).
+    // Pagination (#25): ek page 20 posts; "Aur posts dikhao" par
+    // limit badha kar listeners dobara lagte hain (max 200).
+    const FEED_PAGE = 20;
+    let feedLimit = FEED_PAGE;
     let audiencePosts = [];
     let publicPosts = [];
     const mergePosts = () => {
       const byId = new Map();
       for (const post of [...audiencePosts, ...publicPosts]) byId.set(post.id, post);
-      state.posts = [...byId.values()].sort(byNewest).slice(0, 60);
-      if (dataChanged("posts", state.posts)) rerender();
+      const merged = [...byId.values()].sort(byNewest);
+      state.posts = merged.slice(0, feedLimit);
+      state.feedHasMore = feedLimit < 200
+        && (merged.length > feedLimit
+          || audiencePosts.length >= feedLimit
+          || publicPosts.length >= feedLimit);
+      ensureUsers(state.posts.map((p) => p.authorId));
+      if (dataChanged("posts", state.posts)
+          || dataChanged("feedHasMore", state.feedHasMore)) rerender();
     };
-    sub(query(collection(db, "posts"), where("audience", "array-contains", uid),
-      limit(100)), (snap) => {
-      audiencePosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
-      state.loaded.posts = true;
-      mergePosts();
-    });
-    sub(query(collection(db, "posts"), where("visibility", "==", "public"),
-      limit(100)), (snap) => {
-      publicPosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
-      mergePosts();
-    }, { silent: true });
+    const startFeedListeners = () => {
+      feedListenerStoppers.forEach((stop) => stop());
+      feedListenerStoppers = [
+        sub(query(collection(db, "posts"),
+            where("audience", "array-contains", uid),
+            orderBy("createdAt", "desc"), limit(feedLimit)), (snap) => {
+          audiencePosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
+          state.loaded.posts = true;
+          mergePosts();
+        }, { fallbackQuery: query(collection(db, "posts"),
+            where("audience", "array-contains", uid), limit(100)) }),
+        sub(query(collection(db, "posts"),
+            where("visibility", "==", "public"),
+            orderBy("createdAt", "desc"), limit(feedLimit)), (snap) => {
+          publicPosts = snap.docs.map((d) => normalizePost({ id: d.id, ...d.data() }));
+          mergePosts();
+        }, { silent: true,
+             fallbackQuery: query(collection(db, "posts"),
+               where("visibility", "==", "public"), limit(100)) }),
+      ];
+    };
+    state.loadMoreFeed = () => {
+      if (feedLimit >= 200 || state.user?.uid !== uid) return;
+      feedLimit = Math.min(200, feedLimit + FEED_PAGE);
+      startFeedListeners();
+    };
+    startFeedListeners();
     // Stories = audience wali (dost + meri private) + PUBLIC
-    // stories (koi bhi dekh sakta hai). Do rules-compatible
-    // queries, merge + dedupe. Aate hi 24 ghante purani stories
-    // ka sweep: expired docs Firestore se delete, list se bahar.
+    // stories (koi bhi dekh sakta hai). v2.3.0 rules expired
+    // story dusro ko padhne nahi dete aur rules filter nahi
+    // hote — query me ek expired doc aaya to poori query
+    // permission-denied. Isliye har query samay ki seema ke saath:
+    //  - expiresAt > now (nayi stories; blue-tick ki 48h wali bhi)
+    //  - createdAt > now-24h (PURANI stories jinke paas expiresAt
+    //    field hi nahi hai — wo createdAt+24h par expire hoti
+    //    hain, isliye is seema ke andar wali expired nahi hain)
+    // Chaar queries, merge + dedupe. Composite index chahiye:
+    // stories(audience,expiresAt), stories(visibility,expiresAt)
+    // (createdAt wale pehle se hain). Index na bana ho to fallback
+    // dusri seema wali query hai — bina-seema wali fallback query
+    // expired doc par atak jati, isliye wo rakhi hi nahi.
+    // Aate hi expired stories ka sweep: docs delete, list se bahar.
     let audienceStories = [];
     let publicStories = [];
+    let audienceLegacyStories = [];
+    let publicLegacyStories = [];
     const mergeStories = () => {
       const byId = new Map();
-      for (const st of [...audienceStories, ...publicStories]) byId.set(st.id, st);
+      for (const st of [...audienceStories, ...publicStories,
+        ...audienceLegacyStories, ...publicLegacyStories]) {
+        byId.set(st.id, st);
+      }
       state.stories = sweepExpiredStories([...byId.values()].sort(byNewest));
+      ensureUsers(state.stories.map((s) => s.authorId));
       if (dataChanged("stories", state.stories)) rerender();
     };
-    sub(query(collection(db, "stories"), where("audience", "array-contains", uid),
-      limit(100)), (snap) => {
-      audienceStories = snap.docs.map((d) => normalizeStory({ id: d.id, ...d.data() }));
-      mergeStories();
+    const startStoryListeners = () => {
+      const now = Timestamp.now();
+      const legacySince = Timestamp.fromMillis(
+        Date.now() - 24 * 3600 * 1000);
+      const byExpiry = (field, value) => query(collection(db, "stories"),
+        where(field, field === "audience" ? "array-contains" : "==", value),
+        where("expiresAt", ">", now),
+        orderBy("expiresAt", "desc"), limit(100));
+      const byCreated = (field, value) => query(collection(db, "stories"),
+        where(field, field === "audience" ? "array-contains" : "==", value),
+        where("createdAt", ">", legacySince),
+        orderBy("createdAt", "desc"), limit(100));
+      const fill = (setter) => (snap) => {
+        setter(snap.docs.map((d) =>
+          normalizeStory({ id: d.id, ...d.data() })));
+        mergeStories();
+      };
+      return [
+        sub(byExpiry("audience", uid),
+          fill((v) => { audienceStories = v; }),
+          { fallbackQuery: byCreated("audience", uid) }),
+        sub(byExpiry("visibility", "public"),
+          fill((v) => { publicStories = v; }),
+          { silent: true, fallbackQuery: byCreated("visibility", "public") }),
+        sub(byCreated("audience", uid),
+          fill((v) => { audienceLegacyStories = v; }),
+          { silent: true, fallbackQuery: byExpiry("audience", uid) }),
+        sub(byCreated("visibility", "public"),
+          fill((v) => { publicLegacyStories = v; }),
+          { silent: true, fallbackQuery: byExpiry("visibility", "public") }),
+      ];
+    };
+    let storyStoppers = startStoryListeners();
+    // Seema query banne ke samay ki hai; app ghanton khula rahe to
+    // expire hui story query me reh kar agle snapshot ko rok sakti
+    // hai. Har ghante taaza seema ke saath listener dobara lagao.
+    const storyRestart = setInterval(() => {
+      if (state.user?.uid !== uid) { clearInterval(storyRestart); return; }
+      storyStoppers.forEach((stop) => stop());
+      storyStoppers = startStoryListeners();
+    }, 60 * 60 * 1000);
+    state.unsubscribers.push(() => {
+      clearInterval(storyRestart);
+      storyStoppers.forEach((stop) => stop());
     });
-    sub(query(collection(db, "stories"), where("visibility", "==", "public"),
-      limit(100)), (snap) => {
-      publicStories = snap.docs.map((d) => normalizeStory({ id: d.id, ...d.data() }));
-      mergeStories();
-    }, { silent: true });
     sub(query(collection(db, "notifications"), where("to", "==", uid),
-      limit(100)), (snap) => {
-      state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byNewest).slice(0, 80);
+        orderBy("createdAt", "desc"), limit(80)), (snap) => {
+      state.notifications = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort(byNewest).slice(0, 80);
       state.loaded.notifications = true;
+      ensureUsers(state.notifications.map((n) => n.actorId));
       // System notification (app background tab me ho to) + app
       // icon badge. Pehla snapshot sirf seed hota hai — purani
       // unread par notification nahi bajti.
       onNotificationsSnapshot();
       if (dataChanged("notifs", state.notifications)) rerender();
-    });
+    }, { fallbackQuery: query(collection(db, "notifications"),
+        where("to", "==", uid), limit(100)) });
 
     // Mera private state live: dusre device se blocked/starred/
     // settings badle to yahan bhi aa jaye. Rules publish pending
@@ -730,6 +995,7 @@ function subscribeAll(uid) {
     sub(privateStateRef(uid), (snap) => {
       if (!snap.exists()) return;
       ownPrivate = { ...ownPrivate, ...snap.data() };
+      ownPrivateLoaded = true;
       if (state.profile) {
         state.profile.blocked = ownPrivate.blocked || [];
         state.profile.starredMessages = ownPrivate.starredMessages || [];
@@ -753,6 +1019,7 @@ function subscribeAll(uid) {
         reconcileSettings(uid, state.profile, ownPrivate.settings)
           .catch(() => {});
       }
+      ensureUsers(ownPrivate.blocked || []);
       // Dusre device se block/unblock hua ho aur DM khuli ho to
       // blocked banner + composer turant taaza karo.
       if (isChatOpen()) refreshRoomHeader();
@@ -765,6 +1032,7 @@ function subscribeAll(uid) {
     sub(doc(db, "admins", uid), (snap) => {
       const was = state.isAdmin;
       state.isAdmin = snap.exists();
+      syncAdminUsersListener();
       if (state.isAdmin && !was) {
         // Sirf admin ke phone par admin code load karo; saath me
         // purane announcements se createdBy scrub (pehchan leak).
@@ -799,8 +1067,7 @@ function subscribeAll(uid) {
     //    18 second purana heartbeat offline maan liya jata hai
     //    (core.js isOnline + neeche wala 5s tick screen taaza
     //    karta hai).
-    // Free plan ka sach: 10s heartbeat = 360 writes/ghana/user
-    // jab app khula ho. Isse halka koi bharosemand tarika
+    // Isse halka koi bharosemand tarika
     // Firestore me nahi hai (onDisconnect jaisi cheez yahan
     // nahi hoti); isliye write sirf tab, jab app sach me screen
     // par hai, aur "Last seen dikhao" OFF wale ke liye bilkul
@@ -989,6 +1256,145 @@ let prevNavView = null;      // bounce sirf asal tab-change par
 let shellUid = null;         // user badle to pop/bounce pehli-baar jaisa
 const prevBadgeCounts = {};  // pop sirf count badhne par
 
+// Header search = asal global search (v2.3.0 #29). Pehle ye
+// button sirf Friends tab kholta tha. Ab ek hi jagah:
+//  - Log: server query (username/naam prefix) — saare users
+//    load nahi hote, search par hi query jaati hai (#21).
+//  - Chats: meri conversations me naam/last-message (local,
+//    turant).
+//  - Posts: loaded feed + server se taaza 50 audience/public
+//    posts (modal khulne par ek baar, phir cache) me text/author.
+// Tap: user -> profile page, chat -> chat room, post -> feed me
+// wahi post (purani ho to laakar dikhayi jati hai).
+function openGlobalSearch() {
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("search")} ${t("Search karo")}</div>
+    <div class="search-box">
+      ${icon("search")}
+      <input class="input" data-global-search type="search" inputmode="search"
+        aria-label="${esc(t("Search karo"))}"
+        placeholder="${esc(t("Naam, username, chat ya post search karo…"))}"
+        autocapitalize="none" autocomplete="off" />
+    </div>
+    <div data-global-results>
+      <div class="empty">${t("Naam, username, chat ya post search karo…")}</div>
+    </div>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  const input = $("[data-global-search]", root);
+  const resultsEl = $("[data-global-results]", root);
+  setTimeout(() => input.focus(), 60);
+
+  // Posts ka server hissa: modal session me ek hi baar fetch.
+  let serverPostsPromise = null;
+  const loadServerPosts = () => {
+    if (!serverPostsPromise) {
+      const uid = state.user.uid;
+      const fetchSide = async (ordered, fallback) => {
+        try { return (await getDocs(ordered)).docs; }
+        catch (err) {
+          if (err?.code !== "failed-precondition") return [];
+          try { return (await getDocs(fallback)).docs; }
+          catch (_) { return []; }
+        }
+      };
+      serverPostsPromise = Promise.all([
+        fetchSide(
+          query(collection(db, "posts"),
+            where("audience", "array-contains", uid),
+            orderBy("createdAt", "desc"), limit(50)),
+          query(collection(db, "posts"),
+            where("audience", "array-contains", uid), limit(50))),
+        fetchSide(
+          query(collection(db, "posts"),
+            where("visibility", "==", "public"),
+            orderBy("createdAt", "desc"), limit(50)),
+          query(collection(db, "posts"),
+            where("visibility", "==", "public"), limit(50))),
+      ]).then(([a, b]) => {
+        const byId = new Map();
+        [...a, ...b].forEach((d) =>
+          byId.set(d.id, normalizePost({ id: d.id, ...d.data() })));
+        return [...byId.values()];
+      }).catch(() => []);
+    }
+    return serverPostsPromise;
+  };
+
+  let searchSeq = 0;
+  let debounce = null;
+  const runSearch = async () => {
+    const q = input.value.trim().toLowerCase();
+    const seq = ++searchSeq;
+    if (q.length < 2) {
+      resultsEl.innerHTML =
+        `<div class="empty">${t("Naam, username, chat ya post search karo…")}</div>`;
+      return;
+    }
+    resultsEl.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
+    const [users, serverPosts] = await Promise.all([
+      state.searchUsers ? state.searchUsers(q).catch(() => []) : [],
+      loadServerPosts(),
+    ]);
+    if (seq !== searchSeq || !resultsEl.isConnected) return;
+    const chats = state.conversations
+      .filter((c) => !isBlockedDM(c)
+        && (convTitle(c).toLowerCase().includes(q)
+          || (c.lastMessage || "").toLowerCase().includes(q)))
+      .slice(0, 10);
+    const postById = new Map();
+    [...state.posts, ...serverPosts].forEach((p) => postById.set(p.id, p));
+    const posts = [...postById.values()]
+      .filter((p) => (p.text || "").toLowerCase().includes(q)
+        || (state.users.get(p.authorId)?.name || "").toLowerCase().includes(q)
+        || (state.users.get(p.authorId)?.username || "").toLowerCase().includes(q))
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+      .slice(0, 10);
+    state.ensureUsers?.(posts.map((p) => p.authorId), { rerender: false });
+    const section = (title, rows) => rows.length
+      ? `<div class="section-title">${title}</div><div class="list">${rows.join("")}</div>`
+      : "";
+    const html = section(t("Users"), users.map((p) => `
+        <button class="list-row" data-search-user="${esc(p.uid)}">
+          ${avatarHTML(p, "sm")}
+          <span class="grow"><b>${nameHTML(p)}</b><br>
+          <span class="muted small">@${esc(p.username || "")}</span></span>
+        </button>`))
+      + section(t("Chats"), chats.map((c) => `
+        <button class="list-row" data-search-chat="${esc(c.id)}">
+          ${c.type === "group"
+            ? (c.photoURL ? `<img class="avatar sm" src="${esc(c.photoURL)}" alt="" />`
+              : `<div class="avatar sm">${esc((c.name || "G")[0].toUpperCase())}</div>`)
+            : avatarHTML(state.users.get(c.members.find((m) => m !== state.user.uid)), "sm")}
+          <span class="grow"><b class="ellipsis" style="display:block">${convTitleHTML(c)}</b>
+          <span class="muted small ellipsis" style="display:block">${esc(c.lastMessage || "")}</span></span>
+        </button>`))
+      + section(t("Posts"), posts.map((p) => `
+        <button class="list-row" data-search-post="${esc(p.id)}">
+          ${avatarHTML(state.users.get(p.authorId), "sm")}
+          <span class="grow"><b>${nameHTML(state.users.get(p.authorId))}</b><br>
+          <span class="muted small ellipsis" style="display:block">${esc(p.text || t("Post"))}</span></span>
+        </button>`));
+    resultsEl.innerHTML = html
+      || `<div class="empty">${t("Kuch nahi mila. Naam ya username check karke dobara try karo.")}</div>`;
+    $$("[data-search-user]", resultsEl).forEach((b) => b.onclick = () => {
+      close();
+      navigateUser(b.dataset.searchUser);
+    });
+    $$("[data-search-chat]", resultsEl).forEach((b) => b.onclick = () => {
+      close();
+      openChatRoom(b.dataset.searchChat);
+    });
+    $$("[data-search-post]", resultsEl).forEach((b) => b.onclick = () => {
+      close();
+      openPostFromNotification(b.dataset.searchPost);
+    });
+  };
+  input.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(runSearch, 300);
+  });
+}
+
 function buildShell() {
   shellBuilt = true;
   $("#app-header").innerHTML = `
@@ -1002,7 +1408,7 @@ function buildShell() {
     </button>
     <button class="icon-btn" data-header-profile></button>`;
   $("[data-header-logo]").onclick = (e) => logoRefresh(e.currentTarget);
-  $("[data-header-search]").onclick = () => navigate("friends");
+  $("[data-header-search]").onclick = () => openGlobalSearch();
   // Gear = Settings page (saari settings wahan). Shield = Admin
   // Panel, sirf admin ke apne screen par dikhta hai — dusre user
   // ke header me ye button hidden rehta hai (owner ki marzi se).
@@ -1055,7 +1461,7 @@ function renderShell() {
     }
   };
   setLabel("[data-header-logo]", t("Refresh karo"));
-  setLabel("[data-header-search]", t("Dost search karo"));
+  setLabel("[data-header-search]", t("Search karo"));
   setLabel("[data-header-admin]", t("Admin Panel"));
   setLabel("[data-header-settings]", t("Settings"));
   setLabel("[data-header-notifs]", t("Notifications"));
@@ -1188,7 +1594,9 @@ function renderView(force = false) {
     // chat.js khud har keystroke par save karta hai.
     const postText = $("[data-post-text]", $("#view"));
     if (postText) {
-      try { localStorage.setItem("yari-post-draft", postText.value); }
+      // UID-wali key (#18) — shared device par dusre account ko
+      // ye draft nahi dikhega.
+      try { localStorage.setItem(postDraftKey(), postText.value); }
       catch (_) { /* ignore */ }
     }
   }
@@ -1251,6 +1659,25 @@ function renderView(force = false) {
   if (state.profile.frozen && !state.isAdmin) {
     view.insertAdjacentHTML("afterbegin",
       `<div class="announce-banner">${icon("lock")}<span class="grow"><b>${t("Account freeze hai")}</b> — ${t("Aap dekh sakte ho lekin message/post nahi bhej sakte.")}</span></div>`);
+  }
+  // Purana (strong rule se pehle bana) password: reminder banner.
+  // Hash se strength pata nahi chalti, isliye private flag +
+  // account ki umar se faisla hota hai (auth.js). Password
+  // badalte hi flag likh jata hai aur banner band ho jata hai.
+  if (ownPrivateLoaded && needsPasswordReminder(state.user, ownPrivate)) {
+    view.insertAdjacentHTML("afterbegin",
+      `<div class="announce-banner pw-reminder">${icon("lock")}<span class="grow"><b>${t("Apna password strong karo")}</b> — ${t("Tumhara password purane niyam se bana tha. Suraksha ke liye mazboot naya password rakho.")}</span><span class="pw-reminder-actions"><button class="btn btn-sm" data-pw-reminder>${t("Abhi change karo")}</button><button class="btn btn-sm btn-ghost" data-pw-later>${t("Do it later")}</button></span></div>`);
+    const pwBtn = $("[data-pw-reminder]", view);
+    if (pwBtn) pwBtn.onclick = () => openChangePassword();
+    const laterBtn = $("[data-pw-later]", view);
+    if (laterBtn) laterBtn.onclick = async () => {
+      // 7 din chup, phir halka reminder phir aayega.
+      const until = Date.now() + 7 * 24 * 60 * 60 * 1000;
+      ownPrivate.passwordReminderSnoozeUntil = until;
+      laterBtn.closest(".pw-reminder")?.remove();
+      try { await savePrivateState(state.user.uid, { passwordReminderSnoozeUntil: until }); }
+      catch (_) { /* is session me to chup rahega hi */ }
+    };
   }
   const banner = announcementBannerHTML();
   if (banner) {
