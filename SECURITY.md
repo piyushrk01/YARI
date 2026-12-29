@@ -474,3 +474,7 @@ To add true Firebase Cloud Messaging push later:
 
 - Message-batch rule checks were reduced (blocked list reads private state first; preview/rate-limit branches no longer repeat profile/maintenance checks). The main gate remains message creation (profile, banned/frozen, maintenance, membership, block, rate limit).
 - Older clients sending `keepForever: false`, no `mentions`, or `expiresAt: null` remain accepted alongside the current client shape.
+
+## v3.0.3 notes
+
+- The admin module is included in the atomic app-shell cache to prevent mixed old/new code on phones. It still executes only after admin login, contains no admin identity or secret, and all admin access remains enforced by Firestore rules and password re-authentication.

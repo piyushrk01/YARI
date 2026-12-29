@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v50";
+const SHELL_CACHE = "yari-shell-v51";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -69,10 +69,11 @@ const SHELL = [
   "./js/media-config.js",
   "./js/media.js",
   "./js/themes.js",
-  // admin.js shell me NAHI hai — sirf admin login par dynamic
-  // import se hamesha network se aata hai (cache me nahi padta,
-  // warna purane shell ke saath naya admin code mix ho jata).
-  // Normal user ke phone par admin code download hi nahi hota.
+  // admin.js shell ke saath atomic cache hota hai: phone par
+  // purana shell + naya admin code mix hone se panel generic
+  // error par ruk jata tha. File sirf admin login par execute
+  // hoti hai; isme admin ki pehchan/secret nahi hai.
+  "./js/admin.js",
   "./js/private-state.js",
   "./js/i18n.js",
   // Sirf English dictionary shell me hai (default language —
@@ -250,11 +251,8 @@ self.addEventListener("fetch", (event) => {
   // taaza file se ho.
   if (url.pathname.endsWith("/version.json")) return;
 
-  // admin.js kabhi kisi cache me NAHI: shell me hai hi nahi, aur
-  // yahan saaf mana hai taaki aage koi runtime-cache niyam use
-  // galti se pakad na le. Hamesha seedha network se aayega.
-  if (url.pathname.endsWith("/js/admin.js")) return;
-
+  // admin.js shell cache se hi aayega (neeche isShellFile) —
+  // purana shell + naya admin code mix nahi hoga.
   // Non-English dictionary: runtime cache-first. Cache me ho to
   // turant wahi do (offline bhi chalegi) aur peeche network se
   // taaza copy laakar cache badal do (agli baar nayi milegi).
@@ -309,8 +307,8 @@ self.addEventListener("fetch", (event) => {
   // Ab cache me fetch ke time kuch likha hi nahi jata: naya
   // version sirf naye SW ke install (addAll, poora ya kuch nahi)
   // + user ke Refresh (SKIP_WAITING) se aata hai.
-  // Shell se bahar ki same-origin file (admin.js…)
-  // seedha network se — cache me padkar mix nahi hogi.
+  // Shell se bahar ki same-origin file seedha network se —
+  // cache me padkar mix nahi hogi.
   const scopePath = new URL(self.registration.scope).pathname;
   const relPath = url.pathname.startsWith(scopePath)
     ? "./" + url.pathname.slice(scopePath.length) : "";

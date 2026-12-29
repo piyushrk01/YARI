@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.2
+- **Current version:** 3.0.3
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1163,3 +1163,9 @@ ask the repository owner.
 
 - Chat send works with older cached clients and new rules together; message batch uses fewer rule document accesses.
 - New app versions now apply automatically once, so an old cached client cannot stay mismatched with new rules.
+
+## Version 3.0.3 notes
+
+- Popups are compact and single at a time; the same success/error message is not repeated after an action, and generic error popups are limited to once in five minutes.
+- Retention warning text always uses full-width lines with actions below it, and the same expiry warning does not return after PDF download or dismissal.
+- Admin module is cached atomically with the app shell and retries once with a fresh versioned import, so an old phone cache cannot leave the Admin Panel on a generic error screen.
