@@ -15,7 +15,15 @@ import {
   clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
 } from "./history.js";
 import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, needsPasswordReminder, profileHasEmail, handleRedirectResult, buildSearchGrams } from "./auth.js";
-import { renderFriends, renderUserProfile } from "./friends.js";
+// friends.js / profile.js / appearance.js / install.js / snowfall.js
+// yahan static import NAHI hain — pehli screen (Home/Chats/login) ke
+// liye inki zaroorat nahi, isliye neeche lazy loader se tabhi aate
+// hain jab woh view/feature pehli baar khule (v2.5.0 speed).
+// Note: friends/appearance/install abhi bhi social/chat/auth ke
+// static import se eager graph me hain; main se hatane se unka
+// parse yahan dobara nahi hota aur aage woh split hon to ye
+// raasta pehle se lazy hai. Asli bachat profile (+uska
+// local-data/verification/snowfall) ki hai.
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
   refreshRoomHeader, isBlockedDM, convTitle, convTitleHTML,
@@ -27,7 +35,6 @@ import {
   renderNotifications, unreadNotifCount, onNotificationsSnapshot,
   updateAppBadge, resetSystemNotifications,
 } from "./notifications.js";
-import { renderProfile, renderSettings, openChangePassword } from "./profile.js";
 // admin.js yahan static import NAHI hai — wo sirf admin login par
 // dynamic import hota hai (neeche loadAdminModule), taaki normal
 // user ke phone par admin panel ka code download hi na ho.
@@ -41,9 +48,6 @@ import {
   ensureDeviceAllowed, renderDeviceLimitScreen, startDeviceHeartbeat,
   stopDeviceHeartbeat, watchOwnDevice,
 } from "./devices.js";
-import { installBannerHTML, bindInstall } from "./install.js";
-import { loadLocalProfileImages } from "./appearance.js";
-import { syncSnowfall } from "./snowfall.js";
 import {
   loadAndMigratePrivateState, privateStateRef, savePrivateState,
 } from "./private-state.js";
@@ -73,15 +77,135 @@ function renderAdminView(el) {
     });
 }
 
+// ---------- Lazy modules (pehli screen ke baad wale) ----------
+// Ek baar load hua module yaad rehta hai; fail ho to pending saaf
+// ho jata hai taaki dobara try ho sake (offline pehli baar).
+const lazyLoaded = {};
+const lazyPending = {};
+function loadLazy(key, loader) {
+  if (lazyLoaded[key]) return Promise.resolve(lazyLoaded[key]);
+  if (!lazyPending[key]) {
+    lazyPending[key] = loader()
+      .then((m) => { lazyLoaded[key] = m; return m; })
+      .catch((err) => { lazyPending[key] = null; throw err; });
+  }
+  return lazyPending[key];
+}
+const loadFriends = () => loadLazy("friends", () => import("./friends.js"));
+const loadProfile = () => loadLazy("profile", () => import("./profile.js"));
+const loadInstall = () => loadLazy("install", () => import("./install.js"));
+const loadAppearance = () =>
+  loadLazy("appearance", () => import("./appearance.js"));
+const loadSnowfall = () => loadLazy("snowfall", () => import("./snowfall.js"));
+
+// Lazy view wrapper:
+//  - Module pehle se load hai to SYNC render — renderView ka focus
+//    restore, scroll aur upar wale banner ka order purana jaisa
+//    rehta hai, snapshot re-render par flicker nahi.
+//  - Pehli baar "Load ho raha hai…" dikha kar async render; tab
+//    tak user dusre view par chala gaya ho (ya dusre user ki
+//    profile khul gayi ho) to purana render NAHI lagta.
+//  - Load fail ho to dostana error + "Dobara try karo" button.
+//  - Pehle async render ke baad ek sync renderView(true): jo
+//    banner (maintenance/frozen/password reminder) renderView ne
+//    placeholder par lagaye the, woh asal content ke upar sahi
+//    order me wapas aa jayein.
+function lazyView(viewId, key, loader, render, capture) {
+  const viewFn = (el) => {
+    const stillCurrent = capture
+      ? capture() : () => state.view === viewId;
+    const loaded = lazyLoaded[key];
+    if (loaded) { render(loaded, el); return; }
+    el.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
+    loadLazy(key, loader)
+      .then((m) => {
+        if (!stillCurrent() || !el.isConnected) return;
+        render(m, el);
+        if (stillCurrent()) renderView(true);
+      })
+      .catch((err) => {
+        if (!stillCurrent() || !el.isConnected) return;
+        el.innerHTML = `<div class="empty">
+          <div class="form-error">${esc(friendlyError(err))}</div>
+          <button type="button" class="btn btn-ghost" data-lazy-retry>${t("Dobara try karo")}</button>
+        </div>`;
+        const retry = $("[data-lazy-retry]", el);
+        if (retry) retry.onclick = () => viewFn(el);
+      });
+  };
+  return viewFn;
+}
+
+// Snowfall sirf blue-tick par chalta hai — module tabhi load ho
+// jab pehli baar ON chahiye. Band karna ho aur module load hi
+// nahi hua, to kuch karna hi nahi. Load hote-hote setting/logout
+// badal jaye to aakhri chahi hui haalat (snowfallWanted) lagegi.
+let snowfallWanted = false;
+function syncSnowfall(enabled) {
+  snowfallWanted = !!enabled;
+  const loaded = lazyLoaded.snowfall;
+  if (loaded) { loaded.syncSnowfall(snowfallWanted); return; }
+  if (!snowfallWanted) return;
+  loadSnowfall()
+    .then((m) => m.syncSnowfall(snowfallWanted))
+    .catch(() => { /* barf na gire to app par koi asar nahi */ });
+}
+
+// Home par install banner: module load ho to sync (re-render par
+// shift/flicker nahi), warna aate hi lagao — tab tak Home se
+// hat gaye hon ya banner pehle se ho to kuch mat karo.
+function insertInstallBanner(view) {
+  const apply = (m) => {
+    if (state.view !== "home" || !view.isConnected) return;
+    if (view.querySelector("[data-install-wrap]")) return;
+    const html = m.installBannerHTML({ dismissible: true });
+    if (html) {
+      view.insertAdjacentHTML("afterbegin", html);
+      m.bindInstall(view);
+    }
+  };
+  if (lazyLoaded.install) apply(lazyLoaded.install);
+  else loadInstall().then(apply).catch(() => { /* banner optional hai */ });
+}
+
+// App khulne ke baad browser khaali ho tab lazy views pehle se
+// taiyaar kar lo — tab tap par intezaar nahi. Pehle load ke
+// raaste me nahi aata (idle), data-saver par bilkul nahi.
+let lazyPrefetched = false;
+function prefetchLazyViews() {
+  if (lazyPrefetched) return;
+  lazyPrefetched = true;
+  if (navigator.connection?.saveData) return;
+  const run = () => {
+    loadProfile().catch(() => {});
+    loadFriends().catch(() => {});
+  };
+  if ("requestIdleCallback" in window) {
+    requestIdleCallback(run, { timeout: 5000 });
+  } else {
+    setTimeout(run, 2500);
+  }
+}
+
 const VIEWS = {
   home: renderHome,
   chats: renderChats,
-  friends: renderFriends,
+  friends: lazyView("friends", "friends", loadFriends,
+    (m, el) => m.renderFriends(el)),
   groups: renderGroups,
-  profile: renderProfile,
+  profile: lazyView("profile", "profile", loadProfile,
+    (m, el) => m.renderProfile(el)),
   // Dusre user ki profile: card/modal nahi, poori screen ka page.
-  user: (el) => renderUserProfile(el, state.profileUid),
-  settings: renderSettings,
+  // uid capture hota hai — load hote-hote dusri profile khul
+  // jaye to purani wali screen par nahi lagegi.
+  user: lazyView("user", "friends", loadFriends,
+    (m, el) => m.renderUserProfile(el, state.profileUid),
+    () => {
+      const uid = state.profileUid;
+      return () => state.view === "user" && state.profileUid === uid;
+    }),
+  settings: lazyView("settings", "profile", loadProfile,
+    (m, el) => m.renderSettings(el)),
   notifications: renderNotifications,
   admin: renderAdminView,
 };
@@ -289,6 +413,7 @@ function showApp() {
   restoreRoute(); // refresh ke baad wahi page/chat/profile
   renderShell();
   renderView();
+  prefetchLazyViews(); // idle me profile/friends taiyaar (ek baar)
 }
 
 // Refresh restore: pehli baar app khulne par yaad rakha route
@@ -864,7 +989,9 @@ function subscribeAll(uid) {
             }),
           ]);
           if (state.user?.uid !== uid) return;
-          loadLocalProfileImages(uid).then(() => rerender()).catch(() => {});
+          loadAppearance()
+            .then((m) => m.loadLocalProfileImages(uid))
+            .then(() => rerender()).catch(() => {});
           if (!gate.allowed) {
             showDeviceLimit(gate.devices);
             resolve();
@@ -1761,13 +1888,7 @@ function renderView(force = false) {
   (VIEWS[state.view] || renderHome)(view);
   // One-click install banner sirf Home par (band karne par is device
   // par kuch din nahi dikhta; installed ho to kabhi nahi dikhta).
-  if (state.view === "home") {
-    const installBanner = installBannerHTML({ dismissible: true });
-    if (installBanner) {
-      view.insertAdjacentHTML("afterbegin", installBanner);
-      bindInstall(view);
-    }
-  }
+  if (state.view === "home") insertInstallBanner(view);
   if (state.maintenance && !state.isAdmin) {
     view.insertAdjacentHTML("afterbegin",
       `<div class="announce-banner">${icon("settings")}<span class="grow"><b>${t("Maintenance chal raha hai")}</b> — ${t("App par kuch kaam ho raha hai, kuch cheezein thodi der ke liye slow ho sakti hain.")}</span></div>`);
@@ -1784,7 +1905,9 @@ function renderView(force = false) {
     view.insertAdjacentHTML("afterbegin",
       `<div class="announce-banner pw-reminder">${icon("lock")}<span class="grow"><b>${t("Apna password strong karo")}</b> — ${t("Tumhara password purane niyam se bana tha. Suraksha ke liye mazboot naya password rakho.")}</span><span class="pw-reminder-actions"><button class="btn btn-sm" data-pw-reminder>${t("Abhi change karo")}</button><button class="btn btn-sm btn-ghost" data-pw-later>${t("Do it later")}</button></span></div>`);
     const pwBtn = $("[data-pw-reminder]", view);
-    if (pwBtn) pwBtn.onclick = () => openChangePassword();
+    if (pwBtn) pwBtn.onclick = () => loadProfile()
+      .then((m) => m.openChangePassword())
+      .catch((err) => toast(friendlyError(err), true));
     const laterBtn = $("[data-pw-later]", view);
     if (laterBtn) laterBtn.onclick = async () => {
       // 7 din chup, phir halka reminder phir aayega.

@@ -5,16 +5,22 @@
 import { isPlaceholderConfig } from "./firebase-config.js";
 import { t, applyLanguage, getLanguage, loadLanguage } from "./i18n.js";
 import { initErrorSafety, showFatalError } from "./safety.js";
-import { initUpdateFlow } from "./update.js";
 
 // Error safety net sabse pehle: koi galti ho to blank screen nahi,
 // dostana message + Refresh button (data safe rehta hai).
 initErrorSafety();
 // Smooth update: naya version taiyaar ho to banner, reload sirf
 // user ke tap par (chat type karte waqt kabhi auto-reload nahi).
-// Update check startup ke raaste me na aaye — browser khaali ho tab.
-// Lekin page load ho chuka ho to turant shuru karo (update.js bhi
-// readyState dekh kar load ka intezaar nahi karta — race fix).
+// Update check startup ke raaste me na aaye — browser khaali ho tab,
+// aur update.js module bhi tabhi dynamic import ho (pehle load
+// ke eager graph se bahar). Lekin page load ho chuka ho to
+// turant shuru karo (update.js bhi readyState dekh kar load ka
+// intezaar nahi karta — race fix).
+function initUpdateFlow() {
+  import("./update.js")
+    .then((m) => m.initUpdateFlow())
+    .catch(() => { /* update check fail ho to app bina ruke chale */ });
+}
 if (document.readyState === "complete") initUpdateFlow();
 else if ("requestIdleCallback" in window) requestIdleCallback(() => initUpdateFlow(), { timeout: 3000 });
 else setTimeout(initUpdateFlow, 1200);

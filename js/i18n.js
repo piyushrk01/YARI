@@ -61,6 +61,21 @@ export function loadLanguage(id = current) {
   return dictLoading[lang];
 }
 
+// Non-English dictionary shell precache me nahi hai (SW runtime
+// cache me padti hai) — pehli baar offline hon to load fail
+// hokar Hinglish fallback dikhega. Internet wapas aate hi bina
+// refresh ke dictionary laakar screen sahi language me kar do.
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    if (current === "hinglish" || DICTS[current]) return;
+    loadLanguage(current).then(() => {
+      if (!DICTS[current]) return;
+      document.title = t("YARI — Doston ke liye private app");
+      listeners.forEach((fn) => { try { fn(current); } catch (_) { /* ignore */ } });
+    });
+  });
+}
+
 export function applyLanguage(id) {
   const next = normalizeLanguage(id);
   const changed = next !== current;

@@ -306,15 +306,48 @@ export function bindAutoGrow(el, maxPx = 168) {
 
 const TOAST_MAX = 3;
 const toastLastShown = new Map();
-export function toast(message, isError = false) {
+const errorToastTimes = []; // burst rok: ghumte hue alag-alag error bhi spam na karein
+export function toast(message, isError = false, opts = {}) {
   const root = $("#toast-root");
-  if (!root) return;
-  // Wahi error baar-baar na aaye: ek hi message 60 second me ek
-  // hi baar (listener retry loop popup spam karta tha).
-  const key = String(message);
+  if (!root || message === undefined || message === null || message === "") return;
   const now = Date.now();
-  if (isError && now - (toastLastShown.get(key) || 0) < 60000) return;
-  toastLastShown.set(key, now);
+  if (!opts.force) {
+    // Wahi error baar-baar na aaye: 60 second me ek hi baar
+    // (listener retry loop popup spam karta tha). Ginti badalne
+    // wala wahi message ("3 file nahi gayi" -> "4 file...") bhi
+    // ek hi maana jayega — ank ko # karke key banti hai.
+    // Offline ho to saare error ek hi bucket me: har listener
+    // apni bhasha me "internet check karo" bolkar popup ki
+    // baarish nahi karega (form ke andar wala error phir bhi
+    // dikhega, wo toast nahi hai).
+    const offline = typeof navigator !== "undefined"
+      && navigator.onLine === false;
+    const key = isError && offline
+      ? "__offline-error__"
+      : String(message).replace(/\d+/g, "#");
+    const windowMs = isError ? (offline ? 20000 : 60000) : 2000;
+    if (now - (toastLastShown.get(key) || 0) < windowMs) return;
+    if (isError) {
+      // Burst rok: 15 second me 4 se zyada error popup nahi,
+      // chahe har baar shabd alag hon (rotating listener error).
+      while (errorToastTimes.length && now - errorToastTimes[0] > 15000) {
+        errorToastTimes.shift();
+      }
+      if (errorToastTimes.length >= 4) return;
+      errorToastTimes.push(now);
+    }
+    toastLastShown.set(key, now);
+    // Map bina had ke na badhe (har naam/ginti wala message
+    // hamesha ke liye yaad rehta tha).
+    if (toastLastShown.size > 120) {
+      for (const [k, at] of toastLastShown) {
+        if (now - at > 60000) toastLastShown.delete(k);
+      }
+      while (toastLastShown.size > 200) {
+        toastLastShown.delete(toastLastShown.keys().next().value);
+      }
+    }
+  }
   // Wahi message pehle se dikh raha ho to dusra na lagao —
   // purane ko hata kar taaza wala dikhao (screen reader bhi
   // dobara sunega, stack bhi nahi badhega).
@@ -570,6 +603,7 @@ export function openMediaViewer(url, type, title = "", fileName = "", opts = {})
   }, { passive: false });
 }
 
+let lastNotifyWarnAt = 0;
 // In-app notification banata hai (dusre user ke liye).
 export async function notify(toUid, type, title, body, refId = "") {
   if (!toUid || toUid === state.user?.uid) return;
@@ -582,14 +616,32 @@ export async function notify(toUid, type, title, body, refId = "") {
       to: toUid, actorId: state.user.uid, type, title, body, refId,
       read: false, createdAt: serverTimestamp(),
     });
-  } catch (e) { console.warn("notification fail", e); }
+  } catch (e) {
+    // Offline/unavailable par har message ke saath console me
+    // ek hi chetaavni baar-baar nahi — minute me ek baar kaafi.
+    const now = Date.now();
+    if (now - lastNotifyWarnAt > 60000) {
+      lastNotifyWarnAt = now;
+      console.warn("notification fail", e?.code || e);
+    }
+  }
 }
 
 // Media (photo/video/voice/file) Cloudinary par original quality me
 // jata hai — upload/limits/download ke tools js/media.js me hain.
 
+const friendlyWarnLast = new Map();
+function warnFriendlyOnce(key, detail) {
+  const now = Date.now();
+  if (now - (friendlyWarnLast.get(key) || 0) < 60000) return;
+  friendlyWarnLast.set(key, now);
+  if (friendlyWarnLast.size > 60) friendlyWarnLast.clear();
+  console.warn("friendlyError:", detail);
+}
+
 export function friendlyError(err) {
-  const code = err?.code || "";
+  // Kuch SDK "firestore/unavailable" jaisa prefix jod dete hain.
+  const code = String(err?.code || "").replace(/^firestore\//, "");
   const map = {
     "auth/email-already-in-use": t("Is email se account pehle se bana hai. Login karo, ya password bhool gaye ho to reset karo."),
     "auth/invalid-credential": t("Username ya password galat hai. Dobara check karo."),
@@ -633,27 +685,54 @@ export function friendlyError(err) {
     "storage/quota-exceeded": t("Storage ki limit poori ho gayi. Admin se baat karo."),
     "storage/retry-limit-exceeded": t("Upload nahi ho paya. Internet check karke dobara try karo."),
     "storage/unknown": t("Upload nahi ho paya. Dobara try karo."),
+    "network-request-failed": t("Internet connection check karo aur dobara try karo."),
+    "internal": t("Kuch galat ho gaya. Dobara try karo."),
+    "unknown": t("Kuch galat ho gaya. Dobara try karo."),
+    "data-loss": t("Kuch galat ho gaya. Dobara try karo."),
+    "out-of-range": t("Kuch galat bhar diya hai. Dobara check karo."),
+    "unimplemented": t("Ye cheez abhi available nahi hai."),
+    "auth/timeout": t("Bahut der lag gayi. Internet check karke dobara try karo."),
+    "auth/network-timeout": t("Bahut der lag gayi. Internet check karke dobara try karo."),
   };
   if (map[code]) return map[code];
   // Code wala error SDK ka hai — uska raw English message user ko
   // kabhi mat dikhao (pehle err.message seedha leak hota tha).
   // Asli wajah console me rakho taaki debug ho sake.
   if (code) {
-    console.warn("friendlyError:", code, err?.message || err);
+    warnFriendlyOnce(code, `${code} ${err?.message || err}`);
     if (code.startsWith("auth/")) return t("Login me dikkat aayi. Dobara try karo.");
     if (code.startsWith("storage/")) return t("File ka kaam nahi ho paya. Dobara try karo.");
     return t("Kuch galat ho gaya. Dobara try karo.");
   }
+  // Browser ke apne error (mic/clipboard/share/storage): naam se
+  // pehchano, unka raw English message user ko kabhi mat dikhao.
+  const byName = {
+    NotAllowedError: t("Permission nahi mili. Browser settings me allow karke phir try karo."),
+    SecurityError: t("Permission nahi mili. Browser settings me allow karke phir try karo."),
+    AbortError: t("Kaam ruk gaya. Dobara try karo."),
+    QuotaExceededError: t("Phone me jagah kam hai. Kuch jagah khaali karke dobara try karo."),
+    NetworkError: t("Internet connection check karo aur dobara try karo."),
+    TimeoutError: t("Bahut der lag gayi. Internet check karke dobara try karo."),
+    InvalidStateError: t("Kuch galat ho gaya. Dobara try karo."),
+    NotFoundError: t("Ye cheez nahi mili. Shayad delete ho chuki hai."),
+  };
+  if (err?.name && byName[err.name]) return byName[err.name];
   const message = String(err?.message || err || "").trim();
   // Bina code ke app ke apne friendly message (t() wale) waise hi
   // dikhao, lekin JS/SDK ke raw English error aur andar ke
   // ALL_CAPS code user ko mat dikhao.
   const rawLeak = !message
     || /^[A-Z][A-Z0-9_]{2,}$/.test(message)
-    || /^(TypeError|ReferenceError|RangeError|SyntaxError|Firebase|AbortError|QuotaExceededError|Missing or insufficient|The operation|Network request failed|Failed to fetch|Load failed|Cannot |undefined is not|null is not)/.test(message)
+    // Andar ka ek-shabd wala code ("missing", "no-share") user
+    // ke liye koi matlab nahi rakhta — validation ke message
+    // hamesha poora vaakya hote hain, wo yahan nahi phanste.
+    || /^[A-Za-z][A-Za-z0-9_-]{1,40}$/.test(message)
+    || /^[A-Z][A-Z0-9_]{2,}: /.test(message)
+    || /^(TypeError|ReferenceError|RangeError|SyntaxError|Firebase|AbortError|QuotaExceededError|Missing or insufficient|The operation|The user|User denied|Document is not focused|ResizeObserver|Script error|ChunkLoadError|Loading chunk|Network request failed|Failed to fetch|Failed to load|Load failed|Cannot |undefined is not|null is not)/.test(message)
+    || /(is not a function|is not defined|Cannot read properties|Cannot set properties)/.test(message)
     || /firebase/i.test(message);
   if (rawLeak) {
-    if (message) console.warn("friendlyError:", message);
+    if (message) warnFriendlyOnce(message, message);
     return t("Kuch galat ho gaya. Dobara try karo.");
   }
   return message;
@@ -786,7 +865,7 @@ export async function shareYari() {
       await navigator.clipboard.writeText(`${text}\n${url}`);
       toast(t("Invite link copy ho gaya! Doston ko bhej do."));
     } catch (_) {
-      toast(url, true);
+      toast(url, true, { force: true });
     }
   }
 }

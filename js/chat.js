@@ -761,9 +761,16 @@ export async function openChatRoom(convId, opts = {}) {
   });
   // Refresh restore: ye chat route me yaad rakho.
   saveRoute({ chatId: convId });
-  drawRoomShell();
-  subscribeRoom();
-  markRead(conv);
+  try {
+    drawRoomShell();
+    subscribeRoom();
+  } catch (err) {
+    try { closeChatRoom({ keepHistory: true }); } catch (_) {}
+    state.activeChatId = null;
+    if (!opts.restore) toast(friendlyError(err), true);
+    return false;
+  }
+  markRead(conv).catch(() => {});
   return true;
 }
 
@@ -870,7 +877,7 @@ function drawRoomShell() {
       // Thoda ruk kar server search: har akshar par poora scan nahi.
       const convId = room.convId;
       room.searchTimer = setTimeout(() => {
-        if (room?.convId === convId) searchServerMessages(q);
+        if (room?.convId === convId) searchServerMessages(q).catch(() => {});
       }, 450);
     } else {
       room.serverSearch = null;
@@ -888,6 +895,10 @@ function drawRoomShell() {
     const near = holder.scrollHeight - holder.scrollTop - holder.clientHeight < 220;
     if (near) room.unreadBelow = 0;
     updateScrollDownBtn();
+    if (holder.scrollTop < 90 && room?.messagesLoaded
+        && !room.olderDone && !room.loadingOlder && !room.search) {
+      loadOlderMessages().catch(() => {});
+    }
   }, { passive: true });
   $("[data-attach]", el).onclick = openAttachMenu;
   $("[data-camera]", el).onclick = () => openAttachMenu("image/*");
@@ -907,7 +918,11 @@ function drawRoomShell() {
     autoGrow();
     syncSendMic();
     if (!room.editingId) { try { localStorage.setItem(draftKey(conv.id), input.value); } catch (_) {} }
-    sendTyping();
+    if (input.value.trim()) sendTyping();
+    else if (room.lastTypingSent) { room.lastTypingSent = 0; clearTyping(); }
+  });
+  input.addEventListener("blur", () => {
+    if (room?.lastTypingSent) { room.lastTypingSent = 0; clearTyping(); }
   });
   input.addEventListener("focus", () => {
     const holder = $("[data-messages]", el);
@@ -1012,7 +1027,7 @@ function subscribeRoom() {
     ].sort((x, y) => toMillis(x.createdAt) - toMillis(y.createdAt));
     if (branchLoaded.a) room.messagesLoaded = true;
     renderMessages();
-    markMessagesRead();
+    markMessagesRead().catch(() => {});
     return firstLoad;
   };
   let msgUnsubs = [];
@@ -1050,7 +1065,13 @@ function subscribeRoom() {
         if (key === "c") { branchLoaded.c = true; return; }
         room.messagesError = true;
         renderMessages();
-        if (msgRetries === 0) toast(friendlyError(err), true);
+        // Offline/server-unavailable par popup nahi: chat ke
+        // andar "load nahi hue, khud try hoga" dikh hi raha hai
+        // aur retry chal raha hai. Baaki asal galti ek baar.
+        const offlineErr = err?.code === "unavailable"
+          || err?.code === "deadline-exceeded"
+          || (typeof navigator !== "undefined" && navigator.onLine === false);
+        if (msgRetries === 0 && !offlineErr) toast(friendlyError(err), true);
         msgRetries += 1;
         msgRetry = setTimeout(startMsgListener, Math.min(30000, 2000 * msgRetries));
       }));
@@ -1071,6 +1092,15 @@ function subscribeRoom() {
     if (msgRetry) clearTimeout(msgRetry);
     msgUnsubs.forEach((u) => { try { u(); } catch (_) {} });
   });
+
+  const onVisible = () => {
+    if (document.visibilityState === "visible"
+        && room?.convId === convId) {
+      markMessagesRead().catch(() => {});
+    }
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  room.unsubs.push(() => document.removeEventListener("visibilitychange", onVisible));
 
   room.unsubs.push(onSnapshot(collection(db, "conversations", convId, "typing"), (snap) => {
     if (!room || room.convId !== convId) return;
@@ -1194,7 +1224,7 @@ async function markRead(conv) {
 async function markMessagesRead() {
   if (!room) return;
   const conv0 = currentConv();
-  if (conv0) markRead(conv0); // apni unread ginti saaf karna receipt nahi hai
+  if (conv0) markRead(conv0).catch(() => {}); // apni unread ginti saaf karna receipt nahi hai
   // Settings me read receipts band hon to dusre ko "padha gaya" (✓✓)
   // nahi dikhega — readBy me apna naam mat jodo.
   if (getSettings().chat.readReceipts === false) return;
@@ -1466,8 +1496,12 @@ function drawSelectBar() {
   $("[data-select-copy]", holder).onclick = async () => {
     const text = selectedMsgs().map((m) => m.text || "").filter(Boolean).join("\n");
     if (!text) { toast(t("Copy karne ke liye text nahi hai."), true); return; }
-    await navigator.clipboard.writeText(text).catch(() => {});
-    toast(t("Message copy ho gaya."));
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t("Message copy ho gaya."));
+    } catch (_) {
+      toast(t("Copy nahi hua — dobara try karo."), true);
+    }
     done();
   };
   $("[data-select-star]", holder).onclick = async () => {
@@ -1547,7 +1581,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
           : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>
         <span class="muted small" style="display:block;margin-top:4px">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</span>`;
     } else if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
+      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" decoding="async" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
     } else if (m.type === "video" && m.mediaUrl) {
       media = `<button type="button" class="msg-media-wrap" data-view-media="${esc(m.id)}" aria-label="${esc(t("Video"))}">
         <video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" playsinline preload="none" tabindex="-1"></video>
@@ -1900,7 +1934,8 @@ function renderMessages() {
         html: `<div class="day-chip-wrap" data-key="day-${esc(day)}"><span class="day-chip">${esc(label)}</span></div>` });
     }
     const html = messageHTML(m, conv,
-      room.renderedIds && !room.renderedIds.has(m.id),
+      !!(room.renderedIds && !room.renderedIds.has(m.id)
+        && i >= msgs.length - 2),
       { first: !sameGroup(msgs[i - 1], m), last: !sameGroup(m, msgs[i + 1]) });
     if (html) items.push({ key: `msg-${m.id}`, html });
   });
@@ -1955,7 +1990,12 @@ function renderMessages() {
       if (e.target.closest("a, button, video, audio, input, textarea, select")) return;
       startX = e.clientX; startY = e.clientY; dragging = true; swiped = false;
       pressTimer = setTimeout(() => {
-        if (dragging && !swiped) { swiped = true; openMessageMenu(id); }
+        if (dragging && !swiped) {
+          swiped = true;
+          room.suppressTap = { id, at: Date.now() };
+          navigator.vibrate?.(12);
+          openMessageMenu(id);
+        }
       }, 480);
     });
     b.addEventListener("pointermove", (e) => {
@@ -1985,7 +2025,10 @@ function renderMessages() {
       const dx = e.clientX - startX;
       const wasSwipe = dragging && dx >= 56;
       endGesture();
-      if (wasSwipe) handleMessageAction("reply", id);
+      if (wasSwipe) {
+        room.suppressTap = { id, at: Date.now() };
+        handleMessageAction("reply", id);
+      }
     });
     b.addEventListener("pointercancel", endGesture);
     b.addEventListener("contextmenu", (e) => {
@@ -1994,13 +2037,36 @@ function renderMessages() {
     });
     b.onclick = (e) => {
       if (e.target.closest("a, button, video, audio, input, textarea, select")) return;
+      // Swipe-reply / long-press ke baad aane wala click menu
+      // dobara na khole.
+      if (room.suppressTap?.id === id
+          && Date.now() - room.suppressTap.at < 700) return;
       if (room.selected?.size) {
         if (room.selected.has(id)) room.selected.delete(id);
         else room.selected.add(id);
         drawSelectBar(); renderMessages();
         return;
       }
-      openMessageMenu(id);
+      const now = Date.now();
+      if (room.lastTapMsgId === id && now - (room.lastTapAt || 0) < 320) {
+        room.lastTapMsgId = null;
+        clearTimeout(room.tapMenuTimer);
+        const m = findRoomMessage(id);
+        if (m && !m.deletedEveryone) {
+          navigator.vibrate?.(12);
+          handleMessageAction("react", id, "❤️");
+        }
+        return;
+      }
+      room.lastTapMsgId = id;
+      room.lastTapAt = now;
+      clearTimeout(room.tapMenuTimer);
+      room.tapMenuTimer = setTimeout(() => {
+        if (room?.lastTapMsgId === id) {
+          room.lastTapMsgId = null;
+          openMessageMenu(id);
+        }
+      }, 300);
     };
   });
   $$("[data-reaction-pill]", holder).forEach((b) => {
@@ -2024,6 +2090,18 @@ function renderMessages() {
     audio.onended = () => {
       btn.innerHTML = icon("play");
       if (progress) progress.style.width = "0%";
+      if (timeEl) timeEl.textContent = fmtDuration(audio.duration || 0);
+    };
+    audio.onpause = () => { btn.innerHTML = icon("play"); };
+    const wave = wrap.querySelector(".voice-wave");
+    if (wave) wave.onclick = (e) => {
+      e.stopPropagation();
+      if (!audio.duration) return;
+      const rect = wave.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0,
+        (e.clientX - rect.left) / rect.width));
+      audio.currentTime = ratio * audio.duration;
+      if (progress) progress.style.width = `${ratio * 100}%`;
     };
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -2061,8 +2139,18 @@ function renderMessages() {
   $$("[data-poll-vote]", holder).forEach((btn) => {
     btn.onclick = () => votePoll(btn.dataset.pollVote, Number(btn.dataset.option));
   });
-  if (nearBottom || room.messages.at(-1)?.senderId === state.user.uid) {
-    holder.scrollTop = holder.scrollHeight;
+  const lastMsg = room.messages.at(-1);
+  const newLast = lastMsg && room.lastSeenMsgId !== lastMsg.id;
+  if (lastMsg) room.lastSeenMsgId = lastMsg.id;
+  if (nearBottom || lastMsg?.senderId === state.user.uid) {
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)").matches;
+    if (newLast && prevHeight > 0 && !q && !reduceMotion
+        && holder.scrollHeight > holder.clientHeight) {
+      holder.scrollTo({ top: holder.scrollHeight, behavior: "smooth" });
+    } else {
+      holder.scrollTop = holder.scrollHeight;
+    }
   } else if (prevHeight > 0) {
     // Upar purane messages padh rahe ho to jagah bani rahe —
     // naya message aane par screen uchhle nahi.
@@ -2114,7 +2202,7 @@ async function loadOlderMessages() {
 async function handleMessageAction(action, id, emoji) {
   const conv = currentConv();
   const m = findRoomMessage(id);
-  if (!m) return;
+  if (!conv || !m) return;
   const msgRef = doc(db, "conversations", conv.id, "messages", id);
   try {
     if (action === "reply") {
@@ -2136,6 +2224,7 @@ async function handleMessageAction(action, id, emoji) {
       if (next) m.reactions[state.user.uid] = next;
       else delete m.reactions[state.user.uid];
       room.actionId = null; renderMessages();
+      navigator.vibrate?.(10);
       try {
         await updateDoc(msgRef, {
           [`reactions.${state.user.uid}`]: next || deleteField(),
@@ -2209,6 +2298,7 @@ async function handleMessageAction(action, id, emoji) {
 }
 
 function drawContextBar() {
+  if (!room) return;
   const holder = $("[data-context-bar]", $("#chat-room"));
   if (!holder) return;
   if (room.editingId) {
@@ -2238,6 +2328,7 @@ async function handleSend() {
   if (!room || sendingText) return;
   const conv = currentConv();
   const input = $("[data-input]", $("#chat-room"));
+  if (!conv || !input) return;
   const text = input.value.trim();
   if (!text) return;
   sendingText = true;
@@ -2248,6 +2339,7 @@ async function handleSend() {
   // (agar user ne tab tak kuch aur na likha ho).
   const editingId = room.editingId;
   const replyTo = room.replyTo;
+  const hadFocus = document.activeElement === input;
   input.value = "";
   fitAutoGrow(input, 168);
   room.syncSendMic?.();
@@ -2273,6 +2365,9 @@ async function handleSend() {
     sendingText = false;
     if (sendBtn) sendBtn.disabled = false;
     room?.syncSendMic?.();
+    if (hadFocus && input.isConnected) {
+      input.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -2331,7 +2426,7 @@ function confirmAndSendFiles(files) {
   let valid;
   try {
     valid = files.map((f) => ({ file: f, kind: validateFile(f) }));
-  } catch (err) { toast(err.message, true); return; }
+  } catch (err) { toast(friendlyError(err), true); return; }
   const previews = valid.map(({ file, kind }) => {
     const url = URL.createObjectURL(file);
     if (kind === "photo") return `<img src="${url}" alt="" />`;
@@ -2363,6 +2458,7 @@ function confirmAndSendFiles(files) {
 
 async function uploadAndSend(valid, caption, viewOnce = false) {
   const conv = currentConv();
+  const replyTo = room?.replyTo || null;
   const holder = $("[data-upload]", $("#chat-room"));
   // Turant local preview ke saath progress — user ko photo/video
   // dikhta rahe aur % bhi sahi chale, khaali bar na dikhe.
@@ -2415,7 +2511,7 @@ async function uploadAndSend(valid, caption, viewOnce = false) {
         mediaFormat: up.format, duration: up.duration || 0,
         fileName: up.fileName, fileSize: up.bytes,
         viewOnce: viewOnce && i === 0,
-        replyTo: i === 0 ? room.replyTo : null,
+        replyTo: i === 0 ? replyTo : null,
       });
       sentCount += 1;
     }
@@ -2423,13 +2519,13 @@ async function uploadAndSend(valid, caption, viewOnce = false) {
       if (sentCount > 0) {
         toast(t("{sent} file bhej di, baaki nahi gayi. Dobara sirf baaki bhejo — bheji hui dobara mat bhejo.",
           { sent: sentCount }), true);
-        room.replyTo = null;
+        if (room) room.replyTo = null;
         drawContextBar();
         return;
       }
       throw err;
     }
-    room.replyTo = null;
+    if (room) room.replyTo = null;
     drawContextBar();
     toast(t("Bhej diya — original quality me!"));
   } catch (err) {
@@ -2461,7 +2557,14 @@ export async function startVoiceRecording() {
   const chunks = [];
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
     .find((t) => MediaRecorder.isTypeSupported(t)) || "";
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  let rec;
+  try {
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  } catch (_) {
+    stream.getTracks().forEach((t) => t.stop());
+    toast(t("Is browser me voice record nahi ho sakta. Chrome me khol kar try karo."), true);
+    return;
+  }
   const startedAt = Date.now();
   recorder = { rec, stream, chunks, startedAt, cancelled: false };
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
@@ -2494,9 +2597,9 @@ export async function startVoiceRecording() {
         mediaResourceType: up.resourceType, mediaFormat: up.format,
         duration: up.duration || duration,
         fileName: up.fileName, fileSize: up.bytes,
-        replyTo: room.replyTo,
+        replyTo: room?.replyTo || null,
       });
-      room.replyTo = null;
+      if (room) room.replyTo = null;
       drawContextBar();
       if (holder) holder.innerHTML = "";
       toast(t("Voice message bhej diya!"));
@@ -2506,7 +2609,14 @@ export async function startVoiceRecording() {
       if (holder) holder.innerHTML = "";
     }
   };
-  rec.start();
+  try {
+    rec.start();
+  } catch (_) {
+    recorder = null;
+    stream.getTracks().forEach((t) => t.stop());
+    toast(t("Voice record shuru nahi ho paya. Dobara try karo."), true);
+    return;
+  }
   openRecordingUI(startedAt);
 }
 
@@ -2572,9 +2682,9 @@ export function openPollComposer() {
       await sendMessage(currentConv(), {
         type: "poll",
         poll: { question, options, votes: {} },
-        replyTo: room.replyTo,
+        replyTo: room?.replyTo || null,
       });
-      room.replyTo = null;
+      if (room) room.replyTo = null;
       drawContextBar();
       close();
       toast(t("Poll bhej diya!"));
@@ -2948,10 +3058,18 @@ function bindCommonInfoRows(root, conv, close) {
     });
   });
   const bright = root.querySelector("[data-wallpaper-brightness]");
-  if (bright) bright.oninput = async () => {
-    document.documentElement.style.setProperty("--wallpaper-brightness", String(Number(bright.value) / 100));
-    await updateSettings(state.user.uid, { appearance: { wallpaperBrightness: Number(bright.value) } });
-  };
+  if (bright) {
+    let brightTimer = null;
+    bright.oninput = () => {
+      document.documentElement.style.setProperty("--wallpaper-brightness", String(Number(bright.value) / 100));
+      clearTimeout(brightTimer);
+      brightTimer = setTimeout(() => {
+        updateSettings(state.user.uid,
+          { appearance: { wallpaperBrightness: Number(bright.value) } })
+          .catch((err) => toast(friendlyError(err), true));
+      }, 400);
+    };
+  }
   on("starred", () => { close(); openStarredMessages(); });
   on("clear-chat", async () => {
     if (await confirmModal(t("Chat saaf karo?"),
@@ -2996,13 +3114,15 @@ function openChatInfo() {
     bindCommonInfoRows(root, conv, close);
     $("[data-act='mute']", root).onclick = async () => { await toggleMute(conv); close(); };
     $("[data-act='block']", root).onclick = async () => {
-      const { blockUser, unblockUser } = await import("./friends.js");
-      if (blocked) await unblockUser(convOtherUid(conv));
-      else if (await confirmModal(t("Block karo?"), t("Ye user aapko message nahi bhej payega."), t("Block karo"))) {
-        await blockUser(convOtherUid(conv));
-      }
-      close();
-      refreshRoomHeader();
+      try {
+        const { blockUser, unblockUser } = await import("./friends.js");
+        if (blocked) await unblockUser(convOtherUid(conv));
+        else if (await confirmModal(t("Block karo?"), t("Ye user aapko message nahi bhej payega."), t("Block karo"))) {
+          await blockUser(convOtherUid(conv));
+        } else return;
+        close();
+        refreshRoomHeader();
+      } catch (err) { toast(friendlyError(err), true); }
     };
     return;
   }

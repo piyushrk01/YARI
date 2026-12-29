@@ -82,7 +82,7 @@ function applyUpdate() {
   hideBanner();
   const waiting = registration?.waiting;
   if (waiting) {
-    waiting.postMessage({ type: "SKIP_WAITING" });
+    try { waiting.postMessage({ type: "SKIP_WAITING" }); } catch (_) {}
     setTimeout(() => location.reload(), 3000);
   } else {
     location.reload();
@@ -114,7 +114,8 @@ async function checkForUpdate() {
     hideBanner();
     updateReady = false;
     if (registration?.waiting && !reloading) {
-      registration.waiting.postMessage({ type: "SKIP_WAITING" });
+      try { registration.waiting.postMessage({ type: "SKIP_WAITING" }); }
+      catch (_) { /* worker ja chuka — banner/reload kuch nahi */ }
     }
     return;
   }
@@ -148,13 +149,13 @@ export function initUpdateFlow() {
     }
     // Waiting worker akela banner ki wajah nahi hai — pehle live
     // version se pakka karo ki sach me naya version hai.
-    checkForUpdate();
+    checkForUpdate().catch(() => {});
     registration.addEventListener("updatefound", () => {
       const worker = registration.installing;
       if (!worker) return;
       worker.addEventListener("statechange", () => {
         if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          checkForUpdate();
+          checkForUpdate().catch(() => {});
         }
       });
     });
@@ -166,7 +167,7 @@ export function initUpdateFlow() {
       if (Date.now() - lastCheck < 5 * 60 * 1000) return;
       lastCheck = Date.now();
       registration?.update().catch(() => {});
-      checkForUpdate();
+      checkForUpdate().catch(() => {});
     });
   };
 
@@ -174,8 +175,8 @@ export function initUpdateFlow() {
   // window "load" ho chuka ho sakta hai, aur load listener kabhi
   // chalega hi nahi (SW register hi nahi hota tha). Load ho chuka
   // ho to turant register karo, warna load ka intezaar karo.
-  if (document.readyState === "complete") startRegistration();
-  else window.addEventListener("load", startRegistration, { once: true });
+  if (document.readyState === "complete") startRegistration().catch(() => {});
+  else window.addEventListener("load", () => startRegistration().catch(() => {}), { once: true });
 }
 
 export function isUpdateReady() { return updateReady; }

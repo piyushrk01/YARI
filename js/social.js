@@ -317,7 +317,7 @@ export function openStoryComposer() {
     }
     try { await checkStoryFile(file); }
     catch (err) {
-      errBox.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+      errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
       fileInput.value = "";
     }
   };
@@ -1252,7 +1252,7 @@ export function bindFeedComposer(root) {
     input.onchange = () => {
       const file = input.files[0];
       if (!file) return;
-      try { validateFile(file); } catch (err) { toast(err.message, true); return; }
+      try { validateFile(file); } catch (err) { toast(friendlyError(err), true); return; }
       clearComposerFile(); // purani file ka ObjectURL revoke (#48)
       composerFile = file;
       paintComposerPreview(root);
@@ -1271,7 +1271,7 @@ export function bindFeedComposer(root) {
       const isVideo = !!composerFile && mediaKind(composerFile) === "video";
       const check = postLimitCheck(await myPostsThisWeek(true), isVideo);
       if (!check.ok) {
-        toast(check.message, true);
+        toast(friendlyError(check.message), true);
         submit.disabled = false;
         return;
       }
@@ -1529,7 +1529,7 @@ export function openPostFromNotification(postId, openComments = false) {
       const snap = await getDoc(doc(db, "posts", postId));
       if (!snap.exists()) throw new Error("missing");
       const post = { id: snap.id, ...snap.data() };
-      if (post.authorId) state.ensureUsers?.([post.authorId]);
+      if (post.authorId) state.ensureUsers?.([post.authorId])?.catch?.(() => {});
       if (!state.posts.some((p) => p.id === postId)) {
         state.posts = [post, ...state.posts];
       }
@@ -1773,7 +1773,11 @@ export function bindFeed(root) {
   if (moreBtn) moreBtn.onclick = () => {
     moreBtn.disabled = true;
     moreBtn.textContent = t("Load ho raha hai…");
-    state.loadMoreFeed?.();
+    Promise.resolve(state.loadMoreFeed?.()).catch((err) => {
+      toast(friendlyError(err), true);
+      moreBtn.disabled = false;
+      moreBtn.textContent = t("Aur posts dikhao");
+    });
   };
   $$("[data-author]", root).forEach((b) => b.onclick = () => openUserProfile(b.dataset.author));
   // Media tap: ek tap = photo badi dekho (purana kaam), double
@@ -2079,6 +2083,10 @@ function toggleComments(postId, root) {
     }
   }, (err) => {
     if (!listEl.isConnected) { closeCommentListener(postId); return; }
+    // Pehle se load comments error par gayab na hon (offline
+    // jhatke par poori list mit jati thi) — wahi dikhte rahein,
+    // band karke dobara kholne par listener phir lagega.
+    if (latestComments.length) return;
     listEl.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
   });
   commentUnsubs.set(postId, unsub);

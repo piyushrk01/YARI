@@ -612,7 +612,11 @@ export async function loginWithGoogle() {
     // + onAuthStateChanged sambhal lenge.
     if (err.code === "auth/popup-blocked"
         || err.code === "auth/operation-not-supported-in-this-environment") {
-      await signInWithRedirect(auth, provider);
+      try {
+        await signInWithRedirect(auth, provider);
+      } catch (err2) {
+        throw new Error(await authErrorMessage(err2));
+      }
       return null;
     }
     throw new Error(await authErrorMessage(err));
@@ -625,6 +629,10 @@ export async function handleRedirectResult() {
   try {
     await getRedirectResult(auth);
   } catch (err) {
+    // User ne khud Google window band ki thi — page khulte hi
+    // usi baat ka popup mat dikhao.
+    if (["auth/popup-closed-by-user", "auth/cancelled-popup-request",
+      "auth/user-cancelled"].includes(err?.code)) return;
     toast(await authErrorMessage(err), true);
   }
 }
@@ -1023,14 +1031,22 @@ export async function deleteOwnAccount({ password = "" } = {}) {
   batch.delete(privateStateRef(uid));
   batch.delete(doc(db, "users", uid, "details", "profile"));
   batch.delete(doc(db, "users", uid));
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    throw new Error(friendlyError(err));
+  }
 
   try {
     await deleteUser(user);
   } catch (err) {
     if (err?.code === "auth/requires-recent-login") {
-      await reauth();
-      await deleteUser(user);
+      try {
+        await reauth();
+        await deleteUser(user);
+      } catch (err2) {
+        throw new Error(friendlyError(err2));
+      }
     } else {
       throw new Error(friendlyError(err));
     }
@@ -1071,7 +1087,7 @@ export function renderAccountSecuritySection(el, { onDeleted } = {}) {
     try {
       await sendVerificationEmail();
       toast(t("Verification email bhej diya gaya hai. Inbox aur spam folder check karo."));
-    } catch (err) { toast(err.message, true); verifyBtn.disabled = false; }
+    } catch (err) { toast(friendlyError(err), true); verifyBtn.disabled = false; }
   };
   const deleteBtn = el.querySelector("[data-delete-account]");
   deleteBtn.onclick = async () => {
@@ -1090,7 +1106,7 @@ export function renderAccountSecuritySection(el, { onDeleted } = {}) {
       toast(t("Account delete ho gaya."));
       if (onDeleted) onDeleted();
     } catch (err) {
-      toast(err.message, true);
+      toast(friendlyError(err), true);
       e.target.disabled = false;
     }
   };
@@ -1157,7 +1173,11 @@ function bindLanguagePicker(root, redraw) {
   root.querySelectorAll("[data-lang]").forEach((b) => {
     b.onclick = async () => {
       if (b.dataset.lang === getLanguage()) return;
-      await updateSettings(null, { language: b.dataset.lang });
+      try {
+        await updateSettings(null, { language: b.dataset.lang });
+      } catch (err) {
+        toast(friendlyError(err), true);
+      }
       redraw();
     };
   });
@@ -1335,7 +1355,7 @@ export function renderAuthScreen() {
         root.querySelector("[data-forgot-panel]").hidden = true;
         forgotBtn?.setAttribute("aria-expanded", "false");
       } catch (err) {
-        showError(err.message);
+        showError(friendlyError(err));
       } finally {
         forgotSend.disabled = false;
       }
@@ -1351,7 +1371,7 @@ export function renderAuthScreen() {
         // Naya user ho to profile-setup, purana ho to seedha app —
         // onAuthStateChanged (main.js) sambhalega.
       } catch (err) {
-        showError(err.message);
+        showError(friendlyError(err));
         googleBtn.disabled = false;
       }
     };
@@ -1392,7 +1412,7 @@ export function renderAuthScreen() {
         authUi.values = {}; // password memory me mat rakho
         // Baaki ka kaam onAuthStateChanged sambhalega (main.js).
       } catch (err) {
-        showError(err.message);
+        showError(friendlyError(err));
         submit.disabled = false;
         submit.textContent = submitLabel;
       }
@@ -1519,7 +1539,7 @@ export function renderProfileSetup(user) {
         toast(t("Profile ban gaya. YARI me swagat hai!"));
         // Profile doc ka snapshot aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
         submit.disabled = false;
         submit.textContent = t("Profile banao aur shuru karo");
       }
@@ -1610,7 +1630,7 @@ export function renderAddEmailScreen(user) {
         toast(result.warning || t("Email save ho gaya. YARI me swagat hai!"), !!result.warning);
         // Profile snapshot me email aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
         submit.disabled = false;
         submit.textContent = t("Email save karo aur app kholo");
       }
@@ -1688,7 +1708,7 @@ export function renderSetPasswordScreen(user, onDone) {
         toast(t("Password set ho gaya. Ab Google se bhi aur email + password se bhi login kar sakte ho."));
         if (onDone) onDone();
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
         submit.disabled = false;
         submit.textContent = t("Password set karo aur app kholo");
       }

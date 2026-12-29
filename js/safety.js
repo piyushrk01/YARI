@@ -73,15 +73,34 @@ function onFatal() {
   showFatalError();
 }
 
+// Ye galtiyan asal toot-phoot nahi hain: offline/server ka
+// jhatka, user ka khud band kiya popup, browser ki jaani-pehchani
+// ResizeObserver chetaavni. In par na console.error, na popup,
+// na fatal screen — app cache se chalta rehta hai aur asal
+// kaam wali jagah apna friendly message khud dikhati hai.
+function isBenignError(err) {
+  if (!err) return true;
+  const code = String(err.code || "");
+  if (["unavailable", "deadline-exceeded", "cancelled",
+    "auth/network-request-failed", "auth/popup-closed-by-user",
+    "auth/cancelled-popup-request", "auth/user-cancelled",
+  ].includes(code)) return true;
+  if (err.name === "AbortError") return true;
+  const message = String(err.message || err || "");
+  return /ResizeObserver loop/.test(message);
+}
+
 export function initErrorSafety() {
   window.addEventListener("error", (event) => {
     // Resource load errors (img/script) par app nahi rokna.
     if (event.target && event.target !== window) return;
+    if (isBenignError(event.error || event.message)) return;
     console.error("YARI error:", event.error || event.message);
     if (!bootDone || appLooksBlank()) onFatal();
     else toastThrottled();
   }, true);
   window.addEventListener("unhandledrejection", (event) => {
+    if (isBenignError(event.reason)) return;
     console.error("YARI unhandled rejection:", event.reason);
     if (!bootDone || appLooksBlank()) onFatal();
     else toastThrottled();
@@ -90,9 +109,12 @@ export function initErrorSafety() {
 
 function toastThrottled() {
   if (Date.now() - lastToastAt < 15000) return;
-  lastToastAt = Date.now();
   const root = document.getElementById("toast-root");
   if (!root) return;
+  // Koi toast pehle se dikh raha ho (asal kaam wali jagah ne
+  // friendly message diya hoga) to upar dusra popup nahi.
+  if (root.querySelector(".toast")) return;
+  lastToastAt = Date.now();
   const el = document.createElement("div");
   el.className = "toast error";
   el.textContent = t("Kuch gadbad ho gayi, lekin app chal raha hai. Dikkat rahe to refresh kar lo.");
