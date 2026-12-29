@@ -29,7 +29,8 @@ import {
   refreshRoomHeader, isBlockedDM, convTitle, convTitleHTML,
 } from "./chat.js";
 import {
-  renderHome, sweepExpiredStories, openPostFromNotification, postDraftKey,
+  renderHome, sweepExpiredStories, healOwnStoryAudience,
+  openPostFromNotification, postDraftKey,
 } from "./social.js";
 import {
   renderNotifications, unreadNotifCount, onNotificationsSnapshot,
@@ -67,7 +68,7 @@ function loadAdminModule() {
       // Phone par purana HTTP/SW cache kabhi-kabhi aadha-purana
       // module de deta tha aur panel sirf generic error dikhata
       // tha. Ek baar version-wala fresh import khud try karo.
-      .catch(() => import("./admin.js?v=3.0.4"))
+      .catch(() => import("./admin.js?v=3.0.6"))
       .catch((err) => {
         adminModule = null; // offline fail ho to dobara koshish ho sake
         throw err;
@@ -613,6 +614,27 @@ function dataChanged(key, data) {
   lastDataSig.set(key, sig);
   return true;
 }
+// v3.0.5: like/comment-count badle to sirf wahi button/count
+// patch karo — poora feed dobara banne se post blink karti thi
+// (photo dobara load) aur khule comments band ho jate the.
+function paintPostCounts(posts) {
+  for (const post of posts || []) {
+    const liked = (post.likes || []).includes(state.user?.uid);
+    document.querySelectorAll(
+      `[data-post-like="${CSS.escape(post.id)}"]`).forEach((b) => {
+      b.classList.toggle("liked", liked);
+      b.setAttribute("aria-pressed", String(liked));
+      const c = b.querySelector("[data-like-count]");
+      if (c) c.textContent = (post.likes || []).length
+        ? String(post.likes.length) : "";
+    });
+    document.querySelectorAll(
+      `[data-post-comments="${CSS.escape(post.id)}"] [data-comment-count]`)
+      .forEach((c) => {
+        c.textContent = post.commentCount ? String(post.commentCount) : "";
+      });
+  }
+}
 // Presence sirf dot/chip par lagao — poori screen dobara nahi.
 function paintPresence() {
   document.querySelectorAll("[data-presence-uid]").forEach((el) => {
@@ -1106,11 +1128,18 @@ function subscribeAll(uid) {
     // Saare users ka listener NAHI hai (#21) — dost live
     // (syncFriendListeners), baaki on-demand/search se.
 
-    // Dosti
+    // Dosti badle to story ke dost-author listener taaza chunk
+    // ke saath dobara lagen (neeche stories section set karta hai).
+    let restartStoryListeners = null;
     sub(query(collection(db, "friendships"), where("users", "array-contains", uid), limit(500)), (snap) => {
+      const prevFriends = [...state.friends].sort().join(",");
       state.friends = new Set(
         snap.docs.flatMap((d) => asArray(d.data().users)).filter((u) => u !== uid));
       syncFriendListeners();
+      if (restartStoryListeners
+          && prevFriends !== [...state.friends].sort().join(",")) {
+        restartStoryListeners();
+      }
       if (dataChanged("friends", [...state.friends].sort())) rerender();
     });
 
@@ -1160,6 +1189,8 @@ function subscribeAll(uid) {
     let audiencePosts = [];
     let publicPosts = [];
     const mergePosts = () => {
+      const prevPosts = state.posts;
+      const prevHasMore = state.feedHasMore;
       const byId = new Map();
       for (const post of [...audiencePosts, ...publicPosts]) byId.set(post.id, post);
       const merged = [...byId.values()].sort(byNewest);
@@ -1169,8 +1200,23 @@ function subscribeAll(uid) {
           || audiencePosts.length >= feedLimit
           || publicPosts.length >= feedLimit);
       ensureUsers(state.posts.map((p) => p.authorId));
-      if (dataChanged("posts", state.posts)
-          || dataChanged("feedHasMore", state.feedHasMore)) rerender();
+      // Sirf likes/commentCount badle hon (wahi posts, wahi kram)
+      // to rerender NAHI — sirf count patch, warna like par post
+      // blink karti thi.
+      const shape = (list) => (list || []).map((p) => [
+        p.id, toMillis(p.createdAt), p.authorId, p.visibility || "",
+        (p.text || "").length, (p.mediaUrl || "").length,
+        (p.photos || []).length, p.hideCounts ? 1 : 0,
+        p.adminPinned ? 1 : 0, p.featuredUntil ? 1 : 0,
+      ].join(":")).join("|");
+      const onlyCounts = prevPosts.length > 0
+        && prevHasMore === state.feedHasMore
+        && shape(prevPosts) === shape(state.posts);
+      const changed = dataChanged("posts", state.posts)
+        || dataChanged("feedHasMore", state.feedHasMore);
+      if (!changed) return;
+      if (onlyCounts) paintPostCounts(state.posts);
+      else rerender();
     };
     const startFeedListeners = () => {
       feedListenerStoppers.forEach((stop) => stop());
@@ -1225,13 +1271,16 @@ function subscribeAll(uid) {
     let publicStories = [];
     let audienceLegacyStories = [];
     let publicLegacyStories = [];
+    let friendStoryChunks = [];
     const mergeStories = () => {
       const byId = new Map();
       for (const st of [...audienceStories, ...publicStories,
-        ...audienceLegacyStories, ...publicLegacyStories]) {
+        ...audienceLegacyStories, ...publicLegacyStories,
+        ...friendStoryChunks.flat()]) {
         byId.set(st.id, st);
       }
       state.stories = sweepExpiredStories([...byId.values()].sort(byNewest));
+      healOwnStoryAudience(state.stories);
       ensureUsers(state.stories.map((s) => s.authorId));
       if (dataChanged("stories", state.stories)) rerender();
     };
@@ -1252,7 +1301,26 @@ function subscribeAll(uid) {
           normalizeStory({ id: d.id, ...d.data() })));
         mergeStories();
       };
+      // v3.0.6: doston ki friends-story seedha author se bhi
+      // lao — story lagte samay audience me dost chhoot gaya ho
+      // to bhi use dikhegi (rules areFriends se ijazat dete
+      // hain). Private story is query me aati hi nahi
+      // (visibility == friends bandha hai), isliye query-poison
+      // nahi. Expiry client par filter/sweep hota hai.
+      const friendIds = [...state.friends].slice(0, 90);
+      const chunks = [];
+      for (let i = 0; i < friendIds.length; i += 30) {
+        chunks.push(friendIds.slice(i, i + 30));
+      }
+      friendStoryChunks = chunks.map((_, i) => friendStoryChunks[i] || []);
+      const friendSubs = chunks.map((chunk, i) => sub(
+        query(collection(db, "stories"),
+          where("visibility", "==", "friends"),
+          where("authorId", "in", chunk), limit(100)),
+        fill((v) => { friendStoryChunks[i] = v; }),
+        { silent: true }));
       return [
+        ...friendSubs,
         sub(byExpiry("audience", uid),
           fill((v) => { audienceStories = v; }),
           { silent: true, fallbackQuery: byCreated("audience", uid) }),
@@ -1268,6 +1336,16 @@ function subscribeAll(uid) {
       ];
     };
     let storyStoppers = startStoryListeners();
+    let storyRestartTimer = null;
+    restartStoryListeners = () => {
+      if (state.user?.uid !== uid) return;
+      clearTimeout(storyRestartTimer);
+      storyRestartTimer = setTimeout(() => {
+        if (state.user?.uid !== uid) return;
+        storyStoppers.forEach((stop) => stop());
+        storyStoppers = startStoryListeners();
+      }, 500);
+    };
     // Seema query banne ke samay ki hai; app ghanton khula rahe to
     // expire hui story query me reh kar agle snapshot ko rok sakti
     // hai. Har ghante taaza seema ke saath listener dobara lagao.

@@ -157,6 +157,28 @@ export function sweepExpiredStories(list) {
   return active;
 }
 
+// v3.0.6 audience heal: story lagte samay dost-list aadhi mili
+// ho to audience me dost chhoot jata tha aur use story kabhi
+// dikhti hi nahi thi. Author ke app khulte hi apni chal rahi
+// friends/public story ki audience taaza dost-list se bhar do
+// (private kabhi nahi). Ek session me ek story ek baar.
+const healAttempted = new Set();
+export function healOwnStoryAudience(list) {
+  const me = state.user?.uid;
+  if (!me || !state.friends.size || !Array.isArray(list)) return;
+  const want = audience();
+  for (const s of list) {
+    if (s.authorId !== me || isStoryExpired(s)) continue;
+    if (storyVisibilityOf(s) === "private") continue;
+    if (healAttempted.has(s.id)) continue;
+    const have = new Set(s.audience || []);
+    if (want.every((u) => have.has(u))) continue;
+    healAttempted.add(s.id);
+    updateDoc(doc(db, "stories", s.id), { audience: want })
+      .catch(() => {});
+  }
+}
+
 function storiesByAuthor() {
   const map = new Map();
   for (const s of activeStories()) {
@@ -1632,7 +1654,7 @@ function postHTML(post) {
         class="post-action" aria-expanded="false"
         aria-label="${esc(t("Comment"))}" title="${esc(t("Comment"))}">
         ${icon("comment")}${showCounts
-          ? `<span class="post-count">${post.commentCount || ""}</span>` : ""}</button>
+          ? `<span class="post-count" data-comment-count>${post.commentCount || ""}</span>` : ""}</button>
       <button type="button" data-post-share="${esc(post.id)}"
         class="post-action"
         aria-label="${esc(t("Share"))}" title="${esc(t("Share"))}">${icon("share")}</button>
@@ -2162,29 +2184,35 @@ export function bindFeed(root) {
     const post = findKnownPost(b.dataset.postLike);
     if (!post) return;
     const liked = (post.likes || []).includes(state.user.uid);
-    b.disabled = true;
-    try {
-      await updateDoc(doc(db, "posts", post.id), {
-        likes: liked ? arrayRemove(state.user.uid) : arrayUnion(state.user.uid),
-      });
-      // Snapshot aane se pehle hi haalat sahi dikhao (aria bhi).
-      post.likes = liked
-        ? (post.likes || []).filter((uid) => uid !== state.user.uid)
-        : [...(post.likes || []), state.user.uid];
-      b.classList.toggle("liked", !liked);
-      b.setAttribute("aria-pressed", String(!liked));
+    // v3.0.5: dil turant badlo (server ka intezaar nahi), galti
+    // ho to wapas purana kar do. Snapshot par poora feed dobara
+    // nahi banta (main.js sirf like/count patch karta hai), isliye
+    // post blink nahi karti aur khule comments bhi band nahi hote.
+    const paintLike = (nowLiked) => {
+      post.likes = nowLiked
+        ? [...new Set([...(post.likes || []), state.user.uid])]
+        : (post.likes || []).filter((uid) => uid !== state.user.uid);
+      b.classList.toggle("liked", nowLiked);
+      b.setAttribute("aria-pressed", String(nowLiked));
       const likeCount = b.querySelector("[data-like-count]");
       if (likeCount) {
         likeCount.textContent =
           post.likes.length ? String(post.likes.length) : "";
       }
+    };
+    paintLike(!liked);
+    b.disabled = true;
+    try {
+      await updateDoc(doc(db, "posts", post.id), {
+        likes: liked ? arrayRemove(state.user.uid) : arrayUnion(state.user.uid),
+      });
       if (!liked) {
         try {
           await notify(post.authorId, "like", "Post pasand aayi",
             `${state.profile.name} ko aapki post pasand aayi.`, post.id);
         } catch (_) {}
       }
-    } catch (err) { toast(friendlyError(err), true); }
+    } catch (err) { paintLike(liked); toast(friendlyError(err), true); }
     finally { b.disabled = false; }
   });
   $$("[data-post-menu]", root).forEach((b) => b.onclick = () => {
@@ -2380,6 +2408,11 @@ function toggleComments(postId, root) {
     return;
   }
   toggleBtn?.setAttribute("aria-expanded", "true");
+  // Khula hua hissa screen par lao (neeche chhupa na rahe);
+  // input par khud focus nahi — keyboard uchhal kar layout
+  // bigad deta tha.
+  requestAnimationFrame(() => holder.scrollIntoView(
+    { behavior: "smooth", block: "nearest" }));
   // Isi post ka purana listener (purane DOM wala) bacha ho to
   // pehle band karo, warna do listener ek saath chalenge.
   closeCommentListener(postId);
@@ -2439,13 +2472,13 @@ function toggleComments(postId, root) {
       const canDelete = c.authorId === state.user.uid
         || postAuthorId === state.user.uid;
       return `
-      <div class="comment" style="${isReply ? "margin-left:44px" : ""}">
+      <div class="comment${isReply ? " comment-reply" : ""}">
         ${avatarHTML(author, "sm")}
         <div class="bubble-c grow">
           <b>${c.authorId === state.user.uid ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
           <span class="muted small"> · ${esc(fmtAgo(c.createdAt))}</span>
           <div>${richTextHTML(c.text, c.mentions)}</div>
-          <div style="margin-top:4px;display:flex;gap:12px">
+          <div class="comment-acts">
             ${!isReply ? `<button class="muted small comment-act" data-reply-to="${esc(c.id)}"><b>${t("Reply")}</b></button>` : ""}
             ${canDelete ? `<button class="muted small comment-act" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
           </div>

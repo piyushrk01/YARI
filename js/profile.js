@@ -53,6 +53,7 @@ import {
 import { mentionPolicyLabel } from "./mentions.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 import { openVerificationModal } from "./verification.js";
+import { syncSnowfall } from "./snowfall.js";
 import {
   systemNotifPermission, requestSystemNotifPermission,
 } from "./notifications.js";
@@ -751,18 +752,26 @@ export function renderProfile(el) {
         const post = profilePosts.find((p) => p.id === b.dataset.postLike);
         if (!post) return;
         const liked = (post.likes || []).includes(state.user.uid);
+        const paintLike = (nowLiked) => {
+          post.likes = nowLiked
+            ? [...new Set([...(post.likes || []), state.user.uid])]
+            : (post.likes || []).filter((uid) => uid !== state.user.uid);
+          b.classList.toggle("liked", nowLiked);
+          b.setAttribute("aria-pressed", String(nowLiked));
+          const likeCount = b.querySelector("[data-like-count]");
+          if (likeCount) {
+            likeCount.textContent =
+              post.likes.length ? String(post.likes.length) : "";
+          }
+        };
+        paintLike(!liked);
         b.disabled = true;
         try {
           await updateDoc(doc(db, "posts", post.id), {
             likes: liked ? arrayRemove(state.user.uid)
               : arrayUnion(state.user.uid),
           });
-          post.likes = liked
-            ? (post.likes || []).filter((uid) => uid !== state.user.uid)
-            : [...(post.likes || []), state.user.uid];
-          b.classList.toggle("liked", !liked);
-          b.innerHTML = `${icon("heart")} ${post.likes.length || ""} ${t("Pasand")}`;
-        } catch (err) { toast(friendlyError(err), true); }
+        } catch (err) { paintLike(liked); toast(friendlyError(err), true); }
         finally { b.disabled = false; }
       };
     });
@@ -885,6 +894,10 @@ export function renderSettings(el) {
       ${settings.theme === "glass" ? glassSliderHTML() : ""}
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(state.profile?.verified === true ? t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }) : t("Abhi: {name} — gallery photo sirf blue tick walon ke liye", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
+      ${switchRowHTML("palette", t("Girti barf (snowfall)"),
+        t("App ke upar halki barf dheere-dheere giregi. Kabhi bhi band kar sakte ho."),
+        "appearance.snowfall", settings.appearance?.snowfall !== false,
+        p.verified !== true)}
       <button class="setting-row" data-font-picker>${icon("palette")}
         <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 16 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
     </div>
@@ -1060,6 +1073,10 @@ export function renderSettings(el) {
   $$("[data-setting]", el).forEach((input) => {
     input.onchange = async () => {
       const [group, key] = input.dataset.setting.split(".");
+      // Snowfall turant lage/hate — save background me hoga.
+      if (input.dataset.setting === "appearance.snowfall") {
+        syncSnowfall(input.checked && state.profile?.verified === true);
+      }
       // Sync fail ho to onSettingsSyncFailed wala toast aayega.
       await updateSettings(state.user.uid, { [group]: { [key]: input.checked } });
       // Auto-download band ho to Wi-Fi wala switch bekaar hai —

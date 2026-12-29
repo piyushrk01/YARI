@@ -65,6 +65,41 @@ export function messageSortMs(m) {
 }
 const byMessageTime = (a, b) => messageSortMs(a) - messageSortMs(b);
 
+// v3.0.5 optimistic media bubble: Send dabate hi photo bubble
+// turant dikhta hai (local preview), upload background me chalta
+// hai. Pending message ki id hi asal Firestore message id hai,
+// isliye asal message aane par wahi bubble badalta hai — naya
+// bubble/flicker nahi. Asal file original quality me hi jati hai;
+// compress sirf screen wali chhoti preview hoti hai.
+const localPendingMsgs = new Map(); // convId -> [msg]
+const newMsgId = () => {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint8Array(20);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => chars[b % chars.length]).join("");
+};
+function addLocalPending(convId, msg) {
+  const list = localPendingMsgs.get(convId) || [];
+  list.push(msg);
+  localPendingMsgs.set(convId, list);
+}
+function dropLocalPending(convId, id) {
+  const list = localPendingMsgs.get(convId) || [];
+  const msg = list.find((m) => m.id === id);
+  if (msg) {
+    [msg._objectUrl, msg._previewUrl].forEach((u) => {
+      if (u) { try { URL.revokeObjectURL(u); } catch (_) {} }
+    });
+  }
+  const rest = list.filter((m) => m.id !== id);
+  if (rest.length) localPendingMsgs.set(convId, rest);
+  else localPendingMsgs.delete(convId);
+}
+function localPendingFor(convId, excludeIds) {
+  return (localPendingMsgs.get(convId) || [])
+    .filter((m) => !excludeIds.has(m.id));
+}
+
 // ---------- Conversation helpers ----------
 
 export function convOtherUid(conv) {
@@ -333,7 +368,7 @@ async function sendMessageNow(conv, {
   text = "", type = "text", mediaUrl = "", fileName = "", fileSize = 0,
   replyTo = null, mediaPublicId = "", mediaResourceType = "",
   mediaFormat = "", duration = 0, viewOnce = false, poll = null,
-  forwarded = false, sysKey = "", sysParams = null,
+  forwarded = false, sysKey = "", sysParams = null, msgId = "",
 }) {
   const me = state.user.uid;
   if (type === "video") {
@@ -390,7 +425,9 @@ async function sendMessageNow(conv, {
   // message ban jata tha. Notify batch ke BAAD hai (neeche).
   const mentions = type === "system" ? []
     : resolveMentions([text, poll?.question || ""].join(" "), conv.members || []);
-  const msgRef = doc(collection(db, "conversations", conv.id, "messages"));
+  const msgRef = msgId
+    ? doc(db, "conversations", conv.id, "messages", msgId)
+    : doc(collection(db, "conversations", conv.id, "messages"));
   const msgData = {
     senderId: me, text, type, sysKey, sysParams: sysParams || {}, mentions,
     mediaUrl, fileName, fileSize,
@@ -1269,6 +1306,11 @@ function subscribeRoom() {
     room.messages = [
       ...room.olderMessages.filter((m) => !liveIds.has(m.id)), ...live,
     ].sort(byMessageTime);
+    // Asal message aa gaya — usi id wala optimistic bubble hatao
+    // (render me dedupe hai hi, ye sirf preview URL saaf karta hai).
+    for (const m of [...(localPendingMsgs.get(convId) || [])]) {
+      if (liveIds.has(m.id)) dropLocalPending(convId, m.id);
+    }
     if (branchLoaded.main || (mode === "fallback" && branchLoaded.a)) {
       room.messagesLoaded = true;
     }
@@ -1977,7 +2019,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
         ${icon("eye")} ${esc(t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>
         <span class="muted small" style="display:block;margin-top:4px">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</span>`;
     } else if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" decoding="async" draggable="false" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
+      media = `<span class="msg-media-wrap"><img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" decoding="async" draggable="false"${m._localPending ? "" : ` data-view-media="${esc(m.id)}" tabindex="0" role="button"`} aria-label="${esc(t("Photo"))}" />${m._localPending ? `<span class="msg-upload-badge" data-upload-pct>${Math.round(m._uploadPct || 0)}%</span>` : ""}</span>`;
     } else if (m.type === "voice" && m.mediaUrl) {
       media = voiceHTML(m);
     } else if (m.type === "file" && m.mediaUrl) {
@@ -1988,7 +2030,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     }
     // Bada download button nahi — long-press menu me hai hi.
     // Photo/video par sirf chhota gol download icon.
-    const downloadBtn = m.mediaUrl && !m.viewOnce && m.type === "photo"
+    const downloadBtn = m.mediaUrl && !m.viewOnce && !m._localPending && m.type === "photo"
       ? `<a class="media-dl-icon" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}"
            target="_blank" rel="noopener" download aria-label="${esc(t("Original download"))}">${icon("download")}</a>`
       : "";
@@ -2530,7 +2572,9 @@ function renderMessages() {
   const clearedAt = chatPref(conv.id).clearedAt || 0;
   const now = Date.now();
   // Search ho to load hue + server se mile hue dono jodo.
-  let base = room.messages;
+  const roomIds = new Set(room.messages.map((m) => m.id));
+  let base = [...room.messages,
+    ...localPendingFor(conv.id, roomIds)].sort(byMessageTime);
   if (q && room.serverSearch?.q === q && room.serverSearch.results.length) {
     const byId = new Map(base.map((m) => [m.id, m]));
     room.serverSearch.results.forEach((m) => {
@@ -2623,7 +2667,7 @@ function renderMessages() {
       && m.type !== "system" && !m.sysKey);
     if (fresh.length) room.unreadBelow = (room.unreadBelow || 0) + fresh.length;
   }
-  room.renderedIds = new Set(room.messages.map((m) => m.id));
+  room.renderedIds = new Set(msgs.map((m) => m.id));
   const blockedDm = isBlockedDM(conv);
   if (!items.length) {
     items.push({ key: "empty", html: (!room.messagesLoaded && !msgs.length
@@ -2639,7 +2683,7 @@ function renderMessages() {
     </div>` });
   }
   reconcileKeyed(holder, items);
-  const lastMsg = room.messages.at(-1);
+  const lastMsg = msgs.at(-1) || room.messages.at(-1);
   const newLast = lastMsg && room.lastSeenMsgId !== lastMsg.id;
   if (lastMsg) room.lastSeenMsgId = lastMsg.id;
   if (nearBottom || lastMsg?.senderId === state.user.uid) {
@@ -3088,6 +3132,15 @@ function openAttachMenu(presetAccept = "") {
 }
 
 function confirmAndSendFiles(files, bound = {}) {
+  // Send dabane tak upload server se connection taiyaar rakho —
+  // pehla upload TLS handshake me samay nahi khoyega.
+  if (!document.querySelector('link[data-cloudinary-preconnect]')) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = "https://api.cloudinary.com";
+    link.dataset.cloudinaryPreconnect = "1";
+    document.head.appendChild(link);
+  }
   const convId = bound.convId || room?.convId;
   const conv = state.conversations.find((c) => c.id === convId)
     || (room?.convId === convId ? currentConv() : null);
@@ -3157,118 +3210,164 @@ function confirmAndSendFiles(files, bound = {}) {
   };
 }
 
+// Screen wali chhoti preview (max 640px) background me banao —
+// asal upload original file ka hi hota hai, quality nahi ghategi.
+// Badi photo ka poora decode bubble ko jank karta tha.
+async function makeLocalPreview(file) {
+  if (!/^image\/(jpeg|webp)$/.test(file.type || "")
+      || typeof createImageBitmap !== "function") return "";
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 640 / Math.max(bmp.width, bmp.height));
+    if (scale >= 1 && file.size < 350 * 1024) { bmp.close?.(); return ""; }
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close?.();
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, "image/webp", 0.72));
+    return blob ? URL.createObjectURL(blob) : "";
+  } catch (_) { return ""; }
+}
+
 async function uploadAndSend(valid, caption, viewOnce = false, bound = {}) {
   // Room binding: upload ke beech chat badal jaye to message usi
-  // chat me jayega jahan se bhejna shuru kiya tha, progress bhi
-  // sirf usi chat me dikhega.
+  // chat me jayega jahan se bhejna shuru kiya tha.
   const conv = bound.conv || currentConv();
   if (!conv) return;
   const convId = conv.id;
   const replyTo = bound.replyTo || null;
   const holderFor = () => (room?.convId === convId
     ? $("[data-upload]", $("#chat-room")) : null);
-  const thumb = valid.find((v) => v.kind === "photo");
-  const thumbUrl = thumb ? URL.createObjectURL(thumb.file) : "";
   const totalBytes = valid.reduce((sum, v) => sum + v.file.size, 0) || 1;
   const loaded = valid.map(() => 0);
   const abort = new AbortController();
   let cancelled = false;
-  const drawProgress = (label = "") => {
+
+  // v3.0.5: Send dabate hi har photo/file ka bubble turant chat
+  // me dikhega (local preview + % badge). Upload background me
+  // parallel chalega; jiski upload pehle khatm, uska message
+  // pehle jayega — sabke khatm hone ka intezaar nahi.
+  const pendings = valid.map(({ file, kind }, i) => {
+    const objectUrl = kind === "photo" ? URL.createObjectURL(file) : "";
+    const msg = {
+      id: newMsgId(), senderId: state.user.uid,
+      text: i === 0 ? caption : "", type: kind,
+      mediaUrl: objectUrl, fileName: file.name, fileSize: file.size,
+      viewOnce: viewOnce && valid.length === 1, viewedBy: [],
+      replyTo: i === 0 ? replyTo : null, reactions: {}, edited: false,
+      deletedFor: [], deletedEveryone: false,
+      readBy: [state.user.uid], createdAt: null,
+      _pending: true, _localPending: true, _uploadPct: 0,
+      _objectUrl: objectUrl, _previewUrl: "",
+    };
+    addLocalPending(convId, msg);
+    return msg;
+  });
+  if (room?.convId === convId) renderMessages();
+  // Compressed preview parallel me; taiyaar hote hi bubble ki
+  // photo halki wali se badal do (upload par koi asar nahi).
+  pendings.forEach((msg, i) => {
+    if (msg.type !== "photo") return;
+    const idle = window.requestIdleCallback
+      || ((fn) => setTimeout(fn, 60));
+    idle(async () => {
+      const url = await makeLocalPreview(valid[i].file);
+      if (!url || msg._sent) { if (url) URL.revokeObjectURL(url); return; }
+      msg._previewUrl = url;
+      msg.mediaUrl = url;
+      const img = document.querySelector(
+        `#msg-${CSS.escape(msg.id)} img.msg-media`);
+      if (img) img.src = url;
+    });
+  });
+
+  const drawProgress = () => {
     const holder = holderFor();
     if (!holder) return;
     const pct = Math.min(100, Math.round(
       loaded.reduce((a, b) => a + b, 0) / totalBytes * 100));
-    const labelText = label || t("Original upload ho raha hai: {fileName} ({current}/{total})",
-      { fileName: valid.length === 1
-          ? truncateFileName(valid[0].file.name, 60) : fmtSize(totalBytes),
-        current: Math.min(valid.length,
-          loaded.filter((n, i) => n >= valid[i].file.size).length + 1),
-        total: valid.length });
-    // Bar pehle se hai to sirf text/% badlo — cancel button har
-    // progress tick par dobara banne se tap miss ho jata tha.
     const existingBar = holder.querySelector("[data-upload-bar]");
     if (existingBar) {
       const labelEl = existingBar.querySelector("[data-upload-label]");
-      if (labelEl) labelEl.textContent = `${labelText} — ${pct}%`;
+      if (labelEl) labelEl.textContent =
+        `${t("Bhej raha hai…")} ${pct}%`;
       const prog = existingBar.querySelector("[data-progress]");
       if (prog) prog.style.width = `${pct}%`;
       return;
     }
     holder.innerHTML = `<div class="upload-bar upload-bar-cancellable" data-upload-bar>
-      ${thumbUrl ? `<img src="${thumbUrl}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px" />` : ""}
-      <span data-upload-label>${esc(labelText)} — ${pct}%</span>
+      <span data-upload-label>${esc(t("Bhej raha hai…"))} ${pct}%</span>
       <button type="button" class="btn btn-ghost btn-sm" data-upload-cancel>${esc(t("Cancel"))}</button>
       <div class="progress"><div data-progress style="width:${pct}%"></div></div></div>`;
     const cancelBtn = $("[data-upload-cancel]", holder);
     if (cancelBtn) {
-      cancelBtn.onclick = () => {
-        cancelled = true;
-        abort.abort();
-      };
+      cancelBtn.onclick = () => { cancelled = true; abort.abort(); };
     }
   };
+
+  let sentCount = 0;
+  let sendError = null;
+  const failures = [];
   try {
     drawProgress();
-    // Ek saath 3 upload tak parallel; ek fail ho to baaki phir bhi
-    // jayenge (pehle Promise.all poora batch gira deta tha aur
-    // upload ho chuki file bina message ke reh jati thi).
-    const results = new Array(valid.length).fill(null);
-    const failures = [];
     let next = 0;
     const worker = async () => {
       while (next < valid.length && !cancelled) {
         const i = next++;
         const { file, kind } = valid[i];
+        const msg = pendings[i];
+        let uploaded = false;
         try {
-          results[i] = await uploadMedia(file, {
+          const up = await uploadMedia(file, {
             kind, folder: "yari/chat", signal: abort.signal,
             onProgress: (pct) => {
               loaded[i] = file.size * pct / 100;
+              msg._uploadPct = pct;
+              const badge = document.querySelector(
+                `#msg-${CSS.escape(msg.id)} [data-upload-pct]`);
+              if (badge) badge.textContent = `${Math.round(pct)}%`;
               drawProgress();
             },
           });
           loaded[i] = file.size;
+          uploaded = true;
+          msg._uploadPct = 100;
+          if (cancelled) { dropLocalPending(convId, msg.id); continue; }
+          // Upload khatm = message turant (baaki files ka
+          // intezaar nahi). Id wahi hai jo bubble ki hai.
+          await sendMessage(conv, {
+            msgId: msg.id,
+            text: i === 0 ? caption : "", type: kind, mediaUrl: up.url,
+            mediaPublicId: up.publicId, mediaResourceType: up.resourceType,
+            mediaFormat: up.format, duration: up.duration || 0,
+            fileName: up.fileName, fileSize: up.bytes,
+            viewOnce: viewOnce && valid.length === 1,
+            replyTo: i === 0 ? replyTo : null,
+          });
+          msg._sent = true;
+          sentCount += 1;
+          // Asal message snapshot me aa chuka ho to pending saaf;
+          // na aaya ho to bubble wahi rahega, snapshot aate hi
+          // mergeBranches use hata dega — beech me gayab nahi hoga.
+          if (room?.convId === convId
+              && room.messages.some((m) => m.id === msg.id)) {
+            dropLocalPending(convId, msg.id);
+          }
         } catch (err) {
-          if (err?.code !== "aborted") failures.push(err);
+          dropLocalPending(convId, msg.id);
+          if (err?.code === "aborted") continue;
+          // Bhejne ki galti aur upload ki galti alag batao.
+          if (uploaded) sendError = sendError || err;
+          else failures.push(err);
         }
         drawProgress();
+        if (room?.convId === convId) renderMessages();
       }
     };
     await Promise.all(
       Array.from({ length: Math.min(3, valid.length) }, worker));
-    const ready = valid
-      .map((v, i) => ({ v, up: results[i] }))
-      .filter((x) => x.up);
-    if (!ready.length) {
-      if (cancelled) {
-        toast(t("Upload cancel kar diya — kuch nahi bheja gaya."));
-        return;
-      }
-      throw failures[0]
-        || new Error(t("Upload nahi ho paya. Internet check karke dobara try karo."));
-    }
-    let sentCount = 0;
-    let sendError = null;
-    for (let i = 0; i < ready.length; i++) {
-      if (cancelled) break;
-      const { v, up } = ready[i];
-      drawProgress(t("Bhej rahe hain ({current}/{total})…",
-        { current: i + 1, total: ready.length }));
-      try {
-        await sendMessage(conv, {
-          text: i === 0 ? caption : "", type: v.kind, mediaUrl: up.url,
-          mediaPublicId: up.publicId, mediaResourceType: up.resourceType,
-          mediaFormat: up.format, duration: up.duration || 0,
-          fileName: up.fileName, fileSize: up.bytes,
-          viewOnce: viewOnce && valid.length === 1,
-          replyTo: i === 0 ? replyTo : null,
-        });
-        sentCount += 1;
-      } catch (err) {
-        sendError = err;
-        break;
-      }
-    }
     if (room?.convId === convId && room.replyTo === replyTo) {
       room.replyTo = null;
       drawContextBar();
@@ -3287,17 +3386,19 @@ async function uploadAndSend(valid, caption, viewOnce = false, bound = {}) {
       return;
     }
     if (failures.length) {
-      toast(t("{sent} file bhej di, {failed} upload nahi hui. Dobara sirf wahi bhejo.",
-        { sent: sentCount, failed: failures.length }), true);
+      toast(sentCount
+        ? t("{sent} file bhej di, {failed} upload nahi hui. Dobara sirf wahi bhejo.",
+            { sent: sentCount, failed: failures.length })
+        : friendlyError(failures[0]), true);
       return;
     }
     toast(t("Bhej diya — original quality me!"));
   } catch (err) {
     toast(friendlyError(err), true);
   } finally {
-    if (thumbUrl) URL.revokeObjectURL(thumbUrl);
     const holder = holderFor();
     if (holder) holder.innerHTML = "";
+    if (room?.convId === convId) renderMessages();
   }
 }
 
