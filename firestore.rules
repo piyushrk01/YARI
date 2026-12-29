@@ -135,9 +135,9 @@ service cloud.firestore {
     // cleanup aur account delete chalta rahega). Doc na ho to
     // maintenance band maana jayega.
     function maintenanceOn() {
-      return exists(/databases/$(database)/documents/appConfig/main)
-        && get(/databases/$(database)/documents/appConfig/main)
-             .data.get('maintenance', false) == true;
+      let cfg = exists(/databases/$(database)/documents/appConfig/main)
+        ? get(/databases/$(database)/documents/appConfig/main).data : {};
+      return cfg.get('maintenance', false) == true;
     }
     function maintenanceOk() {
       return !maintenanceOn() || isAdmin();
@@ -183,10 +183,13 @@ service cloud.firestore {
       // ho chuka. Pehle har content create par private-state +
       // auth-token email dobara jaanchne se asal users ke message
       // permission-denied se ruk rahe the (v2.6 se chat band).
-      return signedIn()
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && myProfile().get('banned', false) != true
-        && myProfile().get('frozen', false) != true
+      let prof = (signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : {};
+      return signedIn() && prof.size() > 0
+        && prof.get('banned', false) != true
+        && prof.get('frozen', false) != true
         && maintenanceOk();
     }
     // Diye gaye data (private state) ka email sahi ho aur usi
@@ -358,16 +361,18 @@ service cloud.firestore {
     // Purane accounts me blocked profile doc me bhi ho sakta hai
     // (migration se pehle), isliye dono jagah dekho.
     function blockedListHas(uid, other) {
-      return (exists(/databases/$(database)/documents/users/$(uid)/private/state)
-            && get(/databases/$(database)/documents/users/$(uid)/private/state)
-                 .data.get('blocked', []) is list
-            && other in get(/databases/$(database)/documents/users/$(uid)/private/state)
-                 .data.get('blocked', []))
-        || (exists(/databases/$(database)/documents/users/$(uid))
-            && get(/databases/$(database)/documents/users/$(uid))
-                 .data.get('blocked', []) is list
-            && other in get(/databases/$(database)/documents/users/$(uid))
-                 .data.get('blocked', []));
+      // v2.9.3: let se har doc ek hi baar access (pehle private +
+      // profile dono par exists+get+get = DM message par document-
+      // access bojh sabse zyada yahin tha; group me ye check hai
+      // hi nahi, isliye group chal raha tha aur DM ruk raha tha).
+      let priv = exists(/databases/$(database)/documents/users/$(uid)/private/state)
+        ? get(/databases/$(database)/documents/users/$(uid)/private/state)
+            .data.get('blocked', []) : [];
+      let prof = exists(/databases/$(database)/documents/users/$(uid))
+        ? get(/databases/$(database)/documents/users/$(uid))
+            .data.get('blocked', []) : [];
+      return (priv is list && other in priv)
+        || (prof is list && other in prof);
     }
     function blockedEither(a, b) {
       return blockedListHas(a, b) || blockedListHas(b, a);
@@ -410,14 +415,17 @@ service cloud.firestore {
     // state update rule rokta hai (rateFieldsMonotonic), isliye
     // cooldown reset karke bypass nahi hota.
     function rateOk(field, cooldownMs) {
-      return getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-             .data.get(field, null) == request.time
-        && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-            || get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-                 .data.get(field, null) == null
-            || get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-                 .data.get(field)
-               + duration.value(cooldownMs, 'ms') <= request.time);
+      // v2.9.3: purana rl*At value timestamp na ho (legacy/corrupt)
+      // to use khaali maano — pehle number/string par +duration
+      // error dekar poora message permission-denied kar deta tha.
+      let after = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+        .data.get(field, null);
+      let before = exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+            .data.get(field, null) : null;
+      return after == request.time
+        && (!(before is timestamp)
+            || before + duration.value(cooldownMs, 'ms') <= request.time);
     }
     function rateFieldOk(newData, oldData, field) {
       return newData.get(field, null) == oldData.get(field, null)
@@ -1188,8 +1196,7 @@ service cloud.firestore {
             && ((key in ['', 'Ek baar dekhne wali photo', 'Photo bheji',
                          'Video bheji', 'Voice message',
                          'Poll: {question}', 'File: {fileName}']
-                  && newData.get('lastMessage', '').size() <= 90
-                  && rateOk('rlMessageAt', 700))
+                  && newData.get('lastMessage', '').size() <= 90)
                 || (key in ['{name} ne group banaya',
                             '{name} group me jud gaya',
                             '{name} ne {member} ko group se hataya',
@@ -1572,8 +1579,9 @@ service cloud.firestore {
               && (resource.data.senderId == request.auth.uid
                   || !messageExpired(convId, messageId, resource.data)));
         allow create: if canCreate() && isMember(convId)
-          && (convData(convId).get('locked', false) != true
-              || request.auth.uid in convData(convId).admins)
+          && (convData(convId).get('type', '') != 'group'
+              || convData(convId).get('locked', false) != true
+              || request.auth.uid in convData(convId).get('admins', []))
           // Block server-side (audit #2): DM me kisi ne bhi block
           // kiya ho to message nahi jayega. Group me block ka
           // asar app-level hai (dikhna band), group chat chalti hai.

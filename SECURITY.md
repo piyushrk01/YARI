@@ -460,3 +460,7 @@ To add true Firebase Cloud Messaging push later:
 ## v2.9.1 notes
 
 - Message-batch hardening against legacy-document poisoning: private-state updates touching only `rl*At` fields and conversation updates touching only preview/unread no longer re-validate the whole legacy document, so one stale field cannot block chat sending for an account. Rate-limit monotonicity, preview/unread checks and blocked-DM checks still apply on those paths. Client retries the message with its rate-limit write if the full batch is permission-denied.
+
+## v2.9.3 notes
+
+- Chat-send hardening: legacy/corrupt `rl*At` values no longer error the rate-limit check, a legacy `locked` flag on a DM (or a missing `admins` field) no longer blocks messages, blocked-list and profile/maintenance checks use single cached document accesses, and the conversation-preview path no longer duplicates the message rate-limit check. Group lock, blocked-DM, banned/frozen, ghost-profile and maintenance gates remain enforced.
