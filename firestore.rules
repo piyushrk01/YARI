@@ -158,6 +158,10 @@ service cloud.firestore {
         && strMax(data.get('badgeColor', ''), 7)
         && strMax(data.get('pinnedPostId', ''), 60)
         && data.get('socialLinks', []).size() <= 5
+        // Search ke n-gram tokens (naam/username khoj): list hi ho
+        // aur 220 se badi na ho — doc phula kar storage kharch band.
+        && data.get('searchGrams', []) is list
+        && data.get('searchGrams', []).size() <= 220
         && (mediaUrlOk(data.get('photoURL', ''))
             || data.get('photoURL', '').matches('https://lh3[.]googleusercontent[.]com/.*'))
         && mediaUrlOk(data.get('coverURL', ''));
@@ -277,6 +281,7 @@ service cloud.firestore {
           'uid', 'name', 'username', 'usernameLower', 'bio', 'about',
           'photoURL', 'coverURL', 'photoPublicId', 'coverPublicId',
           'pronouns', 'socialLinks', 'privacy', 'authProvider',
+          'searchGrams',
           'banned', 'verified', 'frozen', 'headerName', 'badgeColor',
           'pinnedPostId', 'createdAt', 'lastSeen', 'online',
           'email', 'emailLower', 'emailAddedAt', 'settings',
@@ -287,6 +292,23 @@ service cloud.firestore {
         // rehna hi nahi chahiye (raw read se leak hota tha).
         && (data.get('privacy', {}).get('showLastSeen', true) != false
             || (!('lastSeen' in data) && !('online' in data)));
+    }
+    // Profile details doc (users/{uid}/details/profile): about/
+    // bio/cover/social links/pronouns ki asal copy, jo sirf khud,
+    // admin, dost ya Public profile par sabko dikhti hai (neeche
+    // details match). Sirf jaane-pehchane fields, wahi size caps
+    // jo public profile par hain (profileFieldsOk jaisi).
+    function detailsOk(data) {
+      return data.keys().hasOnly([
+          'about', 'bio', 'coverURL', 'coverPublicId',
+          'socialLinks', 'pronouns', 'updatedAt'])
+        && strMax(data.get('about', ''), 200)
+        && strMax(data.get('bio', ''), 600)
+        && mediaUrlOk(data.get('coverURL', ''))
+        && strMax(data.get('coverPublicId', ''), 200)
+        && data.get('socialLinks', []) is list
+        && data.get('socialLinks', []).size() <= 5
+        && strMax(data.get('pronouns', ''), 40);
     }
     // Privacy mirror sirf 3 fields ka (poori settings public doc
     // me nahi). Purane doc me bada privacy map ho to update me
@@ -357,13 +379,23 @@ service cloud.firestore {
       // nikaalna band hai — warna saare username/uid ek saath mil jate.
       allow get: if signedIn();
       allow list: if isAdmin();
-      allow create: if signedIn()
-        && request.resource.data.uid == request.auth.uid
-        && usernameLower == usernameLower.lower()
-        && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-             .data.usernameLower == usernameLower;
+      allow create: if (signedIn()
+          && request.resource.data.uid == request.auth.uid
+          && usernameLower == usernameLower.lower()
+          && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
+          && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+               .data.usernameLower == usernameLower)
+        // Admin dusre user ke liye reservation bana sakta hai
+        // (admin se username badalna): usi batch me us user ka
+        // profile doc naye usernameLower ke saath hona chahiye,
+        // taaki reservation aur profile kabhi alag na hon.
+        || (isAdmin()
+          && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
+          && request.resource.data.get('username', '').lower() == usernameLower
+          && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
+               .data.usernameLower == usernameLower);
       allow update: if isAdmin();
       // Khud account delete: reservation tabhi hate jab usi batch
       // me profile doc bhi ja raha ho — akele username free karke
@@ -390,7 +422,18 @@ service cloud.firestore {
       allow update: if isAdmin();
       allow delete: if isAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid
-            && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)));
+            && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
+        // Email badalna: purani reservation tabhi hate jab usi
+        // batch me private state naye email par ja chuka ho aur
+        // nayi reservation bhi usi batch me bani ho
+        // (emailReserved) — bina naya email pakka kiye purana
+        // free karke mandatory-email bypass band hai.
+        || (signedIn() && resource.data.uid == request.auth.uid
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+                 .data.get('emailLower', '') != emailLower
+            && emailReserved(request.auth.uid,
+                 getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state).data));
     }
 
     // ---- Profiles ----
@@ -549,6 +592,27 @@ service cloud.firestore {
                   && request.resource.data.email.size() <= 254
                   && request.resource.data.get('emailLower', '')
                        == request.resource.data.email.lower()));
+      }
+
+      // Profile details (about/bio/cover/social links/pronouns):
+      // sirf 'profile' doc. Padhna khud/admin/dost ko, ya profile
+      // Public ho to kisi bhi signed-in ko — Private profile par
+      // ajnabi raw doc se bhi ye nahi padh sakta. Likhna/hatana
+      // sirf khud ya admin, detailsOk caps ke saath.
+      match /details/{docId} {
+        allow read: if docId == 'profile'
+          && (isSelf(uid) || isAdmin()
+              || (signedIn() && areFriends(request.auth.uid, uid))
+              || (signedIn()
+                  && exists(/databases/$(database)/documents/users/$(uid))
+                  && get(/databases/$(database)/documents/users/$(uid))
+                       .data.get('privacy', {})
+                       .get('profileVisibility', 'private') == 'public'));
+        allow create, update: if docId == 'profile'
+          && (isSelf(uid) || isAdmin())
+          && detailsOk(request.resource.data);
+        allow delete: if docId == 'profile'
+          && (isSelf(uid) || isAdmin());
       }
     }
 
@@ -864,7 +928,7 @@ service cloud.firestore {
                'mediaResourceType', 'mediaFormat', 'duration',
                'viewOnce', 'viewedBy', 'poll', 'forwarded', 'replyTo',
                'reactions', 'edited', 'deletedFor', 'deletedEveryone',
-               'readBy', 'createdAt', 'expiresAt'])
+               'readBy', 'readAt', 'createdAt', 'expiresAt'])
           && strMax(request.resource.data.get('fileName', ''), 200)
           && strMax(request.resource.data.get('mediaPublicId', ''), 200)
           && request.resource.data.get('duration', 0) is number
@@ -888,6 +952,8 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time
           && request.resource.data.get('reactions', {}).size() == 0
           && request.resource.data.get('readBy', []).hasOnly([request.auth.uid])
+          && request.resource.data.get('readAt', {}).keys()
+               .hasOnly([request.auth.uid])
           && request.resource.data.get('viewedBy', []).size() == 0
           && request.resource.data.get('deletedFor', []).size() == 0
           && request.resource.data.get('keepForever', false) == false
@@ -934,6 +1000,16 @@ service cloud.firestore {
             && resource.data.get('readBy', []).toSet()
                  .difference(request.resource.data.get('readBy', []).toSet())
                  .size() == 0
+            // Seen time: sirf apni readAt entry, sirf abhi ka samay.
+            && request.resource.data.get('readAt', {})
+                 .diff(resource.data.get('readAt', {}))
+                 .affectedKeys().hasOnly([request.auth.uid])
+            && (!(request.auth.uid in request.resource.data.get('readAt', {}))
+                || request.resource.data.readAt[request.auth.uid]
+                     == request.time
+                || request.resource.data.readAt[request.auth.uid]
+                     == resource.data.get('readAt', {})
+                          .get(request.auth.uid, null))
             && request.resource.data.get('viewedBy', []).toSet()
                  .difference(resource.data.get('viewedBy', []).toSet())
                  .hasOnly([request.auth.uid])
@@ -977,10 +1053,10 @@ service cloud.firestore {
             && (resource.data.senderId == request.auth.uid
                 ? (canCreate()
                     || request.resource.data.diff(resource.data).affectedKeys()
-                         .hasOnly(['deletedFor', 'readBy']))
+                         .hasOnly(['deletedFor', 'readBy', 'readAt']))
                   && request.resource.data.diff(resource.data).affectedKeys()
                     .hasOnly(['text', 'edited', 'deletedEveryone',
-                      'deletedFor', 'reactions', 'readBy', 'viewedBy',
+                      'deletedFor', 'reactions', 'readBy', 'readAt', 'viewedBy',
                       'poll', 'keepForever', 'mediaUrl', 'mediaPublicId',
                       'mediaResourceType', 'mediaFormat', 'fileName',
                       'fileSize', 'duration'])
@@ -1017,7 +1093,7 @@ service cloud.firestore {
                         && request.resource.data.get('duration', 0) == 0
                         && request.resource.data.get('poll', null) == null)
                 : request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['reactions', 'readBy', 'deletedFor',
+                    .hasOnly(['reactions', 'readBy', 'readAt', 'deletedFor',
                       'viewedBy', 'poll', 'keepForever'])
                   && request.resource.data.get('mediaUrl', '')
                        == resource.data.get('mediaUrl', '')));

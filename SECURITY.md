@@ -388,6 +388,25 @@ To add true Firebase Cloud Messaging push later:
 - Public documentation and normal UI no longer state backend
   capacity or plan quotas; usage estimates remain admin-panel only.
 
+## v2.4.0 notes
+
+- Profile details moved to `users/{uid}/details/profile`, readable
+  only by the owner, an admin, friends, or anyone when the profile
+  is public. Writes are owner/admin only with field caps.
+- Admin username change can create the new username reservation;
+  the old reservation is kept as a tombstone because username
+  login uses an internal email derived from the old username.
+- A user can delete their own old email reservation only when a
+  new reserved email is already in place in the same write.
+- `searchGrams` on the profile document enables name search
+  beyond prefixes; it is capped at 220 entries and search results
+  are filtered client-side, so forged grams gain nothing.
+- Message `readAt` seen times: a member can only set their own
+  entry, and only to the current server time.
+- Disappearing-message queries are split so expired documents
+  cannot stall a whole chat query; starred/pinned messages stay
+  readable past the retention cutoff.
+
 ## v2.3.0 audit-fix release
 
 - Private-profile details (about/bio/cover/social links) are kept

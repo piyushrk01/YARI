@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.3.0
+- **Current version:** 2.4.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1006,6 +1006,43 @@ appears, with one automatic reload at boot (loop-protected).
   changing a password — each with a live strength meter. Password
   reset sets the new password on Firebase's hosted page, so the
   app cannot meter it there; Firebase's own minimum applies.
+
+## Version 2.4.0 notes
+
+- Chat redesign: clean DM-style bubbles with grouping (avatar on
+  the last message of a group, tail on the first), gradient own
+  bubbles, reaction chips attached under the bubble, Edited/Seen
+  labels, reply quotes, and a composer pill with camera, attach,
+  photo and emoji tools plus a round mic/send button.
+- WhatsApp-level chat actions: long-press reaction bar, swipe to
+  reply, message menu (reply, copy, forward, star, pin, info,
+  select, download, edit, report, delete), select-multiple with
+  bulk copy/star/forward/delete, message info with seen times,
+  voice-note waveform player, typing bubble and header typing
+  state, group online count, search highlighting, and a
+  scroll-to-bottom button with an unread count.
+- Feed redesign: clean post header, full-bleed rounded media,
+  large action bar, double-tap to like with a heart animation,
+  caption with author name, and comment preview.
+- Icon/button contrast in every theme: icon buttons sit on a
+  visible chip with a border in the header, bottom navigation,
+  composer, post actions, stories and settings.
+- Repeated error popups fixed: a failing background listener no
+  longer toasts on every retry (once per session per error code,
+  silent slow retry for missing-index fallbacks), and the same
+  error toast is shown at most once a minute.
+- Profile details (about, bio, cover, social links, pronouns)
+  now live in a friend-readable document, so friends can see a
+  private profile's details while non-friends cannot. Admin
+  username changes, old email reservation cleanup, name search
+  beyond prefixes (search grams), correct visible post counts,
+  server-backed friend suggestions, and disappearing/starred
+  message queries that no longer stall the chat.
+- Publishing the updated Firestore rules is required for this
+  release, before the app files. Composite indexes needed:
+  messages (expiresAt, createdAt) for disappearing messages, and
+  the feed/story/notification indexes from 2.3.0. Until an index
+  exists the app degrades quietly instead of showing popups.
 
 ## Version 2.3.0 notes
 
