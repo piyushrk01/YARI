@@ -143,6 +143,17 @@ async function checkForUpdate() {
   // Naya version hai: SW ko download karne kaho aur banner dikhao
   // (dismissed/applied check showUpdateBanner ke andar hai).
   registration?.update().catch(() => {});
+  // v3.0.2: naya version khud lag jaye (ek baar, loop-guard ke
+  // saath) — purana cached client naye rules se mismatch hokar
+  // chat band nahi karega. Banner sirf tab jab auto-apply usi
+  // version par pehle try ho chuka ho.
+  const applied = storedMark(APPLIED_KEY);
+  if (!(applied.version && !isNewerVersion(live, applied.version)
+        && Date.now() - applied.at < APPLIED_QUIET_MS)) {
+    pendingVersion = live;
+    setTimeout(applyUpdate, 1500);
+    return;
+  }
   showUpdateBanner(live);
 }
 
@@ -153,10 +164,12 @@ export function initUpdateFlow() {
   updateFlowStarted = true;
 
   let controllerChanged = false;
+  const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController && !reloading) return;
     // Sirf tab reload jab user ne khud Refresh dabaya ho. Chup-chaap
     // activate hue worker par reload/banner kuch nahi.
-    if (controllerChanged || !reloading) return;
+    if (controllerChanged) return;
     controllerChanged = true;
     location.reload();
   });
