@@ -361,6 +361,37 @@ service cloud.firestore {
     function blockedEither(a, b) {
       return blockedListHas(a, b) || blockedListHas(b, a);
     }
+    // @mention privacy (v2.8): recipient ki public mirror wali
+    // mentionPolicy — everyone / friends / none. Purane profile
+    // me field na ho to everyone (default). Khud ko mention
+    // array me nahi jayega.
+    function mentionAllowed(uid) {
+      return uid is string && uid != request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && (get(/databases/$(database)/documents/users/$(uid))
+              .data.get('privacy', {}).get('mentionPolicy', 'everyone')
+              == 'everyone'
+            || (get(/databases/$(database)/documents/users/$(uid))
+                  .data.get('privacy', {}).get('mentionPolicy', 'everyone')
+                  == 'friends'
+                && areFriends(request.auth.uid, uid)));
+    }
+    function mentionAtOk(mentions, i) {
+      return mentions.size() <= i || mentionAllowed(mentions[i]);
+    }
+    // Ek content me zyada se zyada 5 mention (rules document
+    // access seema ke andar rahe), duplicate nahi.
+    function mentionsOk(data) {
+      return data.get('mentions', []) is list
+        && data.get('mentions', []).size() <= 5
+        && data.get('mentions', []).toSet().size()
+             == data.get('mentions', []).size()
+        && mentionAtOk(data.get('mentions', []), 0)
+        && mentionAtOk(data.get('mentions', []), 1)
+        && mentionAtOk(data.get('mentions', []), 2)
+        && mentionAtOk(data.get('mentions', []), 3)
+        && mentionAtOk(data.get('mentions', []), 4);
+    }
     // Rate-limit: content create wale batch me private state ka
     // rl*At field server time par set hona chahiye, aur pichla
     // samay cooldown se purana ho. Field peeche le jana private
@@ -495,17 +526,22 @@ service cloud.firestore {
         && socialLinksOk(data.get('socialLinks', []))
         && strMax(data.get('pronouns', ''), 40);
     }
-    // Privacy mirror sirf 3 fields ka (poori settings public doc
+    // Privacy mirror sirf 4 fields ka (poori settings public doc
     // me nahi). Purane doc me bada privacy map ho to update me
-    // waise-ka-waisa reh sakta hai, naya sirf 3-field wala lagega.
+    // waise-ka-waisa reh sakta hai, naya sirf 4-field wala lagega.
+    // mentionPolicy mirror me hai taaki mention karne wala aur
+    // rules dono recipient ki pasand pehle se jaan saken.
     function profilePrivacyOk(data) {
       return data.get('privacy', {}) is map
         && data.get('privacy', {}).keys()
-             .hasOnly(['profileVisibility', 'showLastSeen', 'discoverable'])
+             .hasOnly(['profileVisibility', 'showLastSeen', 'discoverable',
+               'mentionPolicy'])
         && data.get('privacy', {}).get('profileVisibility', 'private')
              in ['public', 'private']
         && data.get('privacy', {}).get('showLastSeen', true) is bool
-        && data.get('privacy', {}).get('discoverable', true) is bool;
+        && data.get('privacy', {}).get('discoverable', true) is bool
+        && data.get('privacy', {}).get('mentionPolicy', 'everyone')
+             in ['everyone', 'friends', 'none'];
     }
     function legacyProfileFieldsFrozen(newData, oldData) {
       return (newData.get('settings', null) == oldData.get('settings', null)
@@ -1504,7 +1540,8 @@ service cloud.firestore {
                'mediaResourceType', 'mediaFormat', 'duration',
                'viewOnce', 'viewedBy', 'poll', 'forwarded', 'replyTo',
                'reactions', 'edited', 'deletedFor', 'deletedEveryone',
-               'readBy', 'readAt', 'createdAt', 'expiresAt'])
+               'readBy', 'readAt', 'createdAt', 'expiresAt', 'mentions',
+               'editedAt'])
           && strMax(request.resource.data.get('fileName', ''), 200)
           && strMax(request.resource.data.get('mediaPublicId', ''), 200)
           && request.resource.data.get('duration', 0) is number
@@ -1522,6 +1559,9 @@ service cloud.firestore {
           && (request.resource.data.get('type', 'text') == 'system'
               || rateOk('rlMessageAt', 700))
           && strMax(request.resource.data.get('text', ''), 4000)
+          && mentionsOk(request.resource.data)
+          && (request.resource.data.get('type', 'text') != 'system'
+              || request.resource.data.get('mentions', []).size() == 0)
           && (request.resource.data.get('type', 'text') == 'photo'
                 ? imageUrlOk(request.resource.data.get('mediaUrl', ''))
                   && request.resource.data.get('mediaResourceType', '') == 'image'
@@ -1741,12 +1781,20 @@ service cloud.firestore {
                     || request.resource.data.diff(resource.data).affectedKeys()
                          .hasOnly(['deletedFor', 'readBy', 'readAt']))
                   && request.resource.data.diff(resource.data).affectedKeys()
-                    .hasOnly(['text', 'edited', 'deletedEveryone',
+                    .hasOnly(['text', 'edited', 'editedAt', 'mentions',
+                      'deletedEveryone',
                       'deletedFor', 'reactions', 'readBy', 'readAt', 'viewedBy',
                       'poll', 'keepForever', 'mediaUrl', 'mediaPublicId',
                       'mediaResourceType', 'mediaFormat', 'fileName',
                       'fileSize', 'duration'])
                   && strMax(request.resource.data.get('text', ''), 4000)
+                  && (request.resource.data.get('mentions', [])
+                        == resource.data.get('mentions', [])
+                      || mentionsOk(request.resource.data))
+                  && (request.resource.data.get('editedAt', null)
+                        == resource.data.get('editedAt', null)
+                      || request.resource.data.get('editedAt', null)
+                           == request.time)
                   && (resource.data.get('deletedEveryone', false) != true
                       || request.resource.data.get('deletedEveryone', false)
                            == true)
@@ -1843,6 +1891,7 @@ service cloud.firestore {
         && request.resource.data.get('adminPinned', false) == false
         && (request.resource.data.get('featured', false) == false || isVerified())
         && strMax(request.resource.data.get('text', ''), 2000)
+        && mentionsOk(request.resource.data)
         && imageUrlOk(request.resource.data.get('mediaUrl', ''))
         && fileSizeOk(request.resource.data, 'photo')
         && request.resource.data.get('likes', []) is list
@@ -1852,7 +1901,8 @@ service cloud.firestore {
              'authorId', 'text', 'mediaUrl', 'mediaType', 'mediaItems',
              'mediaPublicId', 'fileName', 'fileSize', 'audience',
              'visibility', 'download', 'hideCounts', 'likes',
-             'commentCount', 'createdAt', 'featured', 'adminPinned', 'duration'])
+             'commentCount', 'createdAt', 'featured', 'adminPinned', 'duration',
+             'mentions', 'edited', 'editedAt'])
         && strMax(request.resource.data.get('fileName', ''), 200)
         && strMax(request.resource.data.get('mediaPublicId', ''), 200)
         && rateOk('rlPostAt', 60000)
@@ -1873,7 +1923,8 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (canCreate() && resource.data.authorId == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['text', 'edited', 'visibility', 'audience',
+                 .hasOnly(['text', 'edited', 'editedAt', 'mentions',
+                   'visibility', 'audience',
                    'download', 'hideCounts', 'featured', 'featuredAt'])
             && (request.resource.data.get('featuredAt', null)
                   == resource.data.get('featuredAt', null)
@@ -1901,6 +1952,13 @@ service cloud.firestore {
                 || audienceOk(request.resource.data))
             && request.resource.data.mediaUrl == resource.data.mediaUrl
             && strMax(request.resource.data.get('text', ''), 2000)
+            && (request.resource.data.get('mentions', [])
+                  == resource.data.get('mentions', [])
+                || mentionsOk(request.resource.data))
+            && (request.resource.data.get('editedAt', null)
+                  == resource.data.get('editedAt', null)
+                || request.resource.data.get('editedAt', null)
+                     == request.time)
             && request.resource.data.get('visibility', 'friends')
                  in ['public', 'friends']
             && request.resource.data.get('download', 'friends')
@@ -1988,10 +2046,12 @@ service cloud.firestore {
           && request.resource.data.authorId == request.auth.uid
           && request.resource.data.createdAt == request.time
           && request.resource.data.keys()
-               .hasOnly(['authorId', 'text', 'parentId', 'createdAt'])
+               .hasOnly(['authorId', 'text', 'parentId', 'createdAt',
+                 'mentions'])
           && request.resource.data.get('text', '') is string
           && request.resource.data.text.size() > 0
           && strMax(request.resource.data.text, 1000)
+          && mentionsOk(request.resource.data)
           && (request.resource.data.get('parentId', null) == null
               || (strMax(request.resource.data.parentId, 60)
                   && exists(/databases/$(database)/documents/posts/$(postId)/comments/$(request.resource.data.parentId))))
@@ -2066,6 +2126,7 @@ service cloud.firestore {
         && (storyVisibility(request.resource.data) != 'private'
             || request.resource.data.audience.size() == 1)
         && strMax(request.resource.data.get('text', ''), 500)
+        && mentionsOk(request.resource.data)
         && (request.resource.data.get('mediaType', 'text') == 'video'
               ? voiceUrlOk(request.resource.data.get('mediaUrl', ''))
               : imageUrlOk(request.resource.data.get('mediaUrl', '')))
@@ -2092,7 +2153,7 @@ service cloud.firestore {
              'authorId', 'text', 'mediaUrl', 'mediaType',
              'mediaPublicId', 'fileName', 'fileSize', 'duration',
              'visibility', 'download', 'audience', 'viewers',
-             'createdAt', 'expiresAt', 'featured'])
+             'createdAt', 'expiresAt', 'featured', 'mentions'])
         && strMax(request.resource.data.get('fileName', ''), 200)
         && strMax(request.resource.data.get('mediaPublicId', ''), 200)
         && rateOk('rlStoryAt', 60000)
@@ -2168,6 +2229,72 @@ service cloud.firestore {
     // par hona chahiye — koi kisi ko "admin" ya nakli message/
     // like ki notification nahi bhej sakta. Block kiye hue ko
     // notification bhi nahi jayegi (admin type chhod kar).
+    // Mention notification asal content se bandha (v2.8):
+    // refId chat:<conv>:<msg> / post:<id> / story:<id> /
+    // comment:<post>:<comment>. Recipient content ke mentions
+    // array me ho, content mera ho, recipient use dekh sakta ho,
+    // aur content abhi bana/edit hua ho (2 minute ki seema).
+    function mentionRecent(data) {
+      return (data.get('createdAt', null) != null
+            && data.createdAt + duration.value(2, 'm') > request.time)
+        || (data.get('editedAt', null) != null
+            && data.editedAt + duration.value(2, 'm') > request.time);
+    }
+    function mentionNotifOk(data) {
+      let me = request.auth.uid;
+      let name = myProfile().get('name', '');
+      let parts = data.get('refId', '').split(':');
+      return data.title == 'Mention kiya gaya'
+        && data.body.split(': ')[0] == name + ' ne aapko mention kiya'
+        && data.body.size() > name.size() + 24
+        && data.body.size() <= name.size() + 124
+        && ((parts.size() == 3 && parts[0] == 'chat'
+              && exists(/databases/$(database)/documents/conversations/$(parts[1]))
+              && me in convData(parts[1]).members
+              && data.to in convData(parts[1]).members
+              && exists(/databases/$(database)/documents/conversations/$(parts[1])/messages/$(parts[2]))
+              && get(/databases/$(database)/documents/conversations/$(parts[1])/messages/$(parts[2]))
+                   .data.senderId == me
+              && data.to in get(/databases/$(database)/documents/conversations/$(parts[1])/messages/$(parts[2]))
+                   .data.get('mentions', [])
+              && mentionRecent(get(/databases/$(database)/documents/conversations/$(parts[1])/messages/$(parts[2])).data))
+            || (parts.size() == 2 && parts[0] == 'post'
+              && exists(/databases/$(database)/documents/posts/$(parts[1]))
+              && get(/databases/$(database)/documents/posts/$(parts[1]))
+                   .data.authorId == me
+              && data.to in get(/databases/$(database)/documents/posts/$(parts[1]))
+                   .data.get('mentions', [])
+              && (get(/databases/$(database)/documents/posts/$(parts[1]))
+                    .data.get('visibility', 'friends') == 'public'
+                  || data.to in get(/databases/$(database)/documents/posts/$(parts[1]))
+                       .data.get('audience', []))
+              && mentionRecent(get(/databases/$(database)/documents/posts/$(parts[1])).data))
+            || (parts.size() == 2 && parts[0] == 'story'
+              && exists(/databases/$(database)/documents/stories/$(parts[1]))
+              && get(/databases/$(database)/documents/stories/$(parts[1]))
+                   .data.authorId == me
+              && data.to in get(/databases/$(database)/documents/stories/$(parts[1]))
+                   .data.get('mentions', [])
+              && (get(/databases/$(database)/documents/stories/$(parts[1]))
+                    .data.get('visibility', 'friends') == 'public'
+                  || data.to in get(/databases/$(database)/documents/stories/$(parts[1]))
+                       .data.get('audience', []))
+              && get(/databases/$(database)/documents/stories/$(parts[1]))
+                   .data.get('expiresAt', request.time) > request.time
+              && mentionRecent(get(/databases/$(database)/documents/stories/$(parts[1])).data))
+            || (parts.size() == 3 && parts[0] == 'comment'
+              && exists(/databases/$(database)/documents/posts/$(parts[1]))
+              && exists(/databases/$(database)/documents/posts/$(parts[1])/comments/$(parts[2]))
+              && get(/databases/$(database)/documents/posts/$(parts[1])/comments/$(parts[2]))
+                   .data.authorId == me
+              && data.to in get(/databases/$(database)/documents/posts/$(parts[1])/comments/$(parts[2]))
+                   .data.get('mentions', [])
+              && (get(/databases/$(database)/documents/posts/$(parts[1]))
+                    .data.get('visibility', 'friends') == 'public'
+                  || data.to in get(/databases/$(database)/documents/posts/$(parts[1]))
+                       .data.get('audience', []))
+              && mentionRecent(get(/databases/$(database)/documents/posts/$(parts[1])/comments/$(parts[2])).data)));
+    }
     function notifEventOk(data) {
       let me = request.auth.uid;
       let name = myProfile().get('name', '');
@@ -2177,7 +2304,8 @@ service cloud.firestore {
       // notification spam band. Sach: like par waqt ka nishan
       // post me nahi hai, isliye like/unlike karke dohraana
       // rules se pakka nahi rukta (client change report me).
-      return (data.type == 'admin' && isAdmin()
+      return (data.type == 'mention' && mentionNotifOk(data))
+        || (data.type == 'admin' && isAdmin()
             && data.title == 'YARI' && refId == '')
         || (data.type == 'friend_request' && refId == ''
             && data.title == 'Nayi friend request'
@@ -2266,7 +2394,7 @@ service cloud.firestore {
              ['to', 'actorId', 'type', 'title', 'body', 'refId',
               'read', 'createdAt'])
         && request.resource.data.get('type', '')
-             in ['message', 'friend_request', 'friend_accept', 'group', 'like', 'comment', 'admin']
+             in ['message', 'friend_request', 'friend_accept', 'group', 'like', 'comment', 'admin', 'mention']
         && strMax(request.resource.data.get('title', ''), 200)
         && strMax(request.resource.data.get('body', ''), 300)
         && strMax(request.resource.data.get('refId', ''), 120)

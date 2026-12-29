@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.7.0
+- **Current version:** 2.8.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1141,3 +1141,10 @@ ask the repository owner.
   auto-loading older messages, typing/seen refinements, voice
   seek, grouped bubbles with theme-correct tails, media time
   overlay, floating composer pill.
+
+## Version 2.8.0 notes
+
+- Native "Choose file" controls are hidden everywhere; story, group-photo and other pickers use a styled in-app file picker showing the chosen file name.
+- @mentions work in chat, posts, stories and comments: typing @ shows user suggestions, tapping a mention opens that profile, and mentioned users get a notification.
+- Settings → Privacy controls who can mention you: everyone, friends only, or no one.
+- Links in chat, posts, stories and comments are clickable and open safely in a new tab.

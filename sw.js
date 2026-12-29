@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v41";
+const SHELL_CACHE = "yari-shell-v42";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -88,6 +88,7 @@ const SHELL = [
   "./js/update.js",
   "./js/safety.js",
   "./js/social-links.js",
+  "./js/mentions.js",
   "./js/early.js",
   // Sirf chhota icon precache me; 512/maskable/apple icon
   // install ke samay browser khud laata hai (~190KB bachat).

@@ -450,3 +450,9 @@ To add true Firebase Cloud Messaging push later:
   SDK/browser error strings are not displayed. No rules change.
 - The admin module is never cached by the service worker and is
   always fetched from the network.
+
+## v2.8.0 notes
+
+- Mention privacy (`everyone` / `friends` / `none`) lives in the public privacy mirror so the client and Firestore rules can both enforce it. Content documents store at most five mentioned uids; rules validate each recipient's policy on create and on mention-changing edits.
+- Mention notifications are bound to the real chat message, post, story or comment, require the recipient to be in that content's mentions list and able to view it, and must be sent within two minutes of creation or edit. Blocked users still cannot notify each other.
+- Rich text rendering escapes user text first and only linkifies http(s)/www URLs with `rel="noopener noreferrer"`; mentions only become profile buttons for resolved users allowed by the stored mentions list.
