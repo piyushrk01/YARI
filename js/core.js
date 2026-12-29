@@ -1,13 +1,13 @@
 // YARI — shared state, utilities, icons, toast/modal helpers.
 
 import {
-  db, collection, doc, addDoc, serverTimestamp,
+  db, collection, doc, addDoc, serverTimestamp, writeBatch,
   query, where, limit, getDocs,
 } from "./firebase-init.js";
 import { avatarUrl, originalDownloadUrl } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
 import { pushHistory, syncPopHistory } from "./history.js";
-import { savePrivateState } from "./private-state.js";
+import { savePrivateState, privateStateRef } from "./private-state.js";
 
 export const state = {
   user: null,            // Firebase Auth user
@@ -137,9 +137,25 @@ export function avatarHTML(profile, size = "") {
     ? avatarUrl(profile.photoURL, size === "lg" ? 320 : 160)
     : localImageOverrides.get(profile.uid)?.photo || "";
   if (src) {
-    return `<img class="avatar ${size}" src="${esc(src)}" alt="${esc(profile.name || "")}" loading="lazy" />`;
+    return `<img class="avatar ${size}" src="${esc(src)}" alt="${esc(profile.name || "")}" data-initials="${esc(initials(profile.name || profile.username))}" loading="lazy" />`;
   }
   return `<div class="avatar ${size}" aria-hidden="true">${esc(initials(profile.name || profile.username))}</div>`;
+}
+
+// Tooti hui avatar photo (purana/deleted URL, network fail) par
+// toota icon na dikhe — usi jagah naam ke initials wala gola aa
+// jaye. Inline onerror CSP rok deta hai, isliye capture-phase
+// listener hai; ye dusri files ke img.avatar par bhi kaam karta hai.
+if (typeof document !== "undefined") {
+  document.addEventListener("error", (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.classList.contains("avatar")) return;
+    const fallback = document.createElement("div");
+    fallback.className = img.className;
+    fallback.setAttribute("aria-hidden", "true");
+    fallback.textContent = img.dataset.initials || initials(img.alt) || "?";
+    img.replaceWith(fallback);
+  }, true);
 }
 
 // Profile public hai ya private? Purane profiles me ye field nahi
@@ -268,12 +284,6 @@ export function nameHTML(profile, fallback = "") {
   return esc(profile.name || profile.username || fallback || t("Dost"))
     + verifiedBadge(profile);
 }
-export function nameHTMLByUid(uid, fallback = "") {
-  if (uid === state.user?.uid && state.profile) {
-    return esc(t("Aap")) + verifiedBadge(state.profile);
-  }
-  return nameHTML(state.users.get(uid), fallback);
-}
 
 // ---------- Auto-grow text box ----------
 // Textarea jaise-jaise lines badhein khud bada ho (max ~6 lines,
@@ -294,13 +304,27 @@ export function bindAutoGrow(el, maxPx = 168) {
   fitAutoGrow(el, maxPx);
 }
 
+const TOAST_MAX = 3;
 export function toast(message, isError = false) {
   const root = $("#toast-root");
+  if (!root) return;
+  // Wahi message pehle se dikh raha ho to dusra na lagao —
+  // purane ko hata kar taaza wala dikhao (screen reader bhi
+  // dobara sunega, stack bhi nahi badhega).
+  [...root.children].forEach((el) => {
+    if (el.textContent === String(message)) el.remove();
+  });
+  while (root.children.length >= TOAST_MAX) root.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = "toast" + (isError ? " error" : "");
+  // Error turant sunaya jaye (alert), aam khabar shaanti se
+  // (status). Root par aria-live nahi hai — har toast apna
+  // role khud rakhta hai, warna double announcement hota tha.
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-atomic", "true");
   el.textContent = message;
   root.appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  setTimeout(() => el.remove(), isError ? 5500 : 3800);
 }
 
 // ---- Modal/viewer layer + Android back ----
@@ -310,21 +334,67 @@ export function toast(message, isError = false) {
 let modalLayerClose = null; // abhi khule layer ko band karne wala fn
 export function isModalOpen() { return !!modalLayerClose; }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]),'
+  + ' select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+function modalFocusables(root) {
+  return [...root.querySelectorAll(FOCUSABLE)]
+    .filter((el) => el.getClientRects().length > 0);
+}
+
 // Layer register karo: closeFn asal band karne ka kaam karega.
 // Return hua close() button se band karne ke liye hai (history
 // entry bhi sync ho jati hai). Back se band ho to onClose chalega.
-export function registerModalLayer(closeFn, onClose, hash) {
+export function registerModalLayer(closeFn, onClose, hash, opts = {}) {
   let done = false;
+  // Band hone par focus wahi wapas jaye jahan se modal khula tha.
+  const previouslyFocused = document.activeElement;
+  const onKeydown = (e) => {
+    if (done || modalLayerClose !== finish) return;
+    if (e.key === "Escape") { e.preventDefault(); finish(false); return; }
+    if (e.key !== "Tab") return;
+    // Focus trap: Tab modal ke andar hi ghume, peeche ke page par
+    // na jaye (keyboard/screen-reader user atka na rahe).
+    const root = $("#modal-root");
+    if (!root) return;
+    const items = modalFocusables(root);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first
+        || !root.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last
+        || !root.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  };
   const finish = (fromBack) => {
     if (done) return;
     done = true;
+    document.removeEventListener("keydown", onKeydown, true);
     if (modalLayerClose === finish) modalLayerClose = null;
     closeFn();
     if (!fromBack) syncPopHistory("modal");
     onClose?.();
+    if (previouslyFocused?.isConnected
+        && typeof previouslyFocused.focus === "function") {
+      previouslyFocused.focus({ preventScroll: true });
+    }
   };
   modalLayerClose = finish;
+  document.addEventListener("keydown", onKeydown, true);
   pushHistory({ kind: "modal", hash, onPop: () => finish(true) });
+  // Initial focus: caller ne jagah di ho to wahan, warna sheet par
+  // (screen reader title sunega; phone par keyboard khud nahi
+  // khulega), sheet na ho (viewer/story) to pehle button par.
+  requestAnimationFrame(() => {
+    if (done || modalLayerClose !== finish) return;
+    const root = $("#modal-root");
+    if (!root || root.contains(document.activeElement)) return;
+    const target = (opts.initialFocus && $(opts.initialFocus, root))
+      || $("[autofocus]", root) || $(".modal-sheet", root)
+      || modalFocusables(root)[0];
+    target?.focus({ preventScroll: true });
+  });
   return () => finish(false);
 }
 // Back handler ke liye: khula modal band karo (history pehle hi pop ho chuki).
@@ -341,11 +411,22 @@ export function clearModalLayer() {
 }
 
 // Modal sheet kholta hai; band karne ka function return karta hai.
+let modalTitleSeq = 0;
 export function openModal(html, opts = {}) {
   const root = $("#modal-root");
-  root.innerHTML = `<div class="modal-backdrop"><div class="modal-sheet" role="dialog" aria-modal="true">${html}</div></div>`;
+  root.innerHTML = `<div class="modal-backdrop"><div class="modal-sheet" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
+  const sheet = $(".modal-sheet", root);
+  // Screen reader modal ka naam title se padhe.
+  const title = $(".modal-title", sheet);
+  if (title) {
+    if (!title.id) title.id = `modal-title-${++modalTitleSeq}`;
+    sheet.setAttribute("aria-labelledby", title.id);
+  } else if (opts.label) {
+    sheet.setAttribute("aria-label", opts.label);
+  }
   const backdrop = $(".modal-backdrop", root);
-  const close = registerModalLayer(() => { root.innerHTML = ""; }, opts.onClose, opts.hash);
+  const close = registerModalLayer(() => { root.innerHTML = ""; },
+    opts.onClose, opts.hash, { initialFocus: opts.initialFocus });
   backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
   $$("[data-close-modal]", root).forEach((b) => b.addEventListener("click", close));
   return { root, close };
@@ -362,7 +443,7 @@ export function confirmModal(title, body, confirmLabel) {
       <div class="row" style="gap:10px">
         <button class="btn btn-ghost grow" data-no>${t("Cancel")}</button>
         <button class="btn btn-danger grow" data-yes>${esc(confirmLabel || t("Haan, karo"))}</button>
-      </div>`, { onClose: () => done(false) });
+      </div>`, { onClose: () => done(false), initialFocus: "[data-no]" });
     $("[data-no]", root).onclick = () => { done(false); close(); };
     $("[data-yes]", root).onclick = () => { done(true); close(); };
   });
@@ -400,7 +481,7 @@ export function openMediaViewer(url, type, title = "", fileName = "", opts = {})
     ? `<video src="${esc(url)}" controls autoplay playsinline></video>`
     : `<img src="${esc(url)}" alt="${esc(title)}" draggable="false" />`;
   root.innerHTML = `
-    <div class="viewer">
+    <div class="viewer" role="dialog" aria-modal="true" aria-label="${esc(title || t(isVideo ? "Video" : "Photo"))}">
       <div class="viewer-head">
         <button class="icon-btn viewer-close" data-close aria-label="${esc(t("Band karo"))}">${icon("close")}</button>
         <div class="grow ellipsis"><b>${esc(title)}</b></div>
@@ -500,10 +581,6 @@ export async function notify(toUid, type, title, body, refId = "") {
 // Media (photo/video/voice/file) Cloudinary par original quality me
 // jata hai — upload/limits/download ke tools js/media.js me hain.
 
-export function safeFileName(name) {
-  return String(name || "file").replace(/[^\w.\-]+/g, "_").slice(-80);
-}
-
 export function friendlyError(err) {
   const code = err?.code || "";
   const map = {
@@ -528,8 +605,51 @@ export function friendlyError(err) {
     "auth/requires-recent-login": t("Suraksha ke liye ek baar phir login karke try karo."),
     "auth/user-mismatch": t("Ye dusra account hai. Apne hi account se confirm karo, phir try karo."),
     "auth/provider-already-linked": t("Ye login tareeka pehle se is account se juda hai."),
+    "auth/invalid-login-credentials": t("Username ya password galat hai. Dobara check karo."),
+    "auth/missing-email": t("Email likho."),
+    "auth/internal-error": t("Kuch galat ho gaya. Dobara try karo."),
+    "auth/expired-action-code": t("Ye link purana ho gaya hai. Naya link mangao aur phir try karo."),
+    "auth/invalid-action-code": t("Ye link sahi nahi hai ya pehle use ho chuka hai. Naya link mangao."),
+    "auth/quota-exceeded": t("Aaj ki limit poori ho gayi. Kal phir try karo."),
+    "already-exists": t("Ye pehle se maujood hai."),
+    "not-found": t("Ye cheez nahi mili. Shayad delete ho chuki hai."),
+    "invalid-argument": t("Kuch galat bhar diya hai. Dobara check karo."),
+    "failed-precondition": t("Abhi ye nahi ho sakta. Page refresh karke phir try karo."),
+    "aborted": t("Kaam beech me ruk gaya. Dobara try karo."),
+    "cancelled": t("Kaam ruk gaya. Dobara try karo."),
+    "deadline-exceeded": t("Bahut der lag gayi. Internet check karke dobara try karo."),
+    "resource-exhausted": t("Aaj ki limit poori ho gayi. Kuch der baad phir try karo."),
+    "unauthenticated": t("Pehle login karo."),
+    "storage/unauthorized": t("Permission nahi mili."),
+    "storage/canceled": t("Upload ruk gaya. Dobara try karo."),
+    "storage/object-not-found": t("Ye file nahi mili. Shayad delete ho chuki hai."),
+    "storage/quota-exceeded": t("Storage ki limit poori ho gayi. Admin se baat karo."),
+    "storage/retry-limit-exceeded": t("Upload nahi ho paya. Internet check karke dobara try karo."),
+    "storage/unknown": t("Upload nahi ho paya. Dobara try karo."),
   };
-  return map[code] || err?.message || t("Kuch galat ho gaya. Dobara try karo.");
+  if (map[code]) return map[code];
+  // Code wala error SDK ka hai — uska raw English message user ko
+  // kabhi mat dikhao (pehle err.message seedha leak hota tha).
+  // Asli wajah console me rakho taaki debug ho sake.
+  if (code) {
+    console.warn("friendlyError:", code, err?.message || err);
+    if (code.startsWith("auth/")) return t("Login me dikkat aayi. Dobara try karo.");
+    if (code.startsWith("storage/")) return t("File ka kaam nahi ho paya. Dobara try karo.");
+    return t("Kuch galat ho gaya. Dobara try karo.");
+  }
+  const message = String(err?.message || err || "").trim();
+  // Bina code ke app ke apne friendly message (t() wale) waise hi
+  // dikhao, lekin JS/SDK ke raw English error aur andar ke
+  // ALL_CAPS code user ko mat dikhao.
+  const rawLeak = !message
+    || /^[A-Z][A-Z0-9_]{2,}$/.test(message)
+    || /^(TypeError|ReferenceError|RangeError|SyntaxError|Firebase|AbortError|QuotaExceededError|Missing or insufficient|The operation|Network request failed|Failed to fetch|Load failed|Cannot |undefined is not|null is not)/.test(message)
+    || /firebase/i.test(message);
+  if (rawLeak) {
+    if (message) console.warn("friendlyError:", message);
+    return t("Kuch galat ho gaya. Dobara try karo.");
+  }
+  return message;
 }
 
 // Inline SVG icons (emoji icons nahi).
@@ -554,8 +674,6 @@ const ICON_PATHS = {
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/>',
   pin: '<path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
-  star: '<path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z"/>',
-  moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   settings: '<circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
@@ -588,7 +706,6 @@ const ICON_PATHS = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
   eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6.5 0 10 6 10 6a17 17 0 0 1-3.2 3.7M6.6 6.9A16.6 16.6 0 0 0 2 12s3.5 6 10 6c1.5 0 2.9-.3 4.1-.9"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/>',
-  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="14" r="3.5"/>',
 };
 
@@ -676,13 +793,13 @@ export function openReportModal({ targetType, targetId, convId = "", targetAutho
     <p class="muted" style="line-height:1.55;margin-bottom:14px">
       ${t("Ye report sirf app admin ko jayegi. Jiski report kar rahe ho use pata nahi chalega.")}
     </p>
-    <div class="field"><label>${t("Wajah choose karo")}</label>
-      <div style="display:flex;flex-wrap:wrap;gap:8px">
+    <div class="field"><span class="field-label" id="report-reason-label">${t("Wajah choose karo")}</span>
+      <div style="display:flex;flex-wrap:wrap;gap:8px" role="group" aria-labelledby="report-reason-label">
         ${reasons.map((r, i) => `<button type="button" class="chip-btn ${i === 0 ? "on" : ""}" data-reason="${esc(r)}">${esc(t(r))}</button>`).join("")}
       </div>
     </div>
-    <div class="field"><label>${t("Kuch aur batana hai? (optional)")}</label>
-      <textarea class="input" data-report-note maxlength="300" placeholder="${t("Admin ke liye note…")}"></textarea></div>
+    <div class="field"><label for="report-note">${t("Kuch aur batana hai? (optional)")}</label>
+      <textarea class="input" id="report-note" data-report-note maxlength="300" placeholder="${t("Admin ke liye note…")}"></textarea></div>
     <button class="btn btn-danger btn-block" data-report-send>${t("Report bhejo")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
   let reason = reasons[0];
@@ -693,7 +810,11 @@ export function openReportModal({ targetType, targetId, convId = "", targetAutho
   $("[data-report-send]", root).onclick = async (e) => {
     e.target.disabled = true;
     try {
-      await addDoc(collection(db, "reports"), {
+      // Report + rate-limit nishan ek hi batch me (v2.3.0 rules:
+      // 30 second me ek report; private state ka rlReportAt usi
+      // batch me server time par set hona chahiye).
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, "reports")), {
         reporterId: state.user.uid,
         targetType, targetId, convId, targetAuthorId,
         preview: String(preview || "").slice(0, 200),
@@ -702,6 +823,9 @@ export function openReportModal({ targetType, targetId, convId = "", targetAutho
         status: "open",
         createdAt: serverTimestamp(),
       });
+      batch.set(privateStateRef(state.user.uid),
+        { rlReportAt: serverTimestamp() }, { merge: true });
+      await batch.commit();
       close();
       toast(t("Report admin ko bhej di. Dhanyavaad!"));
     } catch (err) {

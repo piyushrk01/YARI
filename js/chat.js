@@ -3,16 +3,17 @@
 // read ticks, unread counts, mute).
 
 import {
-  db, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
-  query, orderBy, limitToLast, endBefore, onSnapshot, serverTimestamp, arrayUnion,
-  arrayRemove, increment, writeBatch, deleteField,
+  db, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc,
+  query, where, orderBy, limitToLast, endBefore, onSnapshot, serverTimestamp,
+  Timestamp, arrayUnion, arrayRemove, increment, writeBatch, deleteField,
 } from "./firebase-init.js";
+import { privateStateRef } from "./private-state.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtTime, fmtAgo, fmtSize, dmId,
   userName, toast, notify, openModal, confirmModal, openMediaViewer,
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
   toggleStar, openReportModal, registerModalLayer, normalizeMessage,
-  nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow, canViewFullProfile,
+  nameHTML, verifiedBadge, fitAutoGrow, canViewFullProfile,
   closeModalLayer, isModalOpen,
 } from "./core.js";
 import {
@@ -40,6 +41,28 @@ export const isBlockedUid = (uid) => !!uid && blockedUids().includes(uid);
 // ye filter nahi lagta (group baaki doston ka bhi hai).
 export const isBlockedDM = (conv) =>
   conv?.type === "dm" && isBlockedUid(convOtherUid(conv));
+
+// Draft key me UID: ek hi phone par dusra account login kare to
+// pehle wale ka aadha likha message use na dikhe.
+const draftKey = (convId, uid = state.user?.uid) =>
+  `yari-draft-${uid || "anon"}-${convId}`;
+// Logout par main/auth isse bulaye: is user ke saare draft saaf.
+// UID na mile to saare draft (purani bina-UID wali key bhi) saaf —
+// aadha likha text agle account ko kabhi na mile.
+export function clearAllDrafts(uid = state.user?.uid) {
+  try {
+    const prefix = uid ? `yari-draft-${uid}-` : "yari-draft-";
+    for (const key of Object.keys(localStorage)) {
+      // Purani bina-UID key (yari-draft-<convId>) kisi ki bhi ho
+      // sakti hai — logout par wo bhi hamesha saaf karo.
+      const legacy = key.startsWith("yari-draft-")
+        && key.split("-").length === 3;
+      if (key.startsWith(prefix) || (uid && legacy)) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch (_) { /* private mode — draft tha hi nahi */ }
+}
 export function convTitle(conv) {
   if (conv.type === "group") return conv.name || t("Group");
   const p = state.users.get(convOtherUid(conv));
@@ -113,6 +136,33 @@ export const isMessageExpired = (m, conv, now = Date.now()) => {
   return exp > 0 && exp !== Infinity && exp <= now;
 };
 
+// Messages query ka retention cutoff (v2.3.0 rules): expired
+// (retention pura) message dusra member padh hi nahi sakta, aur
+// Firestore rules filter nahi hote — query me ek bhi expired doc
+// aaya to POORI query permission-denied ho jati hai. Isliye har
+// messages query createdAt > cutoff ke saath jati hai. Retention
+// ghataane ki 24h mohlat me purane messages bhi padhe ja sakte
+// hain, isliye mohlat ke dauraan cutoff 15 din peeche tak jata
+// hai (chat khuli rahe aur mohlat
+// beech me khatm ho jaye to listener error par naya cutoff ke
+// saath dobara lagta hai — subscribeRoom dekho).
+// Seema: starred/pinned (keepForever) message cutoff se purana ho
+// to is query me nahi aayega — starred list private state ki copy
+// se dikhti hai, pinned conv doc me rehta hai.
+export function messageRetentionCutoff(conv, now = Date.now()) {
+  const days = retentionDaysOf(conv);
+  let cutoff = now - days * DAY_MS;
+  const changedAt = toMillis(conv?.retentionChangedAt);
+  if (changedAt && changedAt + DAY_MS > now) {
+    // Mohlat me sabse purana (15 din wala) message bhi padha ja
+    // sakta hai — PDF download ki mohlat yahi hai.
+    cutoff = Math.min(cutoff, changedAt - 15 * DAY_MS);
+  }
+  // Seema se 1 minute aage: client/server ghadi ke chhote farak
+  // par bilkul seema wala doc expired hokar query na rok de.
+  return Timestamp.fromMillis(cutoff + 60 * 1000);
+}
+
 // Exact date + time, warning/PDF ke liye ("28 Dec, 3:45 PM").
 export function fmtExactDateTime(ms) {
   const d = new Date(ms);
@@ -128,7 +178,8 @@ export function fmtExactDateTime(ms) {
 async function postSystemMessage(convId, sysKey, sysParams = {}) {
   const text = sysKey.replace(/\{(\w+)\}/g, (_, k) => String(sysParams[k] ?? ""));
   try {
-    await addDoc(collection(db, "conversations", convId, "messages"), {
+    const batch = writeBatch(db);
+    batch.set(doc(collection(db, "conversations", convId, "messages")), {
       senderId: state.user.uid, text, type: "system",
       sysKey, sysParams,
       mediaUrl: "", fileName: "", fileSize: 0,
@@ -140,10 +191,11 @@ async function postSystemMessage(convId, sysKey, sysParams = {}) {
       // System message bhi retention se jayega (createdAt se).
       expiresAt: null,
     });
-    await updateDoc(doc(db, "conversations", convId), {
+    batch.update(doc(db, "conversations", convId), {
       lastMessage: text, lastMessageKey: sysKey, lastMessageParams: sysParams,
       lastMessageAt: serverTimestamp(), lastSenderId: state.user.uid,
     });
+    await batch.commit();
   } catch (_) { /* system message na jaye to bhi kaam ho gaya hai */ }
 }
 function convAvatar(conv, size = "") {
@@ -215,7 +267,13 @@ export async function sendMessage(conv, {
   // retention se chhota ho tab). Retention expiry createdAt se
   // ginni jati hai, taaki retention badhaane par purane messages
   // ko bhi zyada samay mile (messageExpiryMs dekho).
-  const msgRef = await addDoc(collection(db, "conversations", conv.id, "messages"), {
+  // Message + conversation update ek hi writeBatch me: ya dono
+  // jayenge ya koi nahi. Pehle message jaakar update fail hota to
+  // chat list purana preview/unread dikhati aur retry par duplicate
+  // message ban jata tha. Notify batch ke BAAD hai (neeche).
+  const msgRef = doc(collection(db, "conversations", conv.id, "messages"));
+  const batch = writeBatch(db);
+  batch.set(msgRef, {
     senderId: me, text, type, sysKey, sysParams: sysParams || {},
     mediaUrl, fileName, fileSize,
     mediaPublicId, mediaResourceType, mediaFormat, duration,
@@ -240,19 +298,34 @@ export async function sendMessage(conv, {
         key: "File: {fileName}", params: { fileName } }
     : { text: text.slice(0, 90), key: "", params: {} };
   const preview = previewInfo.text;
+  const muted = new Set(conv.mutedBy || []);
   const updates = {
     lastMessage: preview, lastMessageKey: previewInfo.key,
     lastMessageParams: previewInfo.params,
     lastMessageAt: serverTimestamp(), lastSenderId: me,
   };
   for (const member of conv.members) {
-    if (member !== me) updates[`unread.${member}`] = increment(1);
+    // Mute kiye hue / mere block kiye hue member ka unread nahi
+    // badhega. (Jisne MUJHE block kiya hai, uski list uske private
+    // state me hai — sender ko pata nahi chal sakta; us taraf chat
+    // list/badge me blocked DM chhupa rehta hai.)
+    if (member !== me && !muted.has(member) && !isBlockedUid(member)) {
+      updates[`unread.${member}`] = increment(1);
+    }
   }
-  await updateDoc(doc(db, "conversations", conv.id), updates);
+  batch.update(doc(db, "conversations", conv.id), updates);
+  // Rate-limit (v2.3.0 rules): 700ms me ek message. Private state
+  // ka rlMessageAt usi batch me server time par set hota hai —
+  // alag write hota to rules message hi rok dete. System message
+  // (group bana/add hua) isse exempt hai, bilkul rules jaisa.
+  if (type !== "system") {
+    batch.set(privateStateRef(me),
+      { rlMessageAt: serverTimestamp() }, { merge: true });
+  }
+  await batch.commit();
 
-  const muted = new Set(conv.mutedBy || []);
   for (const member of conv.members) {
-    if (member === me || muted.has(member)) continue;
+    if (member === me || muted.has(member) || isBlockedUid(member)) continue;
     if (isOnline(state.users.get(member))) continue;
     const title = conv.type === "group"
       ? `${conv.name} me naya message`
@@ -525,6 +598,13 @@ export function openCreateGroup() {
       const uid = btn.dataset.member;
       const box = btn.querySelector(".checkbox");
       if (selected.has(uid)) { selected.delete(uid); box.classList.remove("on"); box.textContent = ""; }
+      else if (selected.size >= 7) {
+        // Rules shuruaati group me zyada se zyada 8 member (main +
+        // 7 dost) dete hain — har member dost hona rules check
+        // karte hain. Baaki dost baad me add/invite se aayenge.
+        toast(t("Shuruaat me zyada se zyada 7 dost add kar sakte ho. Baaki dost group banne ke baad add karo ya invite link bhejo."), true);
+        return;
+      }
       else { selected.add(uid); box.classList.add("on"); box.textContent = "✓"; }
       $("[data-g-count]", root).textContent = selected.size;
     };
@@ -553,7 +633,11 @@ export function openCreateGroup() {
     e.target.textContent = t("Group ban raha hai…");
     try {
       const members = [state.user.uid, ...selected];
-      const convRef = await addDoc(collection(db, "conversations"), {
+      // Group + rate-limit nishan ek hi batch me (v2.3.0 rules:
+      // 20 second me ek group; rlGroupAt usi batch me chahiye).
+      const convRef = doc(collection(db, "conversations"));
+      const batch = writeBatch(db);
+      batch.set(convRef, {
         type: "group", members, admins: [state.user.uid],
         name, description: $("[data-g-desc]", root).value.trim(), photoURL: "",
         mutedBy: [], createdBy: state.user.uid, createdAt: serverTimestamp(),
@@ -563,6 +647,9 @@ export function openCreateGroup() {
         disappearAfterSec: disappearingDefaultSec(),
         retentionDays: retentionDefaultDays(), inviteCode: "",
       });
+      batch.set(privateStateRef(state.user.uid),
+        { rlGroupAt: serverTimestamp() }, { merge: true });
+      await batch.commit();
       await postSystemMessage(convRef.id, "{name} ne group banaya",
         { name: state.profile?.name || "Dost" });
       if (photo) {
@@ -654,7 +741,8 @@ export async function openChatRoom(convId, opts = {}) {
   room = {
     convId, conv, messages: [], olderMessages: [], olderDone: false,
     loadingOlder: false, messagesLoaded: false, messagesError: false,
-    unsubs: [], replyTo: null,
+    unsubs: [], replyTo: null, messageDocs: new Map(),
+    serverSearch: null, searchTimer: null, searchToken: 0,
     editingId: null, actionId: null, search: "", typingUsers: [],
     typingTimer: null, lastTypingSent: 0,
   };
@@ -679,6 +767,7 @@ export function closeChatRoom(opts = {}) {
   if (!opts.keepHistory) syncPopHistory("chat");
   room.unsubs.forEach((u) => u());
   clearTimeout(room.typingTimer);
+  clearTimeout(room.searchTimer);
   clearTyping();
   room = null;
   state.activeChatId = null;
@@ -707,7 +796,8 @@ function drawRoomShell() {
   el.classList.remove("room-opening");
   void el.offsetWidth;
   el.classList.add("room-opening");
-  const draft = localStorage.getItem(`yari-draft-${conv.id}`) || "";
+  let draft = "";
+  try { draft = localStorage.getItem(draftKey(conv.id)) || ""; } catch (_) {}
   el.innerHTML = `
     <div class="chat-head">
       <button class="icon-btn back-btn" data-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
@@ -752,9 +842,28 @@ function drawRoomShell() {
     const bar = $("[data-search-bar]", el);
     bar.classList.toggle("hidden");
     if (!bar.classList.contains("hidden")) $("[data-search-input]", el).focus();
-    else { room.search = ""; renderMessages(); }
+    else {
+      room.search = ""; room.serverSearch = null;
+      room.searchToken += 1; clearTimeout(room.searchTimer);
+      renderMessages();
+    }
   };
-  $("[data-search-input]", el).oninput = (e) => { room.search = e.target.value; renderMessages(); };
+  $("[data-search-input]", el).oninput = (e) => {
+    room.search = e.target.value;
+    renderMessages(); // load hue par turant result
+    clearTimeout(room.searchTimer);
+    const q = room.search.trim().toLowerCase();
+    if (q.length >= 2) {
+      // Thoda ruk kar server search: har akshar par poora scan nahi.
+      const convId = room.convId;
+      room.searchTimer = setTimeout(() => {
+        if (room?.convId === convId) searchServerMessages(q);
+      }, 450);
+    } else {
+      room.serverSearch = null;
+      room.searchToken += 1;
+    }
+  };
   $("[data-scroll-down]", el).onclick = () => {
     const holder = $("[data-messages]", el);
     holder.scrollTo({ top: holder.scrollHeight, behavior: "smooth" });
@@ -778,7 +887,7 @@ function drawRoomShell() {
   input.addEventListener("input", () => {
     autoGrow();
     syncSendMic();
-    if (!room.editingId) localStorage.setItem(`yari-draft-${conv.id}`, input.value);
+    if (!room.editingId) { try { localStorage.setItem(draftKey(conv.id), input.value); } catch (_) {} }
     sendTyping();
   });
   input.addEventListener("focus", () => {
@@ -841,8 +950,12 @@ function updateComposerState() {
 
 function subscribeRoom() {
   const convId = room.convId;
-  const msgQuery = query(
+  // Retention cutoff ke bina query expired doc par atak jati hai
+  // (upar messageRetentionCutoff dekho). Cutoff har listener
+  // start par taaza banta hai.
+  const buildMsgQuery = () => query(
     collection(db, "conversations", convId, "messages"),
+    where("createdAt", ">", messageRetentionCutoff(currentConv())),
     orderBy("createdAt", "asc"), limitToLast(150));
   // Messages listener error par band ho jata hai; dobara lagao taaki
   // naye messages bina chat band-khole live aate rahein.
@@ -851,11 +964,12 @@ function subscribeRoom() {
   let msgRetries = 0;
   const startMsgListener = () => {
     if (!room || room.convId !== convId) return;
-    msgUnsub = onSnapshot(msgQuery, (snap) => {
+    msgUnsub = onSnapshot(buildMsgQuery(), (snap) => {
       if (!room || room.convId !== convId) return;
       msgRetries = 0;
       room.messagesError = false;
       const firstLoad = !room.messagesLoaded;
+      snap.docs.forEach((d) => room.messageDocs.set(d.id, d));
       const live = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
       const liveIds = new Set(live.map((m) => m.id));
       room.messages = [
@@ -1007,17 +1121,30 @@ async function markMessagesRead() {
   // nahi dikhega — readBy me apna naam mat jodo.
   if (getSettings().chat.readReceipts === false) return;
   const me = state.user.uid;
+  const convId = room.convId;
   const unreadMsgs = room.messages.filter(
     (m) => m.senderId !== me && !(m.readBy || []).includes(me));
-  if (!unreadMsgs.length) return;
+  if (!unreadMsgs.length || room.markingRead) return;
+  // 100 se zyada unread hon to bhi saare mark hon: Firestore batch
+  // ki limit 500 hai, isliye 400-400 ke tukdo me loop. Pehle sirf
+  // aakhri 100 hote the, baaki hamesha bina-read reh jate the.
+  room.markingRead = true;
   try {
-    const batch = writeBatch(db);
-    unreadMsgs.slice(-100).forEach((m) => {
-      batch.update(doc(db, "conversations", room.convId, "messages", m.id),
-        { readBy: arrayUnion(me) });
-    });
-    await batch.commit();
-  } catch (_) {}
+    for (let i = 0; i < unreadMsgs.length; i += 400) {
+      const batch = writeBatch(db);
+      unreadMsgs.slice(i, i + 400).forEach((m) => {
+        batch.update(doc(db, "conversations", convId, "messages", m.id),
+          { readBy: arrayUnion(me) });
+      });
+      await batch.commit();
+      // Local copy bhi taaza karo taaki agla snapshot aane tak
+      // wahi messages dobara batch me na jayein.
+      unreadMsgs.slice(i, i + 400).forEach((m) => {
+        m.readBy = [...(m.readBy || []), me];
+      });
+    }
+  } catch (_) { /* jo tukda fail hua, agle snapshot par phir try hoga */ }
+  finally { if (room?.convId === convId) room.markingRead = false; }
 }
 
 function sendTyping() {
@@ -1077,13 +1204,40 @@ function senderHue(uid) {
   return SENDER_HUES[h % SENDER_HUES.length];
 }
 
+// Linkify surakshit tareeke se: pehle poora text esc() se guzarta
+// hai, phir escaped text me link banta hai — user ka likha <, "
+// kabhi HTML/attribute tod nahi sakta. Sirf http(s):// aur www.
+// wale link bante hain (javascript: waghera kabhi nahi), aur har
+// link rel="noopener noreferrer" ke saath naye tab me khulta hai.
+export function linkifyText(text) {
+  return esc(text).replace(
+    /(?:https?:\/\/|www\.)(?:(?!&(?:quot|lt|gt|#39);)[^\s])+/g,
+    (raw) => {
+      // Sentence ke aakhir wala viram link ka hissa nahi hai.
+      let url = raw;
+      let tail = "";
+      while (url && /[.,!?;:\]]$/.test(url)) {
+        tail = url.at(-1) + tail;
+        url = url.slice(0, -1);
+      }
+      // Band bracket tabhi kaato jab khula bracket link me na ho.
+      while (url.endsWith(")") && !url.includes("(")) {
+        tail = ")" + tail;
+        url = url.slice(0, -1);
+      }
+      if (!url || url === "www.") return raw;
+      const href = url.startsWith("www.") ? `https://${url}` : url;
+      return `<a class="msg-link" href="${href}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline;word-break:break-all">${url}</a>${tail}`;
+    });
+}
+
 function messageHTML(m, conv, isNew = false, group = { first: true, last: true }) {
   const me = state.user.uid;
   const mine = m.senderId === me;
   if ((m.deletedFor || []).includes(me)) return "";
   if (m.type === "system" || m.sysKey) {
     const sysText = m.sysKey ? t(m.sysKey, m.sysParams || {}) : (m.text || "");
-    return `<div style="text-align:center;margin:6px 0" id="msg-${esc(m.id)}">
+    return `<div style="text-align:center;margin:6px 0" id="msg-${esc(m.id)}" data-key="msg-${esc(m.id)}">
       <span class="chip">${esc(sysText)}</span></div>`;
   }
   const sender = state.users.get(m.senderId);
@@ -1114,9 +1268,10 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
       media = `<button class="view-once-btn" data-view-once="${esc(m.id)}">
         ${icon("eye")} ${esc(m.type === "video"
           ? t("Ek baar dekhne wali video — dekhne ke liye tap karo")
-          : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>`;
+          : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>
+        <span class="muted small" style="display:block;margin-top:4px">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</span>`;
     } else if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" />`;
+      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
     } else if (m.type === "video" && m.mediaUrl) {
       media = `<button type="button" class="msg-media-wrap" data-view-media="${esc(m.id)}" aria-label="${esc(t("Video"))}">
         <video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" playsinline preload="none" tabindex="-1"></video>
@@ -1141,7 +1296,12 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     const fwd = m.forwarded ? `<span class="forwarded-label">${icon("forward")} ${esc(t("Forward kiya gaya"))}</span>` : "";
     const star = isStarred(m.id) ? `<span class="star-mark">${icon("star")}</span>` : "";
     const hasMedia = ["photo", "video"].includes(m.type) && !!m.mediaUrl && !m.viewOnce;
-    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}" role="button" tabindex="0">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${esc(m.text)}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
+    // Bubble khud button NAHI hai: uske andar poll option, link,
+    // audio controls, quote jaise interactive hisse hote hain —
+    // button ke andar button/link galat (nested interactive) hai.
+    // Tap se actions phir bhi khulte hain, keyboard ke liye neeche
+    // alag "Message options" button hai.
+    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${linkifyText(m.text)}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
   }
   const reactions = m.deletedEveryone ? [] : Object.entries(m.reactions || {});
   const reactionHTML = reactions.length
@@ -1163,12 +1323,13 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
       ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
     </div>` : "";
   return `
-  <div class="msg-row ${mine ? "me" : "them"}${group.first ? " first" : ""}${group.last ? " last" : ""}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}">
+  <div class="msg-row ${mine ? "me" : "them"}${group.first ? " first" : ""}${group.last ? " last" : ""}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}" data-key="msg-${esc(m.id)}">
     ${!mine && conv.type === "group"
       ? (group.last ? avatarHTML(sender, "sm") : `<span class="avatar sm avatar-spacer" aria-hidden="true"></span>`)
       : ""}
     <div class="msg-col">
       ${body}
+      ${m.deletedEveryone ? "" : `<button type="button" class="icon-btn" data-bubble-options="${esc(m.id)}" aria-label="${esc(t("Message options"))}" aria-expanded="${room.actionId === m.id}" style="width:28px;height:28px;min-height:28px;opacity:.55;align-self:${mine ? "flex-end" : "flex-start"}">${icon("dots")}</button>`}
       ${reactionHTML}
       ${actions}
     </div>
@@ -1272,6 +1433,124 @@ export function exportChatPDF(conv, messages) {
   toast(t("PDF page khul gaya — wahan se Save as PDF kar lo."));
 }
 
+// Search match: text, file naam, bhejne wale ka naam, poll sawaal,
+// system message — load hue aur server se aaye dono par yahi.
+function messageMatchesSearch(m, q) {
+  return (m.text || "").toLowerCase().includes(q)
+    || (m.fileName || "").toLowerCase().includes(q)
+    || userName(m.senderId).toLowerCase().includes(q)
+    || (m.poll?.question || "").toLowerCase().includes(q)
+    || (m.sysKey ? t(m.sysKey, m.sysParams || {}).toLowerCase().includes(q) : false);
+}
+function findRoomMessage(id) {
+  return room?.messages.find((x) => x.id === id)
+    || room?.serverSearch?.results.find((x) => x.id === id);
+}
+
+// #15 Search sirf load hue 150 tak seemit nahi: Firestore me
+// substring ("beech me shabd") search hota hi nahi, isliye server
+// se page-page (200 ek baar me, doc cursor se) purane messages
+// laakar yahin match karte hain. Had: 2000 messages scan ya 100
+// match — usse purana message search me nahi milega, ye seema hai.
+async function searchServerMessages(q) {
+  if (!room || !q) return;
+  const convId = room.convId;
+  const token = ++room.searchToken;
+  const found = new Map();
+  room.serverSearch = { q, results: [], searching: true, scanned: 0 };
+  renderMessages();
+  let cursor = null;
+  try {
+    for (let page = 0; page < 10 && found.size < 100; page++) {
+      if (!room || room.convId !== convId || room.searchToken !== token) return;
+      const parts = [collection(db, "conversations", convId, "messages"),
+        where("createdAt", ">", messageRetentionCutoff(currentConv())),
+        orderBy("createdAt", "asc")];
+      if (cursor) parts.push(endBefore(cursor));
+      parts.push(limitToLast(200));
+      const snap = await getDocs(query(...parts));
+      if (!room || room.convId !== convId || room.searchToken !== token) return;
+      snap.docs.forEach((d) => {
+        room.messageDocs.set(d.id, d);
+        const m = normalizeMessage({ id: d.id, ...d.data() });
+        if (messageMatchesSearch(m, q)) found.set(m.id, m);
+      });
+      room.serverSearch.results = [...found.values()];
+      room.serverSearch.scanned += snap.docs.length;
+      renderMessages();
+      if (snap.docs.length < 200) break;
+      cursor = snap.docs[0];
+    }
+  } catch (_) { /* jo mila wahi dikhao; load hue par search chal raha hai */ }
+  if (room?.convId === convId && room.searchToken === token
+      && room.serverSearch?.q === q) {
+    room.serverSearch.searching = false;
+    renderMessages();
+  }
+}
+
+// #12 Keyed/incremental render: har message ka DOM node uski id se
+// bacha rehta hai. Naya message aane par poori 150 ki list dobara
+// nahi banti — sirf badla hua node badalta hai. Isse chalti hui
+// voice, select kiya text aur scroll ki jagah bachi rehti hai.
+function reconcileKeyed(holder, items) {
+  if (!room.nodeSigs) room.nodeSigs = new Map();
+  const existing = new Map();
+  [...holder.children].forEach((el) => {
+    if (el.dataset.key) existing.set(el.dataset.key, el);
+  });
+  const sel = window.getSelection?.();
+  const selNode = sel && !sel.isCollapsed ? sel.anchorNode : null;
+  const makeNode = (html) => {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html.trim();
+    return tpl.content.firstElementChild;
+  };
+  let prev = null;
+  const seen = new Set();
+  for (const { key, html } of items) {
+    seen.add(key);
+    // msg-new animation class signature me nahi: warna agle render
+    // par wahi node bina wajah badal jayega.
+    const sig = html.replace(" msg-new", "");
+    let el = existing.get(key);
+    if (el && room.nodeSigs.get(key) !== sig) {
+      if (selNode && el.contains(selNode)) {
+        // User is node me text select kar raha hai — abhi purana
+        // node rehne do, signature bhi purana rakho taaki agle
+        // render par badlaav lag jaye.
+      } else {
+        const fresh = makeNode(html);
+        // Node badalna pade tab bhi chalti voice/video aur load
+        // ho chuki photo wahi purani element utha kar rakho —
+        // playback position aur buffer bacha rahega.
+        fresh.querySelectorAll("audio, video, img.msg-media").forEach((n) => {
+          const old = [...el.querySelectorAll(n.tagName.toLowerCase())]
+            .find((o) => o.getAttribute("src") === n.getAttribute("src"));
+          if (old) n.replaceWith(old);
+        });
+        el.replaceWith(fresh);
+        el = fresh;
+        room.nodeSigs.set(key, sig);
+      }
+    } else if (!el) {
+      el = makeNode(html);
+      room.nodeSigs.set(key, sig);
+    }
+    // Sahi jagah par rakho; pehle se wahi ho to move mat karo
+    // (move karne se audio/selection hil sakta hai).
+    const ref = prev ? prev.nextSibling : holder.firstChild;
+    if (ref !== el) holder.insertBefore(el, ref);
+    prev = el;
+  }
+  [...holder.children].forEach((el) => {
+    if (!seen.has(el.dataset.key)) {
+      el.remove();
+      room.nodeSigs.delete(el.dataset.key);
+    }
+  });
+}
+
 function renderMessages() {
   if (!room) return;
   const holder = $("[data-messages]", $("#chat-room"));
@@ -1283,7 +1562,17 @@ function renderMessages() {
   const q = room.search.trim().toLowerCase();
   const clearedAt = chatPref(conv.id).clearedAt || 0;
   const now = Date.now();
-  let msgs = room.messages.filter((m) => {
+  // Search ho to load hue + server se mile hue dono jodo.
+  let base = room.messages;
+  if (q && room.serverSearch?.q === q && room.serverSearch.results.length) {
+    const byId = new Map(base.map((m) => [m.id, m]));
+    room.serverSearch.results.forEach((m) => {
+      if (!byId.has(m.id)) byId.set(m.id, m);
+    });
+    base = [...byId.values()]
+      .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+  }
+  let msgs = base.filter((m) => {
     const created = toMillis(m.createdAt);
     if (clearedAt && created && created <= clearedAt) return false;
     // Retention/disappearing: time pura ho gaya to chhupao aur
@@ -1302,20 +1591,22 @@ function renderMessages() {
     return true;
   });
   drawRetentionWarning(conv, msgs, now);
-  if (q) msgs = msgs.filter((m) => (m.text || "").toLowerCase().includes(q)
-    || (m.fileName || "").toLowerCase().includes(q)
-    || userName(m.senderId).toLowerCase().includes(q)
-    || (m.poll?.question || "").toLowerCase().includes(q)
-    || (m.sysKey ? t(m.sysKey, m.sysParams || {}).toLowerCase().includes(q) : false));
+  if (q) msgs = msgs.filter((m) => messageMatchesSearch(m, q));
   const countEl = $("[data-search-count]", $("#chat-room"));
-  if (countEl) countEl.textContent = q ? t("{count} mile", { count: msgs.length }) : "";
+  if (countEl) {
+    countEl.textContent = q
+      ? t("{count} mile", { count: msgs.length })
+        + (room.serverSearch?.q === q && room.serverSearch.searching
+          ? ` · ${t("Load ho raha hai…")}` : "")
+      : "";
+  }
 
-  let html = "";
+  const items = [];
   if (!q && room.messagesLoaded && !room.olderDone
       && room.messages.length >= 150) {
-    html += `<div style="text-align:center;margin:8px 0">
+    items.push({ key: "older", html: `<div style="text-align:center;margin:8px 0" data-key="older">
       <button class="btn btn-ghost btn-sm" data-load-older ${room.loadingOlder ? "disabled" : ""}>
-      ${esc(room.loadingOlder ? t("Load ho raha hai…") : t("Purane messages dekho"))}</button></div>`;
+      ${esc(room.loadingOlder ? t("Load ho raha hai…") : t("Purane messages dekho"))}</button></div>` });
   }
   let lastDay = "";
   const sameGroup = (a, b) => !!a && !!b
@@ -1333,24 +1624,29 @@ function renderMessages() {
         : day === new Date(Date.now() - 864e5).toDateString() ? t("Kal")
         : new Date(ms).toLocaleDateString(languageLocale(),
             { day: "numeric", month: "long", year: "numeric" });
-      html += `<div class="day-chip-wrap"><span class="day-chip">${esc(label)}</span></div>`;
+      items.push({ key: `day-${day}`,
+        html: `<div class="day-chip-wrap" data-key="day-${esc(day)}"><span class="day-chip">${esc(label)}</span></div>` });
     }
-    html += messageHTML(m, conv,
+    const html = messageHTML(m, conv,
       room.renderedIds && !room.renderedIds.has(m.id),
       { first: !sameGroup(msgs[i - 1], m), last: !sameGroup(m, msgs[i + 1]) });
+    if (html) items.push({ key: `msg-${m.id}`, html });
   });
   room.renderedIds = new Set(room.messages.map((m) => m.id));
   const blockedDm = isBlockedDM(conv);
-  holder.innerHTML = (!room.messagesLoaded && !msgs.length)
-    ? `<div class="empty" style="margin:auto">${esc(room.messagesError
-        ? t("Messages load nahi hue. Internet check karo — khud dobara try hoga.")
-        : t("Load ho raha hai…"))}</div>`
-    : html || `<div class="empty" style="margin:auto">
-    <div class="empty-icon">${icon(q ? "search" : "chat")}</div>
-    ${q ? `<b>${esc(t("Is search me koi message nahi mila."))}</b><br>${esc(t("Kuch aur shabd try karo."))}`
-      : blockedDm ? `<b>${esc(t("Aapne is user ko block kiya hua hai."))}</b><br>${esc(t("Message bhejne ke liye pehle unblock karo."))}`
-      : `<b>${esc(t("Baatchit shuru karo!"))}</b><br>${esc(t("Neeche pehla message, photo ya video bhejo."))}<br><button class="btn btn-primary" data-empty-attach>${icon("plus")} ${esc(t("Photo, video ya file bhejo"))}</button>`}
-  </div>`;
+  if (!items.length) {
+    items.push({ key: "empty", html: (!room.messagesLoaded && !msgs.length)
+      ? `<div class="empty" style="margin:auto" data-key="empty">${esc(room.messagesError
+          ? t("Messages load nahi hue. Internet check karo — khud dobara try hoga.")
+          : t("Load ho raha hai…"))}</div>`
+      : `<div class="empty" style="margin:auto" data-key="empty">
+      <div class="empty-icon">${icon(q ? "search" : "chat")}</div>
+      ${q ? `<b>${esc(t("Is search me koi message nahi mila."))}</b><br>${esc(t("Kuch aur shabd try karo."))}`
+        : blockedDm ? `<b>${esc(t("Aapne is user ko block kiya hua hai."))}</b><br>${esc(t("Message bhejne ke liye pehle unblock karo."))}`
+        : `<b>${esc(t("Baatchit shuru karo!"))}</b><br>${esc(t("Neeche pehla message, photo ya video bhejo."))}<br><button class="btn btn-primary" data-empty-attach>${icon("plus")} ${esc(t("Photo, video ya file bhejo"))}</button>`}
+    </div>` });
+  }
+  reconcileKeyed(holder, items);
   const emptyAttach = $("[data-empty-attach]", holder);
   if (emptyAttach) emptyAttach.onclick = openAttachMenu;
   const olderBtn = $("[data-load-older]", holder);
@@ -1370,29 +1666,35 @@ function renderMessages() {
     };
   });
 
+  // Bubble button nahi hai (#35): tap par actions khulte hain, lekin
+  // andar ke link/button/audio/poll par tap unhi ka kaam karega.
+  // Keyboard ke liye har message par alag options button hai.
+  const toggleActions = (id) => {
+    room.actionId = room.actionId === id ? null : id;
+    renderMessages();
+  };
   $$("[data-bubble]", holder).forEach((b) => {
-    b.onkeydown = (e) => {
-      if ((e.key === "Enter" || e.key === " ") && e.target === b) {
-        e.preventDefault();
-        room.actionId = room.actionId === b.dataset.bubble ? null : b.dataset.bubble;
-        renderMessages();
-      }
-    };
     b.onclick = (e) => {
-      if (e.target.closest("[data-view-media], [data-view-once], [data-poll-vote], a, video, audio")) return;
-      room.actionId = room.actionId === b.dataset.bubble ? null : b.dataset.bubble;
-      renderMessages();
+      if (e.target.closest("a, button, video, audio, input, textarea, select")) return;
+      toggleActions(b.dataset.bubble);
     };
   });
+  $$("[data-bubble-options]", holder).forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); toggleActions(b.dataset.bubbleOptions); };
+  });
   $$("[data-view-media]", holder).forEach((el) => {
-    el.onclick = () => {
-      const m = room.messages.find((x) => x.id === el.dataset.viewMedia);
+    const open = () => {
+      const m = findRoomMessage(el.dataset.viewMedia);
       // View-once yahan kabhi nahi aata (uska alag button hai);
       // download sirf normal media par, view-once par kabhi nahi.
       if (m && !m.viewOnce) {
         openMediaViewer(m.mediaUrl, m.type === "video" ? "video" : "photo",
           convTitle(conv), m.fileName);
       }
+    };
+    el.onclick = open;
+    el.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
     };
   });
   $$("[data-view-once]", holder).forEach((btn) => {
@@ -1425,10 +1727,16 @@ async function loadOlderMessages() {
   room.loadingOlder = true;
   renderMessages();
   try {
+    // Cursor asal document se: sirf createdAt dene par usi
+    // timestamp wale baaki messages hamesha ke liye skip ho jate
+    // the. Doc snapshot na mile (purana state) tabhi timestamp.
+    const cursor = room.messageDocs.get(oldest.id) || oldest.createdAt;
     const snap = await getDocs(query(
       collection(db, "conversations", room.convId, "messages"),
-      orderBy("createdAt", "asc"), endBefore(oldest.createdAt),
+      where("createdAt", ">", messageRetentionCutoff(currentConv())),
+      orderBy("createdAt", "asc"), endBefore(cursor),
       limitToLast(100)));
+    snap.docs.forEach((d) => room.messageDocs.set(d.id, d));
     const older = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
     if (older.length < 100) room.olderDone = true;
     const known = new Set(room.messages.map((m) => m.id));
@@ -1447,7 +1755,7 @@ async function loadOlderMessages() {
 
 async function handleMessageAction(action, id, emoji) {
   const conv = currentConv();
-  const m = room.messages.find((x) => x.id === id);
+  const m = findRoomMessage(id);
   if (!m) return;
   const msgRef = doc(db, "conversations", conv.id, "messages", id);
   try {
@@ -1550,7 +1858,7 @@ function drawContextBar() {
     room.replyTo = null;
     room.editingId = null;
     const input = $("[data-input]", $("#chat-room"));
-    if (input) { input.value = localStorage.getItem(`yari-draft-${room.convId}`) || ""; fitAutoGrow(input, 168); room.syncSendMic?.(); }
+    if (input) { try { input.value = localStorage.getItem(draftKey(room.convId)) || ""; } catch (_) { input.value = ""; } fitAutoGrow(input, 168); room.syncSendMic?.(); }
     drawContextBar();
   };
 }
@@ -1582,7 +1890,7 @@ async function handleSend() {
     } else {
       await sendMessage(conv, { text, replyTo });
       if (room) { room.replyTo = null; drawContextBar(); }
-      localStorage.removeItem(`yari-draft-${conv.id}`);
+      try { localStorage.removeItem(draftKey(conv.id)); } catch (_) {}
     }
     clearTyping();
   } catch (err) {
@@ -1894,7 +2202,7 @@ export function openPollComposer() {
 
 async function votePoll(messageId, optionIndex) {
   const conv = currentConv();
-  const m = room.messages.find((x) => x.id === messageId);
+  const m = findRoomMessage(messageId);
   if (!m?.poll) return;
   const mine = m.poll.votes?.[state.user.uid];
   try {
@@ -1908,7 +2216,7 @@ async function votePoll(messageId, optionIndex) {
 
 async function openViewOnce(messageId) {
   const conv = currentConv();
-  const m = room.messages.find((x) => x.id === messageId);
+  const m = findRoomMessage(messageId);
   if (!m) return;
   // Pehle "dekha" mark karo, phir dikhao — band karte hi gayab.
   try {
@@ -1921,7 +2229,8 @@ async function openViewOnce(messageId) {
       <div class="viewer-head">
         <button class="icon-btn" data-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
         <div class="grow"><b>${esc(m.type === "video" ? t("Ek baar wala video") : t("Ek baar wala photo"))}</b>
-          <div class="small" style="opacity:.8">${esc(t("Band karte hi ye dobara nahi khulega"))}</div></div>
+          <div class="small" style="opacity:.8">${esc(t("Band karte hi ye dobara nahi khulega"))}</div>
+          <div class="small" style="opacity:.8">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</div></div>
       </div>
       <div class="viewer-body">
         ${m.type === "video"
@@ -2000,8 +2309,29 @@ const inviteCodeGen = () => {
   return [...buf].map((n) => chars[n % chars.length]).join("");
 };
 
+const isGroupAdmin = (conv) =>
+  (conv.admins || []).includes(state.user.uid);
+
 export async function ensureInviteCode(conv) {
-  if (conv.inviteCode) return conv.inviteCode;
+  // Invite sirf group admin ko dikhta/banta hai (rules bhi yahi
+  // kehte hain; UI me button bhi sirf admin ko hai).
+  if (!isGroupAdmin(conv)) {
+    throw new Error(t("Invite link sirf group admin bana sakta hai."));
+  }
+  if (conv.inviteCode) {
+    // Purana code (expiry/max-use se pehle ka) ya expire/full ho
+    // chuka code join par fail hoga — pehle check karke naya
+    // bana do, taaki admin purana link baant-ta na rahe.
+    try {
+      const snap = await getDoc(doc(db, "inviteCodes", conv.inviteCode));
+      const d = snap.exists() ? snap.data() : null;
+      const exp = toMillis(d?.expiresAt);
+      if (d && exp > Date.now()
+          && Number(d.uses || 0) < Number(d.maxUses || 0)) {
+        return conv.inviteCode;
+      }
+    } catch (_) { /* check na ho paye to naya code hi surakshit hai */ }
+  }
   return regenerateInviteCode(conv);
 }
 
@@ -2012,11 +2342,19 @@ export async function ensureInviteCode(conv) {
 // juda nahi rahega... sach ye hai ki purana doc bacha to purane
 // code se join rules se ho sakta hai, isliye fail par batao.
 export async function regenerateInviteCode(conv) {
+  if (!isGroupAdmin(conv)) {
+    throw new Error(t("Invite link sirf group admin bana sakta hai."));
+  }
   const old = conv.inviteCode || "";
   const code = inviteCodeGen();
   await setDoc(doc(db, "inviteCodes", code), {
     convId: conv.id, groupName: conv.name || "Group",
     createdBy: state.user.uid, createdAt: serverTimestamp(),
+    // 7 din ki expiry (rules ki seema), zyada se zyada 50 join.
+    // 1 minute kam rakha hai taaki client ki ghadi aage ho to
+    // rules "7 din se zyada" keh kar code hi na rok dein.
+    expiresAt: Timestamp.fromMillis(Date.now() + 7 * DAY_MS - 60 * 1000),
+    maxUses: 50, uses: 0,
   });
   await updateDoc(doc(db, "conversations", conv.id), { inviteCode: code });
   if (old && old !== code) {
@@ -2029,6 +2367,9 @@ export async function regenerateInviteCode(conv) {
 }
 
 export async function disableInviteCode(conv) {
+  if (!isGroupAdmin(conv)) {
+    throw new Error(t("Invite link sirf group admin bana sakta hai."));
+  }
   const old = conv.inviteCode || "";
   await updateDoc(doc(db, "conversations", conv.id), { inviteCode: "" });
   if (old) {
@@ -2049,12 +2390,28 @@ export async function joinGroupByCode(rawCode) {
   if (convSnap?.exists() && (convSnap.data().members || []).includes(state.user.uid)) {
     return { convId, groupName, already: true };
   }
-  // Rules check karte hain ki lastJoinCode asal inviteCodes doc se
-  // milta hai — bina code jaane koi group me nahi ghus sakta.
-  await updateDoc(doc(db, "conversations", convId), {
+  // Purana code (expiry field hi nahi) ya expire/full: rules join
+  // rok denge — permission-denied ki jagah saaf wajah batao.
+  const invite = snap.data();
+  if (!invite.expiresAt || toMillis(invite.expiresAt) <= Date.now()) {
+    throw new Error(t("Ye invite code expire ho gaya hai. Group admin se naya code mango."));
+  }
+  if (Number(invite.uses || 0) >= Number(invite.maxUses || 0)) {
+    throw new Error(t("Is invite code se join karne ki limit puri ho gayi hai. Group admin se naya code mango."));
+  }
+  // Join ek hi batch me (v2.3.0 rules): conv me khud judna +
+  // lastJoinCode, invite ka uses +1, aur private rlJoinAt
+  // (10 second me ek join). Teeno me se ek bhi alag write hua
+  // to rules poora join rok denge.
+  const batch = writeBatch(db);
+  batch.update(doc(db, "conversations", convId), {
     members: arrayUnion(state.user.uid),
     lastJoinCode: code,
   });
+  batch.update(doc(db, "inviteCodes", code), { uses: increment(1) });
+  batch.set(privateStateRef(state.user.uid),
+    { rlJoinAt: serverTimestamp() }, { merge: true });
+  await batch.commit();
   await postSystemMessage(convId, "{name} group me jud gaya",
     { name: state.profile?.name || "Dost" });
   return { convId, groupName, already: false };
@@ -2157,7 +2514,9 @@ function openRetentionPicker(conv, closeInfo) {
     try {
       await updateDoc(doc(db, "conversations", conv.id), {
         retentionDays: Number(b.dataset.retention),
-        retentionChangedAt: new Date(),
+        // Rules: retention badle to retentionChangedAt server
+        // time hi hoga (client ki ghadi se backdate nahi hoga).
+        retentionChangedAt: serverTimestamp(),
       });
       toast(t("Setting save ho gayi."));
       close(); closeInfo?.();
@@ -2311,6 +2670,7 @@ function openChatInfo() {
         <div class="modal-title">${icon("link")} ${esc(t("Group invite"))}</div>
         <p class="muted" style="line-height:1.55;margin-bottom:12px">
           ${esc(t("Ye link ya code jise bhejoge, wo khud is group me jud jayega. Code kisi anjaan ko mat do."))}
+          ${esc(t("Ye code 7 din chalega aur zyada se zyada 50 log isse join kar sakte hain."))}
         </p>
         <div class="field"><label>${esc(t("Invite code"))}</label>
           <input class="input mono" readonly value="${esc(code)}" /></div>
@@ -2365,8 +2725,10 @@ function openChatInfo() {
   $$("[data-make-admin]", root).forEach((b) => b.onclick = async () => {
     try {
       await updateDoc(convRef, { admins: arrayUnion(b.dataset.makeAdmin) });
-      await postSystemMessage(conv.id, "{name} ab admin hai",
-        { name: userName(b.dataset.makeAdmin) });
+      // System message yahan nahi bhej sakte: rules sysParams.name
+      // ko bhejne wale ka naam maangte hain, isliye "{name} ab
+      // admin hai" me naye admin ka naam likhna rules rok denge
+      // aur apna naam likhna galat sandesh hoga. Toast hi kaafi hai.
       toast(t("Admin bana diya."));
       close();
     } catch (err) { toast(friendlyError(err), true); }
@@ -2456,19 +2818,41 @@ function openAddMembers(conv) {
   $("[data-add]", root).onclick = async (e) => {
     if (!selected.size) { toast(t("Pehle dost choose karo."), true); return; }
     e.target.disabled = true;
+    // Ek-ek karke add karo (v2.3.0 rules): har update me sirf ek
+    // naya member + lastAddedUid, taaki rules us dost ki dosti
+    // check kar sakein. Beech me ek fail ho (dosti khatm/block)
+    // to jo add ho gaye wo rahenge, baaki par ruk kar batao.
+    const added = [];
     try {
-      await updateDoc(doc(db, "conversations", conv.id), { members: arrayUnion(...selected) });
+      for (const uid of selected) {
+        await updateDoc(doc(db, "conversations", conv.id), {
+          members: arrayUnion(uid), lastAddedUid: uid,
+        });
+        added.push(uid);
+      }
+    } catch (err) {
+      if (added.length) {
+        toast(t("{count} dost add ho gaye, baaki nahi ho paye — shayad wo ab dost nahi hain ya block hai.", { count: added.length }), true);
+        close();
+        refreshRoomHeader();
+      } else {
+        toast(friendlyError(err), true);
+        e.target.disabled = false;
+      }
+      if (!added.length) return;
+    }
+    try {
       await postSystemMessage(conv.id, "{name} ne {members} ko add kiya", {
         name: state.profile?.name || "Dost",
-        members: [...selected].map((uid) => userName(uid)).join(", "),
+        members: added.map((uid) => userName(uid)).join(", "),
       });
-      for (const uid of selected) {
+      for (const uid of added) {
         try {
           await notify(uid, "group", "Group me add hue",
             `${state.profile.name} ne aapko "${conv.name}" group me add kiya.`, conv.id);
         } catch (_) {}
       }
-      toast(t("Dost add ho gaye."));
+      if (added.length === selected.size) toast(t("Dost add ho gaye."));
       close();
       refreshRoomHeader();
     } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }

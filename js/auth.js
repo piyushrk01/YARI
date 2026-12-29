@@ -28,12 +28,15 @@
 
 import {
   auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  signOut, doc, getDoc, updateDoc, serverTimestamp, runTransaction,
+  signOut, doc, getDoc, getDocs, collection, query, where, updateDoc,
+  serverTimestamp, runTransaction, writeBatch, deleteDoc,
   deleteUser, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
   getRedirectResult, sendPasswordResetEmail, fetchSignInMethodsForEmail,
   linkWithCredential, EmailAuthProvider, deleteField,
+  reauthenticateWithCredential, reauthenticateWithPopup, arrayRemove,
+  sendEmailVerification, verifyBeforeUpdateEmail,
 } from "./firebase-init.js";
-import { $, esc, toast, friendlyError, state } from "./core.js";
+import { $, esc, toast, friendlyError, state, confirmModal } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
 import {
   getSettings, updateSettings, settingsForNewProfile, publicPrivacyMirror,
@@ -113,7 +116,7 @@ export async function markPasswordStrong(uid) {
 // Profile doc + username reservation + email reservation, ek
 // transaction me (atomic). Username/email kisi aur ke paas ho to
 // "USERNAME_TAKEN" / "EMAIL_TAKEN" throw hota hai.
-async function createProfileDoc(uid, { name, username, bio, email, authProvider, photoURL }) {
+async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
   const cleanName = name.trim();
   const cleanUsername = username.trim();
   const lower = cleanUsername.toLowerCase();
@@ -122,18 +125,32 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
   // Profile doc me sirf public cheezein. Settings/blocked/starred/
   // chatPrefs private state me jate hain (dusre users na padh sakein);
   // privacy mirror sirf 3 fields ka hai jo dusron ko chahiye.
+  const privacyMirror = publicPrivacyMirror(getSettings().privacy);
+  const cleanBio = (bio || "").trim();
   const profile = {
     uid, name: cleanName, username: cleanUsername, usernameLower: lower,
-    bio: (bio || "").trim(), about: "", photoURL: photoURL || "", coverURL: "",
-    authProvider: authProvider || "username",
+    // Private profile ka bio public doc me nahi jayega (raw read
+    // se koi bhi signed-in user padh leta tha) — wo private state
+    // ke settings.profileDetails me rehta hai. Public profile par
+    // bio sabko dikhna hi hai, isliye wahan public doc me hai.
+    bio: privacyMirror.profileVisibility === "public" ? cleanBio : "",
+    about: "", photoURL: photoURL || "", coverURL: "",
+    // authProvider public doc me NAHI (audit #1) — login ka
+    // tareeka dusre users ko dikhne ki zaroorat nahi.
     banned: false,
-    privacy: publicPrivacyMirror(getSettings().privacy),
+    privacy: privacyMirror,
     createdAt: serverTimestamp(),
     ...(getSettings().privacy?.showLastSeen === false
       ? {} : { lastSeen: serverTimestamp(), online: true }),
   };
   const privateState = {
-    settings: settingsForNewProfile(),
+    settings: {
+      ...settingsForNewProfile(),
+      profileDetails: {
+        about: "", bio: cleanBio, coverURL: "", coverPublicId: "",
+        socialLinks: [],
+      },
+    },
     blocked: [], chatPrefs: {}, starredMessages: [],
     email: cleanEmail, emailLower, emailAddedAt: serverTimestamp(),
     // Naya account strong-password rule ke baad bana hai (v2.2.0
@@ -152,7 +169,9 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
       if (emailSnap.exists() && emailSnap.data().uid !== uid) {
         throw new Error("EMAIL_TAKEN");
       }
-      tx.set(emailRef, { uid, email: cleanEmail, createdAt: serverTimestamp() });
+      if (!emailSnap.exists()) {
+        tx.set(emailRef, { uid, email: cleanEmail, createdAt: serverTimestamp() });
+      }
     }
     tx.set(usernameRef, { uid, username: cleanUsername, createdAt: serverTimestamp() });
     if (withPrivate) {
@@ -161,11 +180,18 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
     } else {
       // Private-state rules publish pending hon to purane tareeke se
       // profile banao — login par migration private me le jayegi.
+      // Purani rules par private state hi nahi hai, isliye
+      // profileDetails wahan mat bhejo (public doc me chala
+      // jayega) — bio purane tareeke se public doc me, login
+      // migration baad me private me le jayegi.
+      const { profileDetails: _pd, ...legacySettings } =
+        privateState.settings;
       tx.set(doc(db, "users", uid), {
         // Purani rules (private-email wali publish se pehle): email
         // profile me rakhna padta hai warna create hi fail hoga.
         // Login migration use private me le jakar scrub kar degi.
-        ...profile, ...privateState, email: cleanEmail, emailLower,
+        ...profile, ...privateState, settings: legacySettings,
+        bio: cleanBio, email: cleanEmail, emailLower,
         theme: getSettings().theme,
         privacy: { ...getSettings().privacy },
       });
@@ -430,7 +456,7 @@ export async function signup({ name, username, email, password, bio }) {
   const link = await tryLinkEmailCredential(cred.user, cleanEmail, password);
   try {
     await createProfileDoc(cred.user.uid, {
-      name, username, bio, email: cleanEmail, authProvider: "username",
+      name, username, bio, email: cleanEmail,
     });
   } catch (err) {
     // Profile nahi bana to auth account bhi hata do, taaki username free rahe.
@@ -465,6 +491,7 @@ export async function signupWithEmail(email, password) {
   if (pwError) throw new Error(pwError);
   try {
     const cred = await createUserWithEmailAndPassword(auth, clean, password);
+    await trySendVerificationEmail(cred.user);
     return cred.user; // profile-setup screen main.js dikhayega
   } catch (err) {
     throw new Error(await authErrorMessage(err));
@@ -575,12 +602,6 @@ export async function handleRedirectResult() {
 
 // ---------- Profile setup (email/Google naye users) ----------
 
-export function authProviderOf(user) {
-  const providerId = user?.providerData?.[0]?.providerId || "";
-  if (providerId === "google.com") return "google";
-  return isSyntheticEmail(user?.email) ? "username" : "email";
-}
-
 // Logged-in user ke liye profile banao (username + email reservation
 // ke saath). Email zaroori hai: email/Google user ka email auth se
 // aata hai (screen par prefill, badla nahi ja sakta kyunki wahi uska
@@ -594,7 +615,6 @@ export async function completeProfileSetup({ name, username, bio, email }) {
   try {
     await createProfileDoc(user.uid, {
       name, username, bio, email: cleanEmail,
-      authProvider: authProviderOf(user),
       photoURL: user.photoURL || "",
     });
   } catch (err) {
@@ -602,6 +622,7 @@ export async function completeProfileSetup({ name, username, bio, email }) {
     if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
     throw new Error(friendlyError(err));
   }
+  await trySendVerificationEmail(user);
 }
 
 // Purana user (profile me email nahi): email jodo. Reservation +
@@ -634,7 +655,11 @@ export async function addEmailToProfile({ email, password }) {
       if (emailSnap.exists() && emailSnap.data().uid !== user.uid) {
         throw new Error("EMAIL_TAKEN");
       }
-      tx.set(emailRef, { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
+      // Apna hi reservation pehle se ho to chhuo mat — maujooda
+      // doc par set "update" hai jo rules sirf admin ko dete hain.
+      if (!emailSnap.exists()) {
+        tx.set(emailRef, { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
+      }
     }
     // Email private state me; public profile se purane email fields
     // scrub (agar the to). Gate private snapshot se khulega.
@@ -663,7 +688,147 @@ export async function addEmailToProfile({ email, password }) {
       throw new Error(friendlyError(err));
     }
   }
+  await trySendVerificationEmail(user);
   return { warning };
+}
+
+// Email badlo (Settings -> Email). Kadam:
+//  1) Reauth — password provider ho to password se (username
+//     wala synthetic ya asli email, jo chale), warna Google popup.
+//  2) Naya email reservation + private state update ek
+//     transaction me; public profile se purane email fields scrub.
+//     Purana reservation doc rules se khud delete nahi hota (sirf
+//     admin/account-delete par hat-ta hai) — wo waisa hi rehta
+//     hai, isliye purana email koi aur nahi le sakta aur wapas
+//     usi email par aana bhi chalega (reservation apna hi hai).
+//  3) Verification: auth ka primary email asli ho (email/Google
+//     account) to verifyBeforeUpdateEmail naye email par link
+//     bhejta hai — link khulte hi auth email badal jayega, tab
+//     tak purana email hi login hai. Username account ka primary
+//     synthetic hai, use badla to username login tootega; wahan
+//     naye email+password credential link try hota hai aur
+//     verification email nahi ja sakta (sach warning me).
+// Return { email, verificationSent, warning }.
+export async function changeEmail({ email, password } = {}) {
+  const user = auth.currentUser;
+  if (!user) throw new Error(t("Pehle login karo."));
+  const cleanEmail = validateEmail(email);
+  const emailLower = cleanEmail.toLowerCase();
+  const oldLower = (state.profile?.email || "").toLowerCase();
+  if (emailLower === oldLower) {
+    throw new Error(t("Ye wahi email hai jo pehle se laga hai. Naya email likho."));
+  }
+  // Reservation pehle check karo taaki liya hua email reauth se
+  // pehle hi ruk jaye (transaction me phir pakka check hoga).
+  const existing = await getDoc(doc(db, "emails", emailLower))
+    .catch(() => null);
+  if (existing?.exists() && existing.data().uid !== user.uid) {
+    throw emailTakenError(cleanEmail);
+  }
+
+  // 1) Reauth.
+  const providers = user.providerData || [];
+  const passwordEmails = providers
+    .filter((pr) => pr.providerId === "password" && pr.email)
+    .map((pr) => pr.email);
+  const hasGoogle = providers.some((pr) => pr.providerId === "google.com");
+  try {
+    if (passwordEmails.length && password) {
+      const synthetic = passwordEmails
+        .find((e) => e.toLowerCase().endsWith("@yari.local"));
+      const real = passwordEmails
+        .find((e) => !e.toLowerCase().endsWith("@yari.local"));
+      const candidates = [...new Set([synthetic, real].filter(Boolean))];
+      let lastErr = null;
+      let done = false;
+      for (const candidate of candidates) {
+        try {
+          await reauthenticateWithCredential(user,
+            EmailAuthProvider.credential(candidate, password));
+          done = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!["auth/invalid-credential", "auth/wrong-password",
+            "auth/user-not-found", "auth/invalid-login-credentials"]
+            .includes(err?.code)) break;
+        }
+      }
+      if (!done) throw lastErr || new Error(t("Password likho."));
+    } else if (hasGoogle) {
+      const provider = new GoogleAuthProvider();
+      if (user.email) provider.setCustomParameters({ login_hint: user.email });
+      await reauthenticateWithPopup(user, provider);
+      if (auth.currentUser?.uid !== user.uid) {
+        throw Object.assign(new Error("user-mismatch"),
+          { code: "auth/user-mismatch" });
+      }
+    } else if (passwordEmails.length) {
+      throw new Error(t("Password likho."));
+    } else {
+      throw new Error(t("Is account ka password yahan se badalna mumkin nahi hai — ye account {provider} se bana hai. Usi tareeke se login karo, ya admin se kaho.",
+        { provider: providers[0]?.providerId || "Google" }));
+    }
+  } catch (err) {
+    if (err?.code) throw new Error(friendlyError(err));
+    throw err;
+  }
+
+  // 2) Reservation + private state, ek transaction me.
+  try {
+    await runTransaction(db, async (tx) => {
+      const emailRef = doc(db, "emails", emailLower);
+      const snap = await tx.get(emailRef);
+      if (snap.exists() && snap.data().uid !== user.uid) {
+        throw new Error("EMAIL_TAKEN");
+      }
+      // Apna hi purana reservation ho to use chhuo mat — maujooda
+      // doc par set "update" ban jata hai jo rules sirf admin ko
+      // dete hain.
+      if (!snap.exists()) {
+        tx.set(emailRef,
+          { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
+      }
+      tx.set(privateStateRef(user.uid),
+        { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() },
+        { merge: true });
+      tx.update(doc(db, "users", user.uid), {
+        email: deleteField(), emailLower: deleteField(),
+        emailAddedAt: deleteField(),
+      });
+    });
+  } catch (err) {
+    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
+    throw new Error(friendlyError(err));
+  }
+  if (state.profile) {
+    state.profile.email = cleanEmail;
+    state.profile.emailLower = emailLower;
+  }
+
+  // 3) Verification / auth email.
+  let verificationSent = false;
+  let warning = "";
+  if (!isSyntheticEmail(user.email)) {
+    try {
+      await verifyBeforeUpdateEmail(user, cleanEmail);
+      verificationSent = true;
+    } catch (err) {
+      warning = (err?.code === "auth/email-already-in-use"
+          || err?.code === "auth/credential-already-in-use")
+        ? t("Email profile me save ho gaya hai, lekin is email se pehle se ek login account hai, isliye email+password se is account me login nahi hoga. Username se login karte raho, ya admin se kaho.")
+        : t("Email profile me save ho gaya hai, lekin email+password login abhi nahi jud paya. Username/Google se login chalta rahega.");
+    }
+  } else {
+    if (password) {
+      const link = await tryLinkEmailCredential(user, cleanEmail, password);
+      warning = link.warning || "";
+    }
+    if (!warning) {
+      warning = t("Is account ka login username se hai, isliye verification email nahi bheja ja sakta. Aapka email profile me save hai.");
+    }
+  }
+  return { email: cleanEmail, verificationSent, warning };
 }
 
 // Live username availability (setup screen par user logged-in hota hai,
@@ -675,9 +840,246 @@ export async function isUsernameAvailable(username) {
   return !snap.exists();
 }
 
+// ---------- Email verification (audit #10) ----------
+// Sach: verification email Firebase Auth ke primary email par jata
+// hai. Email/Google account par wo asli email hai. Username
+// account ka primary email synthetic (username@yari.local) hai aur
+// asli email sirf linked credential hai — us par verification
+// email SDK se nahi ja sakta, isliye wahan ye applicable nahi hai
+// (email profile me save + reservation se unique rehta hai).
+
+export function emailVerificationState(user = auth.currentUser) {
+  if (!user || isSyntheticEmail(user.email)) {
+    return { applicable: false, verified: false, email: "" };
+  }
+  return { applicable: true, verified: !!user.emailVerified, email: user.email };
+}
+
+export async function sendVerificationEmail() {
+  const user = auth.currentUser;
+  if (!user) throw new Error(t("Pehle login karo."));
+  const st = emailVerificationState(user);
+  if (!st.applicable) {
+    throw new Error(t("Is account ka login username se hai, isliye verification email nahi bheja ja sakta. Aapka email profile me save hai."));
+  }
+  if (st.verified) return { alreadyVerified: true, email: st.email };
+  try {
+    await sendEmailVerification(user);
+  } catch (err) {
+    if (err?.code === "auth/too-many-requests") {
+      throw new Error(t("Verification email pehle hi bheja ja chuka hai. Inbox/spam check karo, ya kuch der ruk kar phir try karo."));
+    }
+    throw new Error(friendlyError(err));
+  }
+  return { sent: true, email: st.email };
+}
+
+// Signup/setup par best-effort: fail ho to account banana nahi rukega.
+async function trySendVerificationEmail(user) {
+  try {
+    if (user && !isSyntheticEmail(user.email) && !user.emailVerified) {
+      await sendEmailVerification(user);
+    }
+  } catch (_) { /* Settings se dobara bheja ja sakta hai */ }
+}
+
+// ---------- Khud account delete (audit #10) ----------
+// Pehle reauth (password ya Google), phir apna data saaf, aakhir
+// me Firebase Auth account delete. Admin account app se delete
+// nahi hoga (owner band ho jane ka khatra) — Console se hoga.
+// DM conversation dusre dost ke paas rehti hai (uski chat history
+// hai); group se khud nikal jate hain. Dusro ke paas bheje
+// messages unki chat me rehte hain — ye sach UI me bhi likha hai.
+export async function deleteOwnAccount({ password = "" } = {}) {
+  const user = auth.currentUser;
+  if (!user) throw new Error(t("Pehle login karo."));
+  const uid = user.uid;
+  const adminSnap = await getDoc(doc(db, "admins", uid)).catch(() => null);
+  if (adminSnap?.exists()) {
+    throw new Error(t("Admin account app se delete nahi hoga. Firebase Console se karo."));
+  }
+  const providers = user.providerData || [];
+  const reauth = async () => {
+    if (providers.some((pr) => pr.providerId === "google.com") && !password) {
+      await reauthenticateWithPopup(user, new GoogleAuthProvider());
+      return;
+    }
+    const pwProvider = providers.find((pr) => pr.providerId === "password");
+    if (!pwProvider?.email) {
+      await reauthenticateWithPopup(user, new GoogleAuthProvider());
+      return;
+    }
+    if (!password) {
+      throw new Error(t("Account delete karne ke liye apna password likho."));
+    }
+    await reauthenticateWithCredential(user,
+      EmailAuthProvider.credential(pwProvider.email, password));
+  };
+  try { await reauth(); }
+  catch (err) {
+    if (err?.message?.includes(t("Account delete karne ke liye apna password likho."))) throw err;
+    throw new Error(friendlyError(err));
+  }
+
+  const warnings = [];
+  const deleteQuery = async (q, alsoSubcollection = "") => {
+    try {
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        if (alsoSubcollection) {
+          const sub = await getDocs(collection(d.ref, alsoSubcollection))
+            .catch(() => null);
+          if (sub?.docs.length) {
+            const b = writeBatch(db);
+            sub.docs.slice(0, 450).forEach((x) => b.delete(x.ref));
+            await b.commit().catch(() => {});
+          }
+        }
+        await deleteDoc(d.ref).catch(() => warnings.push(d.id));
+      }
+    } catch (_) { warnings.push("query"); }
+  };
+  await deleteQuery(query(collection(db, "posts"), where("authorId", "==", uid)), "comments");
+  await deleteQuery(query(collection(db, "stories"), where("authorId", "==", uid)));
+  await deleteQuery(query(collection(db, "notifications"), where("to", "==", uid)));
+  await deleteQuery(query(collection(db, "notifications"), where("actorId", "==", uid)));
+  await deleteQuery(query(collection(db, "friendRequests"), where("from", "==", uid)));
+  await deleteQuery(query(collection(db, "friendRequests"), where("to", "==", uid)));
+  await deleteQuery(query(collection(db, "friendships"),
+    where("users", "array-contains", uid)));
+  // Groups se niklo; akela member ho to group hi delete.
+  try {
+    const convs = await getDocs(query(collection(db, "conversations"),
+      where("members", "array-contains", uid)));
+    for (const d of convs.docs) {
+      const conv = d.data();
+      if (conv.type !== "group") continue; // DM dost ke paas rahegi
+      if ((conv.members || []).length <= 1) {
+        await deleteQuery(collection(d.ref, "messages"));
+        await deleteDoc(d.ref).catch(() => {});
+      } else {
+        await updateDoc(d.ref, {
+          members: arrayRemove(uid), admins: arrayRemove(uid),
+        }).catch(() => warnings.push(d.id));
+      }
+    }
+  } catch (_) { warnings.push("conversations"); }
+
+  // Aakhri batch: devices + reservations + private + profile ek
+  // saath (rules reservation/private tabhi hatne dete hain jab
+  // profile bhi usi batch me ja raha ho).
+  const usernameLower = state.profile?.usernameLower
+    || (state.profile?.username || "").toLowerCase();
+  let emailLower = (state.profile?.email || "").toLowerCase();
+  if (!emailLower) {
+    const priv = await getDoc(privateStateRef(uid)).catch(() => null);
+    emailLower = priv?.data()?.emailLower || "";
+  }
+  const batch = writeBatch(db);
+  const devices = await getDocs(collection(db, "users", uid, "devices"))
+    .catch(() => null);
+  devices?.docs.forEach((d) => batch.delete(d.ref));
+  batch.delete(doc(db, "verificationRequests", uid));
+  if (usernameLower) batch.delete(doc(db, "usernames", usernameLower));
+  if (emailLower) batch.delete(doc(db, "emails", emailLower));
+  batch.delete(privateStateRef(uid));
+  batch.delete(doc(db, "users", uid));
+  await batch.commit();
+
+  try {
+    await deleteUser(user);
+  } catch (err) {
+    if (err?.code === "auth/requires-recent-login") {
+      await reauth();
+      await deleteUser(user);
+    } else {
+      throw new Error(friendlyError(err));
+    }
+  }
+  return { deleted: true, warnings };
+}
+
+// Settings/Profile me lagane ke liye tayyar section: email
+// verification status + dobara bhejo, aur account delete.
+// Parent: renderAccountSecuritySection(el) bulao.
+export function renderAccountSecuritySection(el, { onDeleted } = {}) {
+  const st = emailVerificationState();
+  const hasPassword = (auth.currentUser?.providerData || [])
+    .some((pr) => pr.providerId === "password");
+  el.innerHTML = `
+    ${st.applicable ? `
+    <div class="setting-row">
+      <span class="grow"><b>${t("Email verification")}</b><br>
+      <span class="muted small">${esc(st.email)} · ${st.verified
+        ? t("Verified hai") : t("Abhi verified nahi hai")}</span></span>
+      ${st.verified ? "" : `<button type="button" class="btn btn-ghost btn-sm" data-verify-send>${t("Verification email bhejo")}</button>`}
+    </div>` : ""}
+    <div class="setting-row">
+      <span class="grow"><b>${t("Account delete karo")}</b><br>
+      <span class="muted small">${t("Profile, posts, stories aur dost hamesha ke liye hat jayenge. Doston ki chat me bheje messages wahan rahenge.")}</span></span>
+      <button type="button" class="btn btn-danger btn-sm" data-delete-account>${t("Delete")}</button>
+    </div>
+    <div data-delete-box hidden>
+      ${hasPassword ? `<div class="field">
+        <label>${t("Confirm karne ke liye password likho")}</label>
+        <input class="input" type="password" data-delete-password autocomplete="current-password" />
+      </div>` : ""}
+      <button type="button" class="btn btn-danger btn-block" data-delete-confirm>${t("Haan, mera account delete karo")}</button>
+    </div>`;
+  const verifyBtn = el.querySelector("[data-verify-send]");
+  if (verifyBtn) verifyBtn.onclick = async () => {
+    verifyBtn.disabled = true;
+    try {
+      await sendVerificationEmail();
+      toast(t("Verification email bhej diya gaya hai. Inbox aur spam folder check karo."));
+    } catch (err) { toast(err.message, true); verifyBtn.disabled = false; }
+  };
+  const deleteBtn = el.querySelector("[data-delete-account]");
+  deleteBtn.onclick = async () => {
+    if (!(await confirmModal(t("Account delete karo?"),
+      t("Ye wapas nahi aayega. Profile, posts, stories aur dost hamesha ke liye hat jayenge."),
+      t("Delete karo")))) return;
+    el.querySelector("[data-delete-box]").hidden = false;
+    el.querySelector("[data-delete-password]")?.focus();
+  };
+  el.querySelector("[data-delete-confirm]").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      await deleteOwnAccount({
+        password: el.querySelector("[data-delete-password]")?.value || "",
+      });
+      toast(t("Account delete ho gaya."));
+      if (onDeleted) onDeleted();
+    } catch (err) {
+      toast(err.message, true);
+      e.target.disabled = false;
+    }
+  };
+}
+
+// Service worker ka media cache saaf karo (dekhi hui photos) —
+// shared device par agla user pehle ki photos offline na dekh
+// sake. Jawab ka intezaar zyada se zyada 1.5 second, warna aage
+// badho (logout atka nahi rehna chahiye).
+async function clearMediaCache() {
+  const controller = navigator.serviceWorker?.controller;
+  if (!controller) return;
+  await new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(resolve, 1500);
+    channel.port1.onmessage = () => { clearTimeout(timer); resolve(); };
+    try {
+      controller.postMessage({ type: "CLEAR_MEDIA_CACHE" }, [channel.port2]);
+    } catch (_) { clearTimeout(timer); resolve(); }
+  });
+}
+
 // Logout par language/theme/settings device par rehte hain (settings.js) —
-// dobara login par wahi pasand milegi, reset nahi hogi.
+// dobara login par wahi pasand milegi, reset nahi hogi. Lekin
+// chat drafts aur media cache saaf hote hain (dusra account
+// login kare to pehle ka aadha likha message/photo na mile).
 export async function logout() {
+  const uid = state.user?.uid;
   try {
     if (state.user) {
       // Last seen band ho to public profile me mat likho — private
@@ -694,6 +1096,11 @@ export async function logout() {
       await removeOwnDeviceSession(state.user.uid);
     }
   } catch (_) { /* ignore */ }
+  try {
+    const { clearAllDrafts } = await import("./chat.js");
+    clearAllDrafts(uid);
+  } catch (_) { /* draft saaf na ho to bhi logout rukega nahi */ }
+  try { await clearMediaCache(); } catch (_) { /* ignore */ }
   await signOut(auth);
 }
 

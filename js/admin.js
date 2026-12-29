@@ -410,14 +410,14 @@ function openAdminUser(uid) {
     const { root: r2, close: c2 } = openModal(`
       <div class="modal-title">${icon("edit")} ${t("Username badlo")}</div>
       <div class="field"><label>${t("Naya username")}</label>
-        <input class="input" data-new-username maxlength="30" value="${esc(p.username || "")}" /></div>
+        <input class="input" data-new-username maxlength="20" value="${esc(p.username || "")}" /></div>
       <button class="btn btn-primary btn-block" data-username-save>${t("Save karo")}</button>
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
     $("[data-username-save]", r2).onclick = async (e) => {
       const next = $("[data-new-username]", r2).value.trim();
       const lower = next.toLowerCase();
-      if (!/^[a-z0-9_.]{3,30}$/i.test(next)) {
-        toast(t("Username me sirf akshar, number, dot aur underscore chalega (3-30)."), true); return;
+      if (!/^[a-z0-9_.]{3,20}$/i.test(next)) {
+        toast(t("Username 3-20 characters ka ho, sirf letters, numbers, dot (.) ya underscore (_) chalega. Space nahi."), true); return;
       }
       e.target.disabled = true;
       try {
