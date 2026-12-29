@@ -231,6 +231,13 @@ let deviceLimitGate = {};
 let profileSetupTimer = null;
 let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings)
 let ownPrivateLoaded = false; // password reminder flash rokne ke liye
+window.addEventListener("yari:password-strong", (e) => {
+  if (e.detail?.uid && state.user?.uid
+      && e.detail.uid !== state.user.uid) return;
+  ownPrivate.passwordPolicyVersion = e.detail?.version || 2;
+  ownPrivateLoaded = true;
+  document.querySelector(".pw-reminder")?.remove();
+});
 let prevUid = null;        // logout pehchanne ke liye (route clear)
 let routeRestoredFor = null; // kis uid ke liye refresh-restore ho gaya
 // Dynamic listeners (friends ke profile chunks, admin ka all-users,

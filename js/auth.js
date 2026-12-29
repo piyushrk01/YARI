@@ -146,6 +146,12 @@ export async function markPasswordStrong(uid) {
     await savePrivateState(uid,
       { passwordPolicyVersion: PASSWORD_POLICY_VERSION });
   } catch (_) { /* reminder phir dikhega, theek hai */ }
+  // Password asal me set ho chuka hai — banner isi session me
+  // turant chhupe, reload ka intezaar na kare (main.js sunta hai).
+  try {
+    window.dispatchEvent(new CustomEvent("yari:password-strong",
+      { detail: { uid, version: PASSWORD_POLICY_VERSION } }));
+  } catch (_) {}
 }
 
 // Profile doc + username reservation + email reservation, ek
