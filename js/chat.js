@@ -1398,7 +1398,16 @@ function openMessageMenu(id) {
       ${mine ? row("delete-all", "trash", t("Sabke liye delete"), true) : ""}
     </div>`);
   $$("[data-menu-react]", root).forEach((b) => {
-    b.onclick = () => { close(); handleMessageAction("react", id, b.dataset.menuReact); };
+    let fired = false;
+    const fire = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (fired) return; fired = true;
+      b.classList.add("mine");
+      close();
+      handleMessageAction("react", id, b.dataset.menuReact);
+    };
+    b.addEventListener("pointerup", fire);
+    b.addEventListener("click", fire);
   });
   $$("[data-menu-act]", root).forEach((b) => {
     b.onclick = () => {
@@ -1551,10 +1560,11 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     } else if (m.type === "poll") {
       media = pollHTML(m);
     }
-    const downloadBtn = m.mediaUrl && !m.viewOnce && ["photo", "video", "voice"].includes(m.type)
-      ? `<a class="orig-download" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}"
-           target="_blank" rel="noopener" download>${icon("download")}
-           ${esc(t("Original download karo"))}${m.fileSize ? ` (${esc(fmtSize(m.fileSize))})` : ""}</a>`
+    // Bada download button nahi — long-press menu me hai hi.
+    // Photo/video par sirf chhota gol download icon.
+    const downloadBtn = m.mediaUrl && !m.viewOnce && ["photo", "video"].includes(m.type)
+      ? `<a class="media-dl-icon" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}"
+           target="_blank" rel="noopener" download aria-label="${esc(t("Original download"))}">${icon("download")}</a>`
       : "";
     const quote = m.replyTo
       ? `<button type="button" class="reply-quote" data-jump-msg="${esc(m.replyTo.id || "")}"><b>${esc(userName(m.replyTo.senderId))}:</b> ${esc(m.replyTo.textKey ? t(m.replyTo.textKey) : (m.replyTo.text || t("Media")))}</button>` : "";
@@ -2120,10 +2130,22 @@ async function handleMessageAction(action, id, emoji) {
       // Sirf apni reaction badlo — poora map likhne se dusre ki
       // ek saath aayi reaction mit sakti thi.
       const current = m.reactions?.[state.user.uid];
-      await updateDoc(msgRef, {
-        [`reactions.${state.user.uid}`]: current === emoji ? deleteField() : emoji,
-      });
-      room.actionId = null;
+      const next = current === emoji ? "" : emoji;
+      // Turant chip dikhao (optimistic), server fail ho to wapas.
+      m.reactions = { ...(m.reactions || {}) };
+      if (next) m.reactions[state.user.uid] = next;
+      else delete m.reactions[state.user.uid];
+      room.actionId = null; renderMessages();
+      try {
+        await updateDoc(msgRef, {
+          [`reactions.${state.user.uid}`]: next || deleteField(),
+        });
+      } catch (err) {
+        if (current) m.reactions[state.user.uid] = current;
+        else delete m.reactions[state.user.uid];
+        renderMessages();
+        throw err;
+      }
     } else if (action === "copy") {
       await navigator.clipboard.writeText(m.text || "");
       toast(t("Message copy ho gaya."));
