@@ -373,6 +373,9 @@ export async function loadLocalProfileImages(uid) {
 // ---------- Pickers (Settings + chat info dono se khulte hain) ----------
 // deps: { uid, getSettings, updateSettings, refresh }
 export function openWallpaperPicker(deps) {
+  // Gallery photo wallpaper sirf blue tick walon ke liye hai
+  // (owner, v2.1.0). Built-in wallpaper sabke liye hain.
+  const verified = deps.verified ?? (state.profile?.verified === true);
   const appearance = deps.getSettings().appearance || {};
   const current = normalizeWallpaper(appearance.wallpaper);
   const { root, close } = openModal(`
@@ -390,17 +393,21 @@ export function openWallpaperPicker(deps) {
           <b>${esc(t(w.nameKey))}</b>
           ${w.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
         </button>`).join("")}
-      <button class="wallpaper-card ${current === "custom" ? "on" : ""}" data-wp-custom
-              aria-pressed="${current === "custom"}">
+      <button class="wallpaper-card ${current === "custom" && verified ? "on" : ""}${verified ? "" : " locked"}" data-wp-custom
+              aria-pressed="${current === "custom" && verified}">
         <span class="wallpaper-thumb" data-wallpaper="custom" data-custom-thumb>
           <i class="wp-bubble them"></i><i class="wp-bubble me"></i>
         </span>
         <b>${esc(t("Meri gallery photo"))}</b>
-        ${current === "custom" ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+        ${verified
+          ? (current === "custom" ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : "")
+          : `<span class="theme-check">${icon("lock")} ${esc(t("Sirf blue tick ke liye"))}</span>`}
       </button>
     </div>
     <p class="muted small" style="line-height:1.55;margin-top:12px">
-      ${isMediaConfigured
+      ${!verified
+        ? t("Apne phone ki gallery se photo lagana sirf blue tick walon ke liye hai. Upar wale wallpaper sabke liye hain.")
+        : isMediaConfigured
         ? t("Gallery photo upload hokar aapke account me save hogi, sab devices par dikhegi.")
         : t("Abhi media storage connect nahi hai, isliye gallery photo sirf is device par save hogi.")}
     </p>
@@ -429,7 +436,13 @@ export function openWallpaperPicker(deps) {
     toast(t("Wallpaper lag gaya!"));
   });
   $("[data-wp-custom]", root).onclick = async () => {
+    if (!verified) {
+      toast(t("Gallery photo wallpaper sirf blue tick walon ke liye hai."), true);
+      return;
+    }
     try {
+      // Asal phone gallery khulta hai (image picker), phir crop.
+      // Sirf preset nahi hai — apni photo choose hoti hai.
       const picked = await pickGalleryPhoto({
         aspect: 9 / 16, outW: 1080, localKey: "chat-wallpaper",
         folder: "yari/wallpapers", title: t("Wallpaper photo set karo"),

@@ -212,11 +212,23 @@ export function syncPopHistory(kind) {
 export function historyTopKind() {
   return stack[stack.length - 1]?.kind || null;
 }
+export function historyTop() {
+  const top = stack[stack.length - 1];
+  return top ? { kind: top.kind, view: top.view || null,
+    convId: top.convId || null, profileUid: top.profileUid || null } : null;
+}
+export function historyDepth() { return stack.length; }
 
 // UI back button: asal history back hi chalao, taaki sab ek raaste se ho.
 export function goBack() {
   if (stack.length > 1) { try { history.back(); return; } catch (_) {} }
-  // Stack khaali ho (purana state) to kam se kam chat band kar do.
+  // Stack khaali ho (purana state) to app band karne ki jagah chat
+  // band karke chat list par le jao (v2.1.0 back bug fix).
+  if (handlers.isChatOpen?.()) {
+    handlers.closeChat?.();
+    handlers.applyView?.("chats");
+    return;
+  }
   handlers.closeChat?.();
 }
 
@@ -232,9 +244,26 @@ function onPopState(event) {
   }
   const st = event.state;
   if (!st?.yari || st.gen !== generation) {
-    // Login se pehle ki / bahar ki entry: skip karke aur peeche jao.
-    // (Root par aisi entry ho to browser khud app band karega —
-    // yahan sirf tab aate hain jab koi entry asal me mili ho.)
+    // Purani/bahar ki entry mili. Pehle yahan aur history.back()
+    // chal jata tha, jisse chat se back dabane par app hi band ho
+    // jati thi (owner ka bug, v2.1.0). Ab: chat khuli ho to use
+    // band karke chat list dikhao aur stack wahi se dobara banao;
+    // app kabhi is raaste se band nahi hogi.
+    if (handlers.isChatOpen?.()) {
+      handlers.closeChat?.();
+      stack = [{ kind: "view", view: "home" },
+               { kind: "view", view: "chats" }];
+      suppressPops = 0;
+      pendingPushes = [];
+      try {
+        history.pushState(
+          { yari: true, gen: generation, depth: 1, kind: "view",
+            view: "chats", profileUid: null, convId: null },
+          "", location.pathname + location.search + "#/chats");
+      } catch (_) { /* ignore */ }
+      handlers.applyView?.("chats");
+      return;
+    }
     if (stack.length <= 1 && !st?.yari) return;
     try { history.back(); } catch (_) {}
     return;

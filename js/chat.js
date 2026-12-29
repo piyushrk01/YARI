@@ -13,13 +13,14 @@ import {
   friendlyError, icon, toMillis, chatPref, setChatPref, isStarred,
   toggleStar, openReportModal, registerModalLayer, normalizeMessage,
   nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow, canViewFullProfile,
+  closeModalLayer, isModalOpen,
 } from "./core.js";
 import {
   uploadMedia, validateFile, previewUrl, avatarUrl,
   videoPosterUrl, videoPreviewUrl, originalDownloadUrl, isMediaConfigured, MEDIA_PENDING_MSG,
 } from "./media.js";
 import { t, languageLocale } from "./i18n.js";
-import { pushHistory, syncPopHistory, goBack, saveRoute, getCurrentRoute } from "./history.js";
+import { pushHistory, syncPopHistory, goBack, saveRoute, getCurrentRoute, historyTop } from "./history.js";
 import {
   getSettings, updateSettings, normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
@@ -636,6 +637,20 @@ export async function openChatRoom(convId, opts = {}) {
     }
     return false;
   }
+  // Back hamesha chat list par jaye, app band na ho (v2.1.0):
+  // chat entry ke neeche Chats/Groups list wali entry pakki karo.
+  // Home/profile se seedha chat khuli ho to pehle list entry push
+  // hoti hai, phir chat entry — back = list, dobara back = Home.
+  if (isModalOpen()) closeModalLayer(); // modal ke upar chat nahi
+  const topBefore = historyTop();
+  const listView = conv.type === "group" ? "groups" : "chats";
+  if (!topBefore || topBefore.kind !== "chat") {
+    if (!(topBefore?.kind === "view"
+        && (topBefore.view === "chats" || topBefore.view === "groups"))) {
+      pushHistory({ kind: "view", view: listView });
+      state.view = listView;
+    }
+  }
   room = {
     convId, conv, messages: [], olderMessages: [], olderDone: false,
     loadingOlder: false, messagesLoaded: false, messagesError: false,
@@ -719,8 +734,11 @@ function drawRoomShell() {
     <div data-context-bar></div>
     <div data-upload></div>
     <div class="composer-bar" data-composer>
-      <button class="icon-btn attach-btn" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("plus")}</button>
-      <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
+      <div class="composer-pill">
+        <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
+        <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("link")}</button>
+        <button class="icon-btn composer-icon" data-camera aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("camera")}</button>
+      </div>
       <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
       <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
     </div>`;
@@ -747,6 +765,7 @@ function drawRoomShell() {
     $("[data-scroll-down]", el)?.classList.toggle("hidden", !far);
   });
   $("[data-attach]", el).onclick = openAttachMenu;
+  $("[data-camera]", el).onclick = openAttachMenu;
 
   const input = $("[data-input]", el);
   const autoGrow = () => fitAutoGrow(input, 168);
@@ -1049,7 +1068,16 @@ function pollHTML(m) {
   </div>`;
 }
 
-function messageHTML(m, conv, isNew = false) {
+// Group me har bande ke naam ka apna rang (uid se pakka hash) —
+// screenshot wale saaf chat look jaisa, copy nahi.
+const SENDER_HUES = [152, 199, 262, 322, 24, 174, 96, 210, 280, 340];
+function senderHue(uid) {
+  let h = 0;
+  for (const ch of String(uid || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return SENDER_HUES[h % SENDER_HUES.length];
+}
+
+function messageHTML(m, conv, isNew = false, group = { first: true, last: true }) {
   const me = state.user.uid;
   const mine = m.senderId === me;
   if ((m.deletedFor || []).includes(me)) return "";
@@ -1059,9 +1087,24 @@ function messageHTML(m, conv, isNew = false) {
       <span class="chip">${esc(sysText)}</span></div>`;
   }
   const sender = state.users.get(m.senderId);
+  const others = (conv.members || []).filter((u) => u !== me);
+  const allRead = others.length > 0
+    && others.every((u) => (m.readBy || []).includes(u));
+  const readTick = mine
+    ? (allRead
+        ? `<span class="ticks" title="${esc(t("Padha gaya"))}" aria-label="${esc(t("Padha gaya"))}">✓✓</span>`
+        : `<span title="${esc(t("Bhej diya"))}" aria-label="${esc(t("Bhej diya"))}">✓</span>`)
+    : "";
+  // Time + ticks bubble ke ANDAR neeche-dahine (screenshot look).
+  const metaHTML = `<span class="msg-meta-in">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</span>`;
+  // Group me pehle message par bubble ke andar naam (rang ke
+  // saath) + @username dahine — baar-baar naam nahi dohrata.
+  const senderHTML = !mine && conv.type === "group" && group.first
+    ? `<span class="msg-sender-in" style="--sender-hue:${senderHue(m.senderId)}"><span class="msg-sender-name">${nameHTML(sender, userName(m.senderId))}</span>${sender?.username ? `<span class="msg-sender-user">@${esc(sender.username)}</span>` : ""}</span>`
+    : "";
   let body = "";
   if (m.deletedEveryone) {
-    body = `<div class="bubble deleted">${esc(t("Ye message delete kar diya gaya"))}</div>`;
+    body = `<div class="bubble deleted">${senderHTML}${esc(t("Ye message delete kar diya gaya"))}${metaHTML}</div>`;
   } else {
     let media = "";
     const viewedOnce = (m.viewedBy || []).includes(me);
@@ -1097,20 +1140,13 @@ function messageHTML(m, conv, isNew = false) {
       ? `<button type="button" class="reply-quote" data-jump-msg="${esc(m.replyTo.id || "")}"><b>${esc(userName(m.replyTo.senderId))}:</b> ${esc(m.replyTo.textKey ? t(m.replyTo.textKey) : (m.replyTo.text || t("Media")))}</button>` : "";
     const fwd = m.forwarded ? `<span class="forwarded-label">${icon("forward")} ${esc(t("Forward kiya gaya"))}</span>` : "";
     const star = isStarred(m.id) ? `<span class="star-mark">${icon("star")}</span>` : "";
-    body = `<div class="bubble" data-bubble="${esc(m.id)}" role="button" tabindex="0">${fwd}${quote}${media}${esc(m.text || "")}${downloadBtn}${star}</div>`;
+    const hasMedia = ["photo", "video"].includes(m.type) && !!m.mediaUrl && !m.viewOnce;
+    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}" role="button" tabindex="0">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${esc(m.text)}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
   }
   const reactions = m.deletedEveryone ? [] : Object.entries(m.reactions || {});
   const reactionHTML = reactions.length
     ? `<div class="reactions">${reactions.map(([uid, emoji]) =>
         `<span class="reaction-pill" title="${esc(userName(uid))}">${esc(emoji)}</span>`).join("")}</div>` : "";
-  const others = (conv.members || []).filter((u) => u !== me);
-  const allRead = others.length > 0
-    && others.every((u) => (m.readBy || []).includes(u));
-  const readTick = mine
-    ? (allRead
-        ? `<span class="ticks" title="${esc(t("Padha gaya"))}" aria-label="${esc(t("Padha gaya"))}">✓✓</span>`
-        : `<span title="${esc(t("Bhej diya"))}" aria-label="${esc(t("Bhej diya"))}">✓</span>`)
-    : "";
   const actions = room.actionId === m.id && !m.deletedEveryone ? `
     <div class="msg-actions">
       <button data-mact="reply" data-id="${esc(m.id)}">${esc(t("Reply"))}</button>
@@ -1127,13 +1163,13 @@ function messageHTML(m, conv, isNew = false) {
       ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
     </div>` : "";
   return `
-  <div class="msg-row ${mine ? "me" : "them"}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}">
-    ${!mine && conv.type === "group" ? avatarHTML(sender, "sm") : ""}
+  <div class="msg-row ${mine ? "me" : "them"}${group.first ? " first" : ""}${group.last ? " last" : ""}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}">
+    ${!mine && conv.type === "group"
+      ? (group.last ? avatarHTML(sender, "sm") : `<span class="avatar sm avatar-spacer" aria-hidden="true"></span>`)
+      : ""}
     <div class="msg-col">
-      ${!mine && conv.type === "group" ? `<div class="msg-sender">${nameHTML(sender, userName(m.senderId))}</div>` : ""}
       ${body}
       ${reactionHTML}
-      <div class="msg-meta">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</div>
       ${actions}
     </div>
   </div>`;
@@ -1282,7 +1318,13 @@ function renderMessages() {
       ${esc(room.loadingOlder ? t("Load ho raha hai…") : t("Purane messages dekho"))}</button></div>`;
   }
   let lastDay = "";
-  for (const m of msgs) {
+  const sameGroup = (a, b) => !!a && !!b
+    && a.senderId === b.senderId
+    && a.type !== "system" && b.type !== "system" && !a.sysKey && !b.sysKey
+    && new Date(toMillis(a.createdAt)).toDateString()
+       === new Date(toMillis(b.createdAt)).toDateString()
+    && Math.abs(toMillis(a.createdAt) - toMillis(b.createdAt)) < 5 * 60 * 1000;
+  msgs.forEach((m, i) => {
     const ms = toMillis(m.createdAt);
     const day = ms ? new Date(ms).toDateString() : "";
     if (day && day !== lastDay) {
@@ -1291,11 +1333,12 @@ function renderMessages() {
         : day === new Date(Date.now() - 864e5).toDateString() ? t("Kal")
         : new Date(ms).toLocaleDateString(languageLocale(),
             { day: "numeric", month: "long", year: "numeric" });
-      html += `<span class="chip day-chip">${esc(label)}</span>`;
+      html += `<div class="day-chip-wrap"><span class="day-chip">${esc(label)}</span></div>`;
     }
     html += messageHTML(m, conv,
-      room.renderedIds && !room.renderedIds.has(m.id));
-  }
+      room.renderedIds && !room.renderedIds.has(m.id),
+      { first: !sameGroup(msgs[i - 1], m), last: !sameGroup(m, msgs[i + 1]) });
+  });
   room.renderedIds = new Set(room.messages.map((m) => m.id));
   const blockedDm = isBlockedDM(conv);
   holder.innerHTML = (!room.messagesLoaded && !msgs.length)
@@ -2128,7 +2171,7 @@ function commonInfoRowsHTML(conv) {
     ${retentionRowHTML(conv)}
     <button class="setting-row" data-act="export-pdf">${icon("download")}<span class="grow"><b>${esc(t("Chat PDF download karo"))}</b><br><span class="muted small">${esc(t("Load hue messages ek PDF file me save karo — purane ke liye pehle chat me Purane messages dekho dabao"))}</span></span></button>
     ${disappearRowHTML(conv)}
-    <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow"><b>${esc(t("Chat wallpaper badlo"))}</b><br><span class="muted small">${esc(t("Gallery photo bhi laga sakte ho"))}</span></span></button>
+    <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow"><b>${esc(t("Chat wallpaper badlo"))}</b><br><span class="muted small">${esc(state.profile?.verified === true ? t("Apni gallery photo bhi laga sakte ho (blue tick)") : t("Gallery photo sirf blue tick walon ke liye hai"))}</span></span></button>
     ${state.profile?.verified === true ? `<div class="setting-row">${icon("sun")}<span class="grow"><b>${esc(t("Wallpaper brightness"))}</b><br>
       <input type="range" min="40" max="150" step="5" value="${getSettings().appearance?.wallpaperBrightness || 100}" data-wallpaper-brightness style="width:100%" aria-label="${esc(t("Wallpaper brightness"))}" /></span></div>` : ""}
     <button class="setting-row" data-act="starred">${icon("star")}<span class="grow">${esc(t("Starred messages dekho"))}</span></button>

@@ -51,20 +51,24 @@ export async function logAdmin(action, target = "") {
   } catch (_) { /* log fail ho to asal kaam na ruke */ }
 }
 
-// Admin Panel extra lock (v2.0.0): panel khulne par dobara
-// password/Google confirm — phone kisi aur ke haath lag jaye to
-// bhi panel na khule. Ek baar confirm ho jaye to 30 minute tak
-// dobara nahi maangta (owner pareshan na ho).
-let adminUnlockedUntil = 0;
+// Admin Panel extra lock (v2.0.0, session wala v2.1.0): panel
+// pehli baar khulne par dobara password/Google confirm — phone
+// kisi aur ke haath lag jaye to bhi panel na khule. Ek baar
+// confirm ho jaye to app khula rehte dobara kabhi nahi maangta;
+// app band karke dobara kholo (ya logout/account badlo) to lock
+// phir lag jata hai, kyunki ye nishan sirf memory me rehta hai,
+// device par save nahi hota. Powers tab se haath se bhi lock
+// kar sakte ho.
+let adminUnlockedUid = null;
 async function ensureAdminUnlock(el) {
-  if (Date.now() < adminUnlockedUntil) return true;
+  if (auth.currentUser && adminUnlockedUid === auth.currentUser.uid) return true;
   const user = auth.currentUser;
   if (!user) return false;
   const providers = (user.providerData || []).map((x) => x.providerId);
   const hasPassword = providers.includes("password");
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel lock")}</div>
-    <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par 30 minute tak dobara nahi maangega.")}</p>
+    <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par app band hone tak dobara nahi maangega.")}</p>
     ${hasPassword ? `<div class="field"><label>${t("Password")}</label>
       <input class="input" type="password" data-admin-pass autocomplete="current-password" /></div>
       <button class="btn btn-primary btn-block" data-admin-unlock>${t("Panel kholo")}</button>`
@@ -72,7 +76,7 @@ async function ensureAdminUnlock(el) {
     <div data-admin-lock-error style="margin-top:10px"></div>`;
   const err = (m) => { $("[data-admin-lock-error]", el).innerHTML =
     `<div class="form-error">${esc(m)}</div>`; };
-  const done = () => { adminUnlockedUntil = Date.now() + 30 * 60 * 1000; renderAdmin(el); };
+  const done = () => { adminUnlockedUid = user.uid; renderAdmin(el); };
   const btn = $("[data-admin-unlock]", el);
   if (btn) btn.onclick = async () => {
     btn.disabled = true;
@@ -147,7 +151,7 @@ export function renderAdmin(el) {
     el.innerHTML = `<div class="empty"><b>${t("Ye page sirf admin ke liye hai.")}</b></div>`;
     return;
   }
-  if (Date.now() >= adminUnlockedUntil) { ensureAdminUnlock(el); return; }
+  if (!auth.currentUser || adminUnlockedUid !== auth.currentUser.uid) { ensureAdminUnlock(el); return; }
   const tabs = [
     ["users", t("Users")], ["powers", t("Powers")], ["reports", t("Reports")], ["announce", t("Announcement")],
     ["chats", t("Saari chats")], ["posts", t("Posts")], ["stories", t("Stories")],
@@ -1196,7 +1200,7 @@ async function renderPowers(body) {
   $$("[data-pw-user]", body).forEach((b) =>
     b.onclick = () => openAdminUser(b.dataset.pwUser));
   const on = (id, fn) => { const b = body.querySelector(`[data-pw="${id}"]`); if (b) b.onclick = fn; };
-  on("lock", () => { adminUnlockedUntil = 0; renderAdmin(body.closest("#view") || body.parentElement); });
+  on("lock", () => { adminUnlockedUid = null; renderAdmin(body.closest("#view") || body.parentElement); });
   on("maintenance", async () => {
     try {
       await setDoc(doc(db, "appConfig", "main"),
