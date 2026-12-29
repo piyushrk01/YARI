@@ -3176,3 +3176,102 @@ html[data-theme="royal"] .msg-row.them .bubble { background-color: #332913; }
   box-shadow: 0 0 0 3px var(--glow);
 }
 a:focus-visible { outline-offset: 3px; border-radius: 4px; }
+
+/* ============================================================
+   v2.6.1 — header/nav bina gola, compact header
+   Owner screenshot: header + bottom-nav icons circle/chip me
+   the, naam bada/kata, beech me khaali gap. Ab saaf plain
+   icon (tap target wahi), beech me search pill, naam sahi
+   size, header patla. Har theme me icon --text rang + mota
+   stroke, isliye ghulta nahi.
+   ============================================================ */
+:root { --header-h: 54px; }
+.app-header {
+  gap: 2px;
+  padding: env(safe-area-inset-top) 8px 0 10px;
+}
+.brand {
+  min-height: 44px; padding: 2px 4px 2px 2px; flex: none;
+}
+.brand-word {
+  font-size: calc(26px * var(--font-scale, 1));
+  line-height: 1.2; letter-spacing: 0;
+  padding: .04em .1em .14em .14em; margin-left: -.1em;
+}
+@media (max-width: 400px) {
+  .brand-word { font-size: calc(24px * var(--font-scale, 1)); }
+}
+/* Beech ki khaali jagah = search pill (tap = global search) */
+.header-search {
+  flex: 1 1 auto; min-width: 64px; max-width: 220px;
+  height: 37px; margin: 0 4px 0 6px; padding: 0 13px;
+  display: inline-flex; align-items: center; gap: 7px;
+  border-radius: 999px; text-align: left;
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  color: var(--muted);
+  font-size: calc(14px * var(--font-scale, 1)); font-weight: 650;
+  transition: background .15s ease, transform .15s ease;
+}
+.header-search svg { width: 18px; height: 18px; flex: none; stroke-width: 2.2; }
+.header-search span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.header-search:active { transform: scale(.98); background: var(--surface-2); }
+/* Header icons: gola/chip bilkul nahi, sirf saaf icon */
+.app-header .icon-btn,
+html[data-theme="glass"] .app-header .icon-btn,
+html[data-theme="pearl"] .app-header .icon-btn,
+html[data-theme="rose"] .app-header .icon-btn,
+html[data-theme="amoled"] .app-header .icon-btn {
+  width: 40px; height: 44px; flex: none;
+  background: none; border: none; box-shadow: none;
+  border-radius: 10px; color: var(--text);
+}
+.app-header .icon-btn svg { width: 24px; height: 24px; stroke-width: 2.2; }
+.app-header .icon-btn:hover { background: none; }
+.app-header .icon-btn:active {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  transform: scale(.92);
+}
+.app-header .icon-btn.active { background: none; color: var(--accent-2); }
+.app-header [data-header-profile] { width: 40px; }
+.app-header [data-header-profile] .avatar.sm { width: 32px; height: 32px; }
+html[data-theme="glass"] .app-header .icon-btn { color: #ffffff; }
+html[data-theme="glass"] .header-search {
+  background: rgba(255,255,255,.14);
+  border-color: rgba(255,255,255,.35); color: #e8f1fc;
+}
+@media (max-width: 380px) {
+  .app-header { padding-left: 6px; padding-right: 4px; gap: 0; }
+  .app-header .icon-btn { width: 38px; }
+  .header-search { margin: 0 2px 0 4px; padding: 0 10px; }
+}
+/* Bottom nav: icon ke peeche chip/gola nahi; active = rang + dot */
+.bottom-nav { padding: 5px 6px; }
+.nav-item {
+  min-height: 54px; gap: 3px; border-radius: 14px;
+  background: none; box-shadow: none;
+  color: color-mix(in srgb, var(--text) 72%, var(--muted));
+}
+.nav-item svg,
+.nav-item:not(.active) svg,
+html[data-theme="glass"] .nav-item:not(.active) svg {
+  width: 24px; height: 24px; padding: 0;
+  background: none; border: none; border-radius: 0;
+  stroke-width: 2.2;
+}
+.nav-item.active {
+  background: none; box-shadow: none;
+  color: var(--accent-2); font-weight: 850;
+}
+.nav-item.active::after {
+  content: ""; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent-2); margin-top: 1px;
+}
+.nav-item:active { transform: scale(.94); }
+html[data-theme="glass"] .nav-item { color: #dbeafe; }
+html[data-theme="glass"] .nav-item.active { color: #ffffff; }
+html[data-theme="glass"] .nav-item.active::after { background: #ffffff; }
+html[data-theme="pearl"] .nav-item.active,
+html[data-theme="rose"] .nav-item.active { color: var(--accent); }
+html[data-theme="pearl"] .nav-item.active::after,
+html[data-theme="rose"] .nav-item.active::after { background: var(--accent); }
