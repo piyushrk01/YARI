@@ -3406,3 +3406,168 @@ input[type="file"] {
   opacity: 0 !important; overflow: hidden !important;
   clip: rect(0 0 0 0) !important; white-space: nowrap !important;
 }
+
+/* ============================================================
+   v2.9.0 — header naam bada/bold bina kate, chat skeleton,
+   voice live wave, popup/toast/notification text sahi chaudi
+   ============================================================ */
+
+/* --- Header naam: bada, bold, akshar kate nahi ---
+   Pacifico ke ghumavdar akshar apne em-box se bahar nikalte
+   hain; background-clip:text box ke bahar ka hissa kaat deta
+   tha (pehla/aakhri akshar aadha). Ab charo taraf padding hai
+   taaki poora akshar paint-box ke andar rahe, aur negative
+   margin layout ki jagah wapas ghata deta hai — header ki
+   unchai nahi badhti. Lamba naam js/main.js fitBrandWord
+   naap kar chhota karta hai, isliye icons se takraav nahi. */
+:root { --header-h: 56px; }
+.brand {
+  flex: 0 1 auto; min-width: 0; overflow: visible;
+  min-height: 48px; padding: 2px 2px;
+}
+.brand-word {
+  display: inline-block; white-space: nowrap;
+  font-size: calc(34px * var(--font-scale, 1));
+  font-weight: 900; letter-spacing: .01em; line-height: 1.35;
+  padding: .14em .22em .2em .24em;
+  margin: -.12em -.08em -.16em -.16em;
+}
+@media (max-width: 400px) {
+  .brand-word { font-size: calc(32px * var(--font-scale, 1)); }
+}
+
+/* --- Chat load skeleton: saaf, bina clutter ---
+   300ms tak adrishya (tez load par flash nahi), phir halki
+   shimmer wali message-jaisi bubbles neeche ki taraf. */
+.chat-skeleton {
+  margin-top: auto; width: 100%;
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 8px 2px 4px;
+  opacity: 0; animation: skelIn .35s ease .3s forwards;
+}
+@keyframes skelIn { to { opacity: 1; } }
+.skel-row { display: flex; }
+.skel-row.me { justify-content: flex-end; }
+.skel-bubble {
+  display: block; border-radius: 21px;
+  background: linear-gradient(100deg,
+    var(--surface-2) 35%,
+    color-mix(in srgb, var(--surface-2) 55%, var(--border)) 50%,
+    var(--surface-2) 65%);
+  background-size: 220% 100%;
+  animation: skelShimmer 1.5s ease-in-out infinite;
+}
+.skel-row.them .skel-bubble { border-bottom-left-radius: 7px; }
+.skel-row.me .skel-bubble { border-bottom-right-radius: 7px; }
+@keyframes skelShimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-skeleton { animation-delay: 0s; }
+  .skel-bubble { animation: none; opacity: .6; }
+}
+/* Load-error banner akela ho to beech me, upar chipka nahi;
+   messages ke saath ho to hamesha ki tarah upar. */
+.messages > .msg-load-banner:only-child { margin: auto 0; }
+.msg-load-banner .grow { flex: 1 1 220px; min-width: 0; }
+.msg-load-banner .btn { flex: none; margin-left: auto; }
+
+/* --- Voice recording live wave ---
+   Bars ki unchai JS asal awaaz se scaleY karta hai; beech se
+   badhte hain, isliye wave saaf dikhti hai. */
+.recording-bar { gap: 8px; padding: 8px 10px 8px 14px; }
+.recording-bar .btn { flex: none; padding: 8px 13px; white-space: nowrap; }
+.rec-time {
+  flex: none; min-width: 40px; text-align: center;
+  font-weight: 850; font-variant-numeric: tabular-nums;
+}
+.rec-wave {
+  flex: 1 1 64px; min-width: 44px; height: 34px;
+  display: flex; align-items: center; gap: 2.5px; overflow: hidden;
+}
+.rec-wave-bar {
+  flex: 1 1 0; min-width: 2px; height: 100%; border-radius: 99px;
+  background: var(--accent-2);
+  transform: scaleY(.12); transform-origin: center;
+  transition: transform 70ms linear;
+}
+/* Analyser na mile to halka pulse — wave phir bhi zinda lage. */
+.rec-wave.no-analyser .rec-wave-bar {
+  animation: recWavePulse .9s ease-in-out calc(var(--i, 0) * 55ms)
+    infinite alternate;
+}
+@keyframes recWavePulse {
+  from { transform: scaleY(.14); }
+  to { transform: scaleY(.72); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-wave.no-analyser .rec-wave-bar {
+    animation: none; transform: scaleY(.35);
+  }
+  .rec-wave-bar { transition: none; }
+}
+
+/* --- Popup / toast / notification: text khada na ho ---
+   Flex ke andar min-width:0 + overflow-wrap:anywhere text ko
+   ek-akshar chaudi patti bana deta tha. Ab har jagah sahi
+   chaudi, shabd beech se nahi tootega (sirf bahut lamba
+   bina-space wala shabd/URL toot sakta hai), lines saaf. */
+.toast-root {
+  width: min(calc(100vw - 24px), 480px);
+  align-items: stretch;
+}
+.toast {
+  width: 100%; min-width: min(260px, calc(100vw - 24px));
+  overflow-wrap: break-word; word-break: normal;
+  text-wrap: pretty; line-height: 1.55;
+}
+.modal-sheet {
+  width: min(100%, 620px);
+  overflow-wrap: break-word; word-break: normal;
+}
+.modal-title {
+  line-height: 1.3; overflow-wrap: break-word; word-break: normal;
+  text-wrap: balance;
+}
+.modal-title svg { flex: none; }
+.modal-sheet p, .modal-sheet .hint, .modal-sheet .field label {
+  overflow-wrap: break-word; word-break: normal; text-wrap: pretty;
+}
+/* Confirm jaise do-button wali row: button kabhi sikud kar
+   khade text wala nahi hoga — jagah kam ho to neeche aa jayega. */
+.modal-sheet .row { flex-wrap: wrap; }
+.modal-sheet .row > .btn.grow {
+  flex: 1 1 150px; min-width: min(150px, 100%);
+  white-space: normal; text-align: center; line-height: 1.35;
+}
+.btn { overflow-wrap: break-word; word-break: normal; }
+
+/* Notification rows: avatar/pill apni jagah, beech ka text
+   poori bachi chaudi me saaf lines me (title 2, body 3 line). */
+.notif-sub { margin-bottom: 12px; line-height: 1.55; }
+.notif-row > .avatar, .notif-row > .unread-pill { flex: none; }
+.notif-row .unread-pill { white-space: nowrap; align-self: center; }
+.notif-text { flex: 1 1 auto; min-width: 0; }
+.notif-title, .notif-body {
+  overflow-wrap: break-word; word-break: normal;
+  display: -webkit-box; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.notif-title {
+  -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.4;
+}
+.notif-body {
+  -webkit-line-clamp: 3; line-clamp: 3;
+  font-size: calc(13.5px * var(--font-scale, 1));
+  line-height: 1.45; margin-top: 2px;
+}
+.notif-meta { display: block; margin-top: 3px; line-height: 1.4; }
+.notif-meta svg { width: 14px; height: 14px; vertical-align: -2px; }
+/* Unread par "Naya" pill pehle se hai — dahine wala dot usi
+   par overlap karta tha, hata diya (kinare ki patti rehti hai). */
+.notif-row.unread::after { content: none; }
+.notif-cap-note { margin-top: 12px; line-height: 1.55; }
+.notif-foot { margin-top: 16px; line-height: 1.55; }
+.notif-foot svg { width: 16px; height: 16px; vertical-align: -3px; }
+.notif-actions .btn { flex: 1 1 160px; white-space: normal; }
