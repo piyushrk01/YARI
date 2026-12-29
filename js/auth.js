@@ -45,6 +45,24 @@ import { privateStateRef, savePrivateState } from "./private-state.js";
 import { removeOwnDeviceSession } from "./devices.js";
 import { installBannerHTML, bindInstall } from "./install.js";
 
+// Search ke liye naam + username ke bigrams/trigrams (v2.2.0).
+// main.js search me query ke gram se array-contains chalata hai,
+// isliye likhne ki har jagah (signup, naam edit, admin username
+// change, khud ka self-heal) yahi ek helper use hota hai —
+// gram banane ka tareeka kahin alag hua to search chup-chaap
+// toot jayegi. Normalized: lowercase, beech ke extra space ek.
+export function buildSearchGrams(name, usernameLower) {
+  const text = `${name || ""} ${usernameLower || ""}`
+    .toLowerCase().replace(/\s+/g, " ").trim();
+  const grams = new Set();
+  for (const n of [2, 3]) {
+    for (let i = 0; i + n <= text.length; i++) {
+      grams.add(text.slice(i, i + n));
+    }
+  }
+  return [...grams].slice(0, 220);
+}
+
 export const USERNAME_RE = /^[a-zA-Z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const usernameToEmail = (username) => `${username.trim().toLowerCase()}@yari.local`;
@@ -129,6 +147,7 @@ async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
   const cleanBio = (bio || "").trim();
   const profile = {
     uid, name: cleanName, username: cleanUsername, usernameLower: lower,
+    searchGrams: buildSearchGrams(cleanName, lower),
     // Private profile ka bio public doc me nahi jayega (raw read
     // se koi bhi signed-in user padh leta tha) — wo private state
     // ke settings.profileDetails me rehta hai. Public profile par
@@ -148,7 +167,7 @@ async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
       ...settingsForNewProfile(),
       profileDetails: {
         about: "", bio: cleanBio, coverURL: "", coverPublicId: "",
-        socialLinks: [],
+        socialLinks: [], pronouns: "",
       },
     },
     blocked: [], chatPrefs: {}, starredMessages: [],
@@ -177,6 +196,16 @@ async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
     if (withPrivate) {
       tx.set(doc(db, "users", uid), profile);
       tx.set(privateStateRef(uid), privateState);
+      // Details doc (dost/admin ke liye readable copy) bhi usi
+      // transaction me — profile bane aur details na bane, aisi
+      // aadhi haalat nahi hogi. Purani-rules wale fallback me ye
+      // nahi hai (wahan is doc ki rule hi nahi, poora signup
+      // ruk jayega); login migration baad me bana degi.
+      tx.set(doc(db, "users", uid, "details", "profile"), {
+        about: "", bio: cleanBio, coverURL: "", coverPublicId: "",
+        socialLinks: [], pronouns: "",
+        updatedAt: serverTimestamp(),
+      });
     } else {
       // Private-state rules publish pending hon to purane tareeke se
       // profile banao — login par migration private me le jayegi.
@@ -697,10 +726,10 @@ export async function addEmailToProfile({ email, password }) {
 //     wala synthetic ya asli email, jo chale), warna Google popup.
 //  2) Naya email reservation + private state update ek
 //     transaction me; public profile se purane email fields scrub.
-//     Purana reservation doc rules se khud delete nahi hota (sirf
-//     admin/account-delete par hat-ta hai) — wo waisa hi rehta
-//     hai, isliye purana email koi aur nahi le sakta aur wapas
-//     usi email par aana bhi chalega (reservation apna hi hai).
+//     Purana reservation bhi usi transaction me delete hota hai
+//     (pehle tx.get se pakka karo ki wo apna hi hai) — warna
+//     purana email hamesha ke liye bandha reh jata aur koi aur
+//     (ya khud dusre account par) use nahi le pata.
 //  3) Verification: auth ka primary email asli ho (email/Google
 //     account) to verifyBeforeUpdateEmail naye email par link
 //     bhejta hai — link khulte hi auth email badal jayega, tab
@@ -782,12 +811,21 @@ export async function changeEmail({ email, password } = {}) {
       if (snap.exists() && snap.data().uid !== user.uid) {
         throw new Error("EMAIL_TAKEN");
       }
+      // Saari reads pehle (transaction ka niyam): purana
+      // reservation bhi padho, taaki delete sirf tab ho jab wo
+      // pakka apna ho — kisi aur ka reservation galti se na ude.
+      const oldRef = oldLower && oldLower !== emailLower
+        ? doc(db, "emails", oldLower) : null;
+      const oldSnap = oldRef ? await tx.get(oldRef) : null;
       // Apna hi purana reservation ho to use chhuo mat — maujooda
       // doc par set "update" ban jata hai jo rules sirf admin ko
       // dete hain.
       if (!snap.exists()) {
         tx.set(emailRef,
           { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
+      }
+      if (oldSnap?.exists() && oldSnap.data().uid === user.uid) {
+        tx.delete(oldRef);
       }
       tx.set(privateStateRef(user.uid),
         { email: cleanEmail, emailLower, emailAddedAt: serverTimestamp() },
@@ -983,6 +1021,7 @@ export async function deleteOwnAccount({ password = "" } = {}) {
   if (usernameLower) batch.delete(doc(db, "usernames", usernameLower));
   if (emailLower) batch.delete(doc(db, "emails", emailLower));
   batch.delete(privateStateRef(uid));
+  batch.delete(doc(db, "users", uid, "details", "profile"));
   batch.delete(doc(db, "users", uid));
   await batch.commit();
 

@@ -11,7 +11,7 @@
 import {
   db, auth, collection, collectionGroup, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, query,
   where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
-  deleteField, writeBatch, sendPasswordResetEmail, EmailAuthProvider,
+  deleteField, writeBatch, runTransaction, sendPasswordResetEmail, EmailAuthProvider,
   reauthenticateWithCredential, reauthenticateWithPopup, GoogleAuthProvider,
 } from "./firebase-init.js";
 import {
@@ -23,6 +23,7 @@ import { t } from "./i18n.js";
 import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 import { sweepExpiredStories, isStoryExpired } from "./social.js";
 import { originalDownloadUrl } from "./media.js";
+import { buildSearchGrams } from "./auth.js";
 
 // Admin sab kuch download kar sakta hai — lekin SIRF is panel se.
 // Normal UI (feed/story/chat) me admin ko koi khaas button nahi
@@ -306,6 +307,7 @@ function openAdminUser(uid) {
       <div class="muted">@${esc(p.username)}${p.banned ? ` · <span class="banned-tag">${t("Restricted")}</span>` : ""}</div>
       ${p.about ? `<p style="margin-top:8px"><b>${t("About:")}</b> ${esc(p.about)}</p>` : ""}
       ${p.bio ? `<p style="margin-top:4px">${esc(p.bio)}</p>` : ""}
+      <div data-admin-user-details></div>
       <div class="muted small" style="margin:10px 0">${t("Email:")} ${p.email ? esc(p.email) : t("Email nahi joda")}<br>${t("UID:")} <span class="mono">${esc(uid)}</span></div>
     </div>
     ${isMe ? `<div class="form-ok">${t("Ye aap khud ho (admin). Khud ko restrict/delete nahi kar sakte.")}</div>` : `
@@ -336,6 +338,24 @@ function openAdminUser(uid) {
       <span class="muted small" data-admin-device-count>${t("Load ho rahi hain…")}</span></span>
       <button class="btn btn-ghost btn-sm" data-a="clear-devices">${t("Devices reset karo")}</button></div>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
+
+  // Details doc (Private profile par public doc me about/bio/
+  // cover/social links nahi hote — asal copy yahi hai). Load
+  // karke upar wale khaali hisse me bhar do; public doc se jo
+  // pehle se dikh raha hai wo dobara mat dikhao.
+  getDoc(doc(db, "users", uid, "details", "profile")).then((snap) => {
+    const holder = root.querySelector("[data-admin-user-details]");
+    if (!holder?.isConnected || !snap.exists()) return;
+    const d = snap.data();
+    const links = Array.isArray(d.socialLinks) ? d.socialLinks : [];
+    holder.innerHTML = `
+      ${d.about && d.about !== p.about ? `<p style="margin-top:8px"><b>${t("About:")}</b> ${esc(d.about)}</p>` : ""}
+      ${d.bio && d.bio !== p.bio ? `<p style="margin-top:4px"><b>${t("Bio")}:</b> ${esc(d.bio)}</p>` : ""}
+      ${d.pronouns ? `<p style="margin-top:4px"><b>${t("Pronouns")}:</b> ${esc(d.pronouns)}</p>` : ""}
+      ${d.coverURL ? `<p style="margin-top:4px"><a href="${esc(originalDownloadUrl(d.coverURL))}" target="_blank" rel="noopener" download>${t("Cover photo (profile ke peeche)")}</a></p>` : ""}
+      ${links.length ? `<p style="margin-top:4px"><b>${t("Dusre social media links")}:</b><br>${links.map((l) =>
+        `<a href="${esc(l.url || "")}" target="_blank" rel="noopener">${esc(l.platform || "")}: ${esc(l.url || "")}</a>`).join("<br>")}</p>` : ""}`;
+  }).catch(() => { /* details na mile to baaki panel chalega */ });
 
   const deviceCountEl = root.querySelector("[data-admin-device-count]");
   const refreshDeviceCount = async () => {
@@ -409,6 +429,7 @@ function openAdminUser(uid) {
   act("username", async () => {
     const { root: r2, close: c2 } = openModal(`
       <div class="modal-title">${icon("edit")} ${t("Username badlo")}</div>
+      <p class="muted" style="line-height:1.55;margin-bottom:12px">${esc(t("Dhyaan do: username wala login purane username se hi chalega, kyunki login ka internal email purane username se bana hai — naya username sirf profile aur search me dikhega, usse login nahi hoga. Email/Google login par koi asar nahi. Purana username band (reserve) hi rahega, koi aur use nahi le payega."))}</p>
       <div class="field"><label>${t("Naya username")}</label>
         <input class="input" data-new-username maxlength="20" value="${esc(p.username || "")}" /></div>
       <button class="btn btn-primary btn-block" data-username-save>${t("Save karo")}</button>
@@ -421,34 +442,54 @@ function openAdminUser(uid) {
       }
       e.target.disabled = true;
       try {
-        const existing = await getDoc(doc(db, "usernames", lower));
-        if (existing.exists() && existing.data().uid !== uid) {
-          toast(t("Ye username pehle se liya hua hai."), true);
-          e.target.disabled = false; return;
-        }
-        const batch = writeBatch(db);
-        batch.set(doc(db, "usernames", lower), { uid });
-        if (p.usernameLower && p.usernameLower !== lower) {
-          batch.delete(doc(db, "usernames", p.usernameLower));
-        }
-        batch.update(doc(db, "users", uid), { username: next, usernameLower: lower });
-        await batch.commit();
+        // Ek transaction: naya reservation + profile ek saath.
+        // Purana reservation DELETE NAHI hota (tombstone) —
+        // username login synthetic email (purana@yari.local) se
+        // hai, isliye purana username free kar diya to koi aur
+        // usi naam ka account bana kar is user jaisa dikh sakta
+        // hai, aur user ka apna login bhi usi purane naam se hai.
+        await runTransaction(db, async (tx) => {
+          const usernameRef = doc(db, "usernames", lower);
+          const userRef = doc(db, "users", uid);
+          const existing = await tx.get(usernameRef);
+          const userSnap = await tx.get(userRef);
+          if (existing.exists() && existing.data().uid !== uid) {
+            throw new Error("USERNAME_TAKEN");
+          }
+          if (!userSnap.exists()) throw new Error(t("User nahi mila."));
+          const cur = userSnap.data();
+          if (!existing.exists()) {
+            tx.set(usernameRef, {
+              uid, username: next, createdAt: serverTimestamp(),
+            });
+          }
+          tx.update(userRef, {
+            username: next, usernameLower: lower,
+            searchGrams: buildSearchGrams(cur.name || p.name || "", lower),
+          });
+        });
         await logAdmin("username-change", `${p.username} -> ${next}`);
         toast(t("Username badal gaya."));
         c2(); close();
-      } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
+      } catch (err) {
+        toast(err.message === "USERNAME_TAKEN"
+          ? t("Ye username pehle se liya hua hai.") : friendlyError(err), true);
+        e.target.disabled = false;
+      }
     };
   });
   act("export", async () => {
     try {
-      const [profile, priv, posts] = await Promise.all([
+      const [profile, priv, details, posts] = await Promise.all([
         getDoc(doc(db, "users", uid)),
         getDoc(doc(db, "users", uid, "private", "state")).catch(() => null),
+        getDoc(doc(db, "users", uid, "details", "profile")).catch(() => null),
         getDocs(query(collection(db, "posts"), where("authorId", "==", uid), limit(200))),
       ]);
       downloadJSON(`yari-user-${p.username || uid}.json`, {
         profile: profile.exists() ? profile.data() : null,
         privateState: priv?.exists() ? priv.data() : null,
+        details: details?.exists() ? details.data() : null,
         posts: posts.docs.map((d) => ({ id: d.id, ...d.data() })),
       });
       await logAdmin("export-user", p.username || uid);
@@ -465,6 +506,7 @@ function openAdminUser(uid) {
     try {
       await deleteDoc(doc(db, "users", uid));
       await deleteDoc(doc(db, "users", uid, "private", "state")).catch(() => {});
+      await deleteDoc(doc(db, "users", uid, "details", "profile")).catch(() => {});
       if (p.usernameLower) {
         await deleteDoc(doc(db, "usernames", p.usernameLower)).catch(() => {});
       }
@@ -1212,9 +1254,26 @@ async function renderPowers(body) {
   });
   on("spam", async () => {
     if (!(await confirmModal(t("Spam safai karo?"),
-      t("Expired stories, solve reports aur purani notifications delete hongi."), t("Saaf karo")))) return;
+      t("Expired stories, solve reports, purani notifications aur bina user ke bache email reservations delete honge."), t("Saaf karo")))) return;
     try {
       let removed = 0;
+      // Orphan email reservations: jiska uid kisi maujood user
+      // ka nahi hai (user delete ho gaya, reservation reh gaya)
+      // — wo email hamesha ke liye bandha rehta hai. Users ki
+      // poori list mili ho tabhi saaf karo: list 500 par ruk
+      // gayi ho to bache users ke reservation galti se ud sakte
+      // hain, isliye tab ye hissa chhod do.
+      const allUsers = await getDocs(query(collection(db, "users"), limit(500)));
+      if (allUsers.size < 500) {
+        const knownUids = new Set(allUsers.docs.map((d) => d.id));
+        const reservations = await getDocs(
+          query(collection(db, "emails"), limit(500)));
+        for (const d of reservations.docs) {
+          if (!knownUids.has(d.data().uid)) {
+            await deleteDoc(d.ref); removed++;
+          }
+        }
+      }
       const stories = await getDocs(query(collection(db, "stories"), limit(200)));
       for (const d of stories.docs) {
         if (isStoryExpired(d.data())) { await deleteDoc(d.ref); removed++; }
@@ -1237,10 +1296,17 @@ async function renderPowers(body) {
     try {
       const grab = async (name) => (await getDocs(query(collection(db, name), limit(500))))
         .docs.map((d) => ({ id: d.id, ...d.data() }));
-      const [users, posts, stories] = await Promise.all(
-        [grab("users"), grab("posts"), grab("stories")]);
+      const [users, posts, stories, details] = await Promise.all([
+        grab("users"), grab("posts"), grab("stories"),
+        // Details docs subcollection me hain — collectionGroup se
+        // sab ek saath; uid path se lo (doc id sabki "profile" hai).
+        getDocs(query(collectionGroup(db, "details"), limit(500)))
+          .then((snap) => snap.docs.map((d) => ({
+            uid: d.ref.parent.parent?.id || "", ...d.data(),
+          }))).catch(() => []),
+      ]);
       downloadJSON("yari-backup.json",
-        { exportedAt: new Date().toISOString(), users, posts, stories });
+        { exportedAt: new Date().toISOString(), users, posts, stories, details });
       await logAdmin("backup-export");
       toast(t("Backup download ho gaya."));
     } catch (err) { toast(friendlyError(err), true); }

@@ -1,14 +1,14 @@
 // YARI — dost search, friend requests, friends list, block/unblock.
 
 import {
-  db, doc, deleteDoc, writeBatch,
+  db, doc, getDoc, deleteDoc, writeBatch,
   serverTimestamp, arrayUnion, arrayRemove,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
   confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
-  openReportModal, shareYari, nameHTML,
+  openReportModal, shareYari, nameHTML, toMillis,
 } from "./core.js";
 import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
@@ -146,8 +146,81 @@ export function openUserProfile(uid) {
   toast(t("User nahi mila."), true);
 }
 
+// Dusre user ke profile details (cover/about/bio/social
+// links/pronouns) users/{uid}/details/profile doc me hain —
+// public doc me Private profile par ye scrub ho jate hain,
+// isliye dost/Public profile par details doc se laakar merge
+// karte hain. 5 minute cache; fail par 60 second tak dobara
+// koshish nahi (har re-render par read na ho).
+const DETAIL_FIELDS = ["coverURL", "coverPublicId", "about", "bio",
+  "socialLinks", "pronouns"];
+const profileDetailsCache = new Map(); // uid -> { at, data }
+const profileDetailsInFlight = new Map(); // uid -> promise
+const profileDetailsAttemptAt = new Map(); // uid -> samay
+function pickDetails(data) {
+  const out = {};
+  if (!data || typeof data !== "object") return out;
+  for (const field of DETAIL_FIELDS) {
+    if (field === "socialLinks") {
+      if (Array.isArray(data[field])) out[field] = data[field];
+    } else if (typeof data[field] === "string") {
+      out[field] = data[field];
+    }
+  }
+  return out;
+}
+function fetchProfileDetails(uid) {
+  if (profileDetailsInFlight.has(uid)) {
+    return profileDetailsInFlight.get(uid);
+  }
+  if (Date.now() - (profileDetailsAttemptAt.get(uid) || 0) < 60 * 1000) {
+    return Promise.resolve(null);
+  }
+  profileDetailsAttemptAt.set(uid, Date.now());
+  const promise = getDoc(doc(db, "users", uid, "details", "profile"))
+    .then((snap) => {
+      const data = snap.exists() ? pickDetails(snap.data()) : {};
+      profileDetailsCache.set(uid, { at: Date.now(), data });
+      return data;
+    })
+    .catch(() => null) // purani/rules-na-hon to public doc wala hi dikhega
+    .finally(() => profileDetailsInFlight.delete(uid));
+  profileDetailsInFlight.set(uid, promise);
+  return promise;
+}
+
+// Profile posts server se (social.js visiblePostsByAuthor:
+// public + audience merge). Yahan cache isliye ki re-render par
+// list turant wahi dikhe, feed wali loaded list par wapas na
+// gire. 60 second TTL social wale cache jaisa hi.
+const profilePostsCache = new Map(); // uid -> { at, posts }
+const profilePostsInFlight = new Map(); // uid -> promise
+const profilePostsAttemptAt = new Map(); // uid -> samay
+function fetchProfilePosts(uid) {
+  const hit = profilePostsCache.get(uid);
+  if (hit && Date.now() - hit.at < 60 * 1000) {
+    return Promise.resolve(hit.posts);
+  }
+  if (profilePostsInFlight.has(uid)) return profilePostsInFlight.get(uid);
+  if (Date.now() - (profilePostsAttemptAt.get(uid) || 0) < 60 * 1000) {
+    return Promise.resolve(null);
+  }
+  profilePostsAttemptAt.set(uid, Date.now());
+  const promise = import("./social.js")
+    .then((m) => m.visiblePostsByAuthor(uid))
+    .then((posts) => {
+      if (posts) profilePostsCache.set(uid, { at: Date.now(), posts });
+      return posts;
+    })
+    .catch(() => null)
+    .finally(() => profilePostsInFlight.delete(uid));
+  profilePostsInFlight.set(uid, promise);
+  return promise;
+}
+
 export function renderUserProfile(el, uid) {
-  const p = state.users.get(uid);
+  el.dataset.profileUid = uid;
+  let p = state.users.get(uid);
   if (!p) {
     el.innerHTML = `
       <button class="icon-btn page-back" data-page-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
@@ -195,10 +268,54 @@ export function renderUserProfile(el, uid) {
     actions += `<button class="btn btn-ghost btn-block" data-act="report" style="margin-top:10px;color:var(--danger)">${icon("flag")} ${t("Is user ki report karo")}</button>`;
   }
   const full = !blocked && canViewFullProfile(p);
-  const theirPosts = full
+  // Async kaam (details/posts/count) poora hone tak page badal
+  // gaya ho to purani profile ka data nayi screen par nahi
+  // lagega — el wahi hai aur uspar ab bhi yahi uid hai, tabhi.
+  // el container har view ke liye wahi rehta hai, isliye sirf
+  // isConnected kaafi nahi — view ab bhi yahi profile ho tabhi.
+  const stillHere = () => el.isConnected
+    && el.dataset.profileUid === uid
+    && state.view === "user" && state.profileUid === uid;
+  if (full && uid !== state.user.uid) {
+    const cached = profileDetailsCache.get(uid);
+    if (cached?.data) p = { ...p, ...cached.data };
+    if (!cached || Date.now() - cached.at > 5 * 60 * 1000) {
+      const before = JSON.stringify(
+        DETAIL_FIELDS.map((f) => p[f] ?? null));
+      fetchProfileDetails(uid).then((data) => {
+        if (!data || !stillHere()) return;
+        const after = JSON.stringify(DETAIL_FIELDS.map(
+          (f) => (f in data ? data[f] : p[f]) ?? null));
+        if (after !== before) renderUserProfile(el, uid);
+      });
+    }
+  }
+  // Posts: pehle loaded feed wali, server wali (public +
+  // audience merge, social.js) aate hi list taaza. Dikhne ka
+  // niyam count wala hi hai — public, ya audience me main.
+  const loadedPosts = full
     ? state.posts.filter((post) => post.authorId === uid
-        && (isFriend || uid === state.user.uid || isPublicPost(post)))
+        && (uid === state.user.uid || isPublicPost(post)
+          || (post.audience || []).includes(state.user.uid)))
     : [];
+  let theirPosts = loadedPosts;
+  if (full && uid !== state.user.uid) {
+    const mergePosts = (serverPosts) => {
+      const byId = new Map();
+      [...serverPosts, ...loadedPosts].forEach((post) =>
+        byId.set(post.id, post));
+      return [...byId.values()]
+        .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+        .slice(0, 50);
+    };
+    theirPosts = mergePosts(profilePostsCache.get(uid)?.posts || []);
+    const renderedSig = theirPosts.map((post) => post.id).join(",");
+    fetchProfilePosts(uid).then((posts) => {
+      if (!posts || !stillHere()) return;
+      const sig = mergePosts(posts).map((post) => post.id).join(",");
+      if (sig !== renderedSig) renderUserProfile(el, uid);
+    });
+  }
   // Like/comment yahan bhi asal button hain (pehle sirf icon+count
   // dikhta tha, click nahi hota tha — owner screenshot). Count
   // hide ho to dusro ko ginti nahi dikhti, button phir bhi chalta
@@ -291,12 +408,30 @@ export function renderUserProfile(el, uid) {
       if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName, { allowDownload: canDownloadMedia(post) });
     };
   });
-  // Like/comment/share handlers feed wale hi hain. Post state.posts
-  // me hai hi (theirPosts wahi se aaye), isliye bindFeed seedha
-  // kaam karega. Dynamic import cycle se bachata hai.
+  // Like/comment/share handlers feed wale hi hain. Loaded post
+  // state.posts me hai, server se aayi profile post social.js ke
+  // extraPostsById me — bindFeed dono jagah dhundhta hai.
+  // Dynamic import cycle se bachata hai.
   if (theirPosts.length) {
     import("./social.js")
       .then((m) => { if (root.isConnected) m.bindFeed(root); })
+      .catch(() => {});
+  }
+
+  // Asal post ginti server count se (public + audience - dono,
+  // social.js visiblePostCount). Tab tak loaded list wali ginti
+  // dikhti hai; count fail ho to wahi rehti hai, jhoothi ginti
+  // nahi. Stat aur title dono patch hote hain.
+  if (full && uid !== state.user.uid) {
+    import("./social.js")
+      .then((m) => m.visiblePostCount(uid))
+      .then((count) => {
+        if (count === null || count === undefined || !stillHere()) return;
+        const stat = root.querySelector("[data-stat-posts] b");
+        if (stat) stat.textContent = String(count);
+        const title = root.querySelector("[data-user-posts-title]");
+        if (title) title.textContent = t("Posts ({count})", { count });
+      })
       .catch(() => {});
   }
 
@@ -344,6 +479,43 @@ export function renderUserProfile(el, uid) {
 
 let searchText = "";
 let suggestionLimit = 50;
+// Suggestions server se cursor page me aati hain (main.js
+// loadSuggestions: naye users pehle, 50-50). Bina search ke
+// pehli baar / 5 minute TTL ke baad pehla page taaza hota hai;
+// "Aur dikhao" agla cursor page lata hai. state.users me jo
+// pehle se hain wo bhi list me milte rehte hain (dedupe uid se).
+let suggestionsForUid = "";
+let suggestionsLoadedAt = 0;
+let suggestionsCursor = null;
+let suggestionsHasMore = true;
+let suggestionsLoading = false;
+let suggestionsRetryAt = 0;
+function fetchSuggestionsPage(el, mode) {
+  if (suggestionsLoading || !state.loadSuggestions) return;
+  suggestionsLoading = true;
+  const firstLoad = !suggestionsLoadedAt;
+  const cursor = mode === "next" ? suggestionsCursor : null;
+  state.loadSuggestions(cursor)
+    .then((page) => {
+      // TTL refresh par sirf pehla page taaza hota hai — cursor
+      // wahi rehta hai jahan tak user "Aur dikhao" se gaya tha,
+      // warna agla click wahi page dobara lata.
+      if (mode === "next" || firstLoad) {
+        suggestionsCursor = page?.cursor ?? null;
+        suggestionsHasMore = !!page?.hasMore;
+      }
+      suggestionsLoadedAt = Date.now();
+    })
+    .catch(() => { suggestionsRetryAt = Date.now() + 60 * 1000; })
+    .finally(() => {
+      suggestionsLoading = false;
+      // Search chal rahi ho to screen mat chhedo (focus/cursor
+      // udega) — data state.users me hai, search saaf hote hi
+      // dikhega.
+      if (el.isConnected && state.view === "friends"
+          && !searchText.trim()) renderFriends(el);
+    });
+}
 // Server search ke results (state.searchUsers, main.js): state.users
 // me sirf dost/cache wale hain, naya banda search query se hi
 // milega. Results usi query ke liye rakhe hain jispar aaye the —
@@ -356,6 +528,14 @@ let remoteTimer = null;
 
 export function renderFriends(el) {
   const me = state.user.uid;
+  if (suggestionsForUid !== me) {
+    suggestionsForUid = me;
+    suggestionsLoadedAt = 0;
+    suggestionsCursor = null;
+    suggestionsHasMore = true;
+    suggestionsRetryAt = 0;
+    suggestionLimit = 50;
+  }
   const q = searchText.trim().toLowerCase();
   const all = [...state.users.values()].filter((p) => p.uid !== me);
   const uname = (p) => p.usernameLower || (p.username || "").toLowerCase();
@@ -397,6 +577,16 @@ export function renderFriends(el) {
   const suggestions = [...suggestionById.values()]
     .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 
+  // Bina search: pehli baar ya TTL (5 min) khatm ho to server
+  // se suggestions ka pehla page lao. Loading flag template se
+  // pehle set hota hai taaki loading text dikhe.
+  if (!q && state.loadSuggestions && !suggestionsLoading
+      && Date.now() >= suggestionsRetryAt
+      && (!suggestionsLoadedAt
+        || Date.now() - suggestionsLoadedAt > 5 * 60 * 1000)) {
+    fetchSuggestionsPage(el, "first");
+  }
+
   const section = (title, rows, emptyText) => `
     <div class="section-title">${title}</div>
     ${rows.length ? `<div class="list">${rows.join("")}</div>` : `<div class="empty">${emptyText}</div>`}`;
@@ -430,15 +620,36 @@ export function renderFriends(el) {
       }), "") : ""}
     ${section(t("Dost dhundho ({count})", { count: suggestions.length }),
       suggestions.slice(0, suggestionLimit).map((p) => userRow(p, `<button class="btn btn-ghost btn-sm" data-add="${esc(p.uid)}">+ ${t("Request")}</button>`)),
-      esc(q && remoteLoading ? t("Load ho raha hai…")
+      esc((q && remoteLoading) || (!q && suggestionsLoading)
+        ? t("Load ho raha hai…")
         : q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
+    ${!q && suggestionsLoading && suggestions.length
+      ? `<div class="empty">${t("Load ho raha hai…")}</div>` : ""}
     ${suggestions.length > suggestionLimit
-      ? `<button class="btn btn-ghost btn-block" data-more-suggestions style="margin-top:12px">${t("Aur dikhao ({count} bache hain)", { count: suggestions.length - suggestionLimit })}</button>` : ""}
+        || (!q && suggestionsLoadedAt && suggestionsHasMore)
+      ? `<button class="btn btn-ghost btn-block" data-more-suggestions style="margin-top:12px" ${suggestionsLoading ? "disabled" : ""}>${suggestionsLoading
+        ? t("Load ho raha hai…")
+        : suggestions.length > suggestionLimit
+          ? t("Aur dikhao ({count} bache hain)", { count: suggestions.length - suggestionLimit })
+          : t("Aur dikhao")}</button>` : ""}
   `;
 
   $("[data-invite]", el).onclick = () => shareYari();
   const moreBtn = $("[data-more-suggestions]", el);
-  if (moreBtn) moreBtn.onclick = () => { suggestionLimit += 50; renderFriends(el); };
+  if (moreBtn) moreBtn.onclick = () => {
+    // Pehle loaded list ke bache hue dikhao; wo khatm hon aur
+    // server par aur page ho to cursor se agla page lao.
+    if (suggestions.length > suggestionLimit) {
+      suggestionLimit += 50;
+      renderFriends(el);
+      return;
+    }
+    if (!q && suggestionsHasMore && !suggestionsLoading) {
+      suggestionLimit += 50;
+      fetchSuggestionsPage(el, "next");
+      renderFriends(el); // loading text/button disabled dikhe
+    }
+  };
   const search = $("[data-search]", el);
   // Hindi IME composition (audit #53): composition ke dauraan
   // re-render hoga to aadha bana akshar toot jayega. Composition

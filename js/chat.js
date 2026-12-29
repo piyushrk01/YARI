@@ -4,7 +4,7 @@
 
 import {
   db, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc,
-  query, where, orderBy, limitToLast, endBefore, onSnapshot, serverTimestamp,
+  query, where, orderBy, limit, limitToLast, endBefore, onSnapshot, serverTimestamp,
   Timestamp, arrayUnion, arrayRemove, increment, writeBatch, deleteField,
 } from "./firebase-init.js";
 import { privateStateRef } from "./private-state.js";
@@ -75,7 +75,13 @@ export function convTitleHTML(conv) {
   return nameHTML(state.users.get(convOtherUid(conv)));
 }
 export function convSubtitle(conv) {
-  if (conv.type === "group") return t("{count} members", { count: conv.members.length });
+  if (conv.type === "group") {
+    const online = conv.members.filter((uid) =>
+      uid === state.user.uid || isOnline(state.users.get(uid))).length;
+    return online > 1
+      ? `${t("{count} members", { count: conv.members.length })} · ${t("{count} online", { count: online })}`
+      : t("{count} members", { count: conv.members.length });
+  }
   const p = state.users.get(convOtherUid(conv));
   if (!p) return "";
   if (isOnline(p)) return t("online");
@@ -745,6 +751,7 @@ export async function openChatRoom(convId, opts = {}) {
     serverSearch: null, searchTimer: null, searchToken: 0,
     editingId: null, actionId: null, search: "", typingUsers: [],
     typingTimer: null, lastTypingSent: 0,
+    selected: new Set(), unreadBelow: 0, emojiOpen: false,
   };
   // Chat room ek history layer hai: phone back dabane par chat
   // band hokar chat list aayegi, app band nahi hogi.
@@ -819,15 +826,21 @@ function drawRoomShell() {
       <span class="muted small" data-search-count></span>
     </div>
     <div class="messages" data-messages></div>
-    <button class="scroll-down-btn hidden" data-scroll-down aria-label="${esc(t("Neeche jao"))}">↓</button>
+    <button class="scroll-down-btn hidden" data-scroll-down aria-label="${esc(t("Neeche jao"))}">${icon("back")}<span class="scroll-unread hidden" data-scroll-unread></span></button>
     <div class="typing-line" data-typing></div>
+    <div data-select-bar></div>
+    <div class="emoji-panel hidden" data-emoji-panel></div>
     <div data-context-bar></div>
     <div data-upload></div>
     <div class="composer-bar" data-composer>
       <div class="composer-pill">
-        <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
-        <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("link")}</button>
-        <button class="icon-btn composer-icon" data-camera aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("camera")}</button>
+        <button class="icon-btn composer-icon composer-camera" data-camera aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("camera")}</button>
+        <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
+        <span class="composer-tools" data-composer-tools>
+          <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("link")}</button>
+          <button class="icon-btn composer-icon" data-photo aria-label="${esc(t("Photo"))}">${icon("image")}</button>
+          <button class="icon-btn composer-icon" data-emoji aria-label="${esc(t("Emoji"))}" aria-expanded="false">${icon("heart")}</button>
+        </span>
       </div>
       <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
       <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
@@ -866,15 +879,20 @@ function drawRoomShell() {
   };
   $("[data-scroll-down]", el).onclick = () => {
     const holder = $("[data-messages]", el);
+    room.unreadBelow = 0;
     holder.scrollTo({ top: holder.scrollHeight, behavior: "smooth" });
+    updateScrollDownBtn();
   };
-  $("[data-messages]", el).addEventListener("scroll", (e) => {
-    const holder = e.target;
-    const far = holder.scrollHeight - holder.scrollTop - holder.clientHeight > 500;
-    $("[data-scroll-down]", el)?.classList.toggle("hidden", !far);
-  });
+  $("[data-messages]", el).addEventListener("scroll", () => {
+    const holder = $("[data-messages]", el);
+    const near = holder.scrollHeight - holder.scrollTop - holder.clientHeight < 220;
+    if (near) room.unreadBelow = 0;
+    updateScrollDownBtn();
+  }, { passive: true });
   $("[data-attach]", el).onclick = openAttachMenu;
-  $("[data-camera]", el).onclick = openAttachMenu;
+  $("[data-camera]", el).onclick = () => openAttachMenu("image/*");
+  $("[data-photo]", el).onclick = () => openAttachMenu("image/*");
+  $("[data-emoji]", el).onclick = () => toggleEmojiPanel();
 
   const input = $("[data-input]", el);
   const autoGrow = () => fitAutoGrow(input, 168);
@@ -882,6 +900,7 @@ function drawRoomShell() {
     const hasText = !!input.value.trim() || !!room.editingId;
     $("[data-send]", el)?.classList.toggle("hidden", !hasText);
     $("[data-mic]", el)?.classList.toggle("hidden", hasText);
+    $("[data-composer-tools]", el)?.classList.toggle("tools-hidden", hasText);
   };
   room.syncSendMic = syncSendMic;
   input.addEventListener("input", () => {
@@ -948,59 +967,109 @@ function updateComposerState() {
   }
 }
 
+
+// Disappearing/retention query branches (flaw #3/#4): expired doc
+// query me aaye to rules poori query gira dete hain, isliye teen
+// branch — A: bina expiry, B: expiry abhi baki, C: keepForever
+// (starred/pinned, cutoff se purana bhi). B branch ko composite
+// index (expiresAt, createdAt) chahiye; index na ho to B fail
+// hoga lekin A/C se chat khulti rahegi.
+function messageBranchQueries(convId, conv, { cursor = null, pageLimit = 150 } = {}) {
+  const col = collection(db, "conversations", convId, "messages");
+  const cutoff = messageRetentionCutoff(conv);
+  const mk = (extra) => {
+    const parts = [col, where("createdAt", ">", cutoff), ...extra,
+      orderBy("createdAt", "asc")];
+    if (cursor) parts.push(endBefore(cursor));
+    parts.push(limitToLast(pageLimit));
+    return query(...parts);
+  };
+  return {
+    a: mk([where("expiresAt", "==", null)]),
+    b: mk([where("expiresAt", ">", Timestamp.fromMillis(Date.now() + 60 * 1000))]),
+    c: query(col, where("keepForever", "==", true), limit(300)),
+  };
+}
+
 function subscribeRoom() {
   const convId = room.convId;
   // Retention cutoff ke bina query expired doc par atak jati hai
   // (upar messageRetentionCutoff dekho). Cutoff har listener
   // start par taaza banta hai.
-  const buildMsgQuery = () => query(
-    collection(db, "conversations", convId, "messages"),
-    where("createdAt", ">", messageRetentionCutoff(currentConv())),
-    orderBy("createdAt", "asc"), limitToLast(150));
-  // Messages listener error par band ho jata hai; dobara lagao taaki
-  // naye messages bina chat band-khole live aate rahein.
-  let msgUnsub = null;
+  const branches = { a: [], b: [], c: [] };
+  let branchLoaded = { a: false, b: false, c: false };
+  const mergeBranches = (firstLoad) => {
+    const byId = new Map();
+    for (const key of ["a", "b", "c"]) {
+      for (const m of branches[key]) byId.set(m.id, m);
+    }
+    const live = [...byId.values()]
+      .sort((x, y) => toMillis(x.createdAt) - toMillis(y.createdAt))
+      .slice(-300);
+    const liveIds = new Set(live.map((m) => m.id));
+    room.messages = [
+      ...room.olderMessages.filter((m) => !liveIds.has(m.id)), ...live,
+    ].sort((x, y) => toMillis(x.createdAt) - toMillis(y.createdAt));
+    if (branchLoaded.a) room.messagesLoaded = true;
+    renderMessages();
+    markMessagesRead();
+    return firstLoad;
+  };
+  let msgUnsubs = [];
   let msgRetry = null;
   let msgRetries = 0;
   const startMsgListener = () => {
     if (!room || room.convId !== convId) return;
-    msgUnsub = onSnapshot(buildMsgQuery(), (snap) => {
-      if (!room || room.convId !== convId) return;
-      msgRetries = 0;
-      room.messagesError = false;
-      const firstLoad = !room.messagesLoaded;
-      snap.docs.forEach((d) => room.messageDocs.set(d.id, d));
-      const live = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
-      const liveIds = new Set(live.map((m) => m.id));
-      room.messages = [
-        ...room.olderMessages.filter((m) => !liveIds.has(m.id)), ...live,
-      ];
-      room.messagesLoaded = true;
-      renderMessages();
-      markMessagesRead();
-      // Media auto-download (Settings me ON ho to): nayi aayi
-      // photo/video khud device me save. Pehli load par purane
-      // messages download nahi hote, sirf naye aane wale.
-      if (!firstLoad) {
-        for (const change of snap.docChanges()) {
-          if (change.type !== "added") continue;
-          maybeAutoDownload(normalizeMessage(
-            { id: change.doc.id, ...change.doc.data() }));
+    msgUnsubs.forEach((u) => { try { u(); } catch (_) {} });
+    msgUnsubs = [];
+    const queries = messageBranchQueries(convId, currentConv());
+    for (const key of ["a", "b", "c"]) {
+      msgUnsubs.push(onSnapshot(queries[key], (snap) => {
+        if (!room || room.convId !== convId) return;
+        msgRetries = 0;
+        room.messagesError = false;
+        const firstLoad = !room.messagesLoaded;
+        snap.docs.forEach((d) => room.messageDocs.set(d.id, d));
+        const prevIds = new Set(branches[key].map((m) => m.id));
+        branches[key] = snap.docs.map((d) =>
+          normalizeMessage({ id: d.id, ...d.data() }));
+        branchLoaded[key] = true;
+        mergeBranches(firstLoad);
+        if (!firstLoad) {
+          for (const change of snap.docChanges()) {
+            if (change.type !== "added" || prevIds.has(change.doc.id)) continue;
+            maybeAutoDownload(normalizeMessage(
+              { id: change.doc.id, ...change.doc.data() }));
+          }
         }
-      }
-    }, (err) => {
-      if (!room || room.convId !== convId) return;
-      room.messagesError = true;
-      renderMessages();
-      if (msgRetries === 0) toast(friendlyError(err), true);
-      msgRetries += 1;
-      msgRetry = setTimeout(startMsgListener, Math.min(30000, 2000 * msgRetries));
-    });
+      }, (err) => {
+        if (!room || room.convId !== convId) return;
+        // B branch index ke bina fail ho sakti hai — chat A/C se
+        // chalti rahegi, sirf disappearing wale message nahi aayenge.
+        if (key === "b") { branchLoaded.b = true; return; }
+        if (key === "c") { branchLoaded.c = true; return; }
+        room.messagesError = true;
+        renderMessages();
+        if (msgRetries === 0) toast(friendlyError(err), true);
+        msgRetries += 1;
+        msgRetry = setTimeout(startMsgListener, Math.min(30000, 2000 * msgRetries));
+      }));
+    }
+    // Apne expired disappearing message kabhi-kabhi saaf karo —
+    // branch query me wo aate hi nahi, warna docs jama honge.
+    getDocs(query(collection(db, "conversations", convId, "messages"),
+      where("senderId", "==", state.user.uid),
+      where("expiresAt", "<", Timestamp.fromMillis(Date.now())),
+      limit(50))).then((snap) => {
+      snap.docs.forEach((d) => {
+        if (!d.data().keepForever) deleteDoc(d.ref).catch(() => {});
+      });
+    }).catch(() => {});
   };
   startMsgListener();
   room.unsubs.push(() => {
     if (msgRetry) clearTimeout(msgRetry);
-    if (msgUnsub) { try { msgUnsub(); } catch (_) {} }
+    msgUnsubs.forEach((u) => { try { u(); } catch (_) {} });
   });
 
   room.unsubs.push(onSnapshot(collection(db, "conversations", convId, "typing"), (snap) => {
@@ -1009,12 +1078,21 @@ function subscribeRoom() {
     room.typingUsers = snap.docs
       .map((d) => d.data())
       .filter((u) => u.uid !== state.user.uid && now - toMillis(u.at) < 6000);
-    const line = $("[data-typing]", $("#chat-room"));
-    if (line) {
-      line.textContent = room.typingUsers.length
+    const sub = $("[data-subtitle]", $("#chat-room"));
+    if (sub) {
+      sub.textContent = room.typingUsers.length
         ? t("{names} likh raha hai…", {
             names: room.typingUsers.map((u) => userName(u.uid).split(" ")[0]).join(", "),
           })
+        : convSubtitle(currentConv());
+      sub.classList.toggle("typing-sub", !!room.typingUsers.length);
+    }
+    const line = $("[data-typing]", $("#chat-room"));
+    if (line) {
+      line.innerHTML = room.typingUsers.length
+        ? `<span class="typing-bubble" role="status"><span class="typing-dots"><i></i><i></i><i></i></span>${esc(t("{names} likh raha hai…", {
+            names: room.typingUsers.map((u) => userName(u.uid).split(" ")[0]).join(", "),
+          }))}</span>`
         : "";
     }
   }, () => {}));
@@ -1134,7 +1212,7 @@ async function markMessagesRead() {
       const batch = writeBatch(db);
       unreadMsgs.slice(i, i + 400).forEach((m) => {
         batch.update(doc(db, "conversations", convId, "messages", m.id),
-          { readBy: arrayUnion(me) });
+          { readBy: arrayUnion(me), [`readAt.${me}`]: serverTimestamp() });
       });
       await batch.commit();
       // Local copy bhi taaza karo taaki agla snapshot aane tak
@@ -1231,6 +1309,191 @@ export function linkifyText(text) {
     });
 }
 
+// Voice note: asli waveform data server par nahi hai, isliye bars
+// message id se pakke (deterministic) bante hain — dikhne me
+// waveform, chalane par progress asal audio time se bharta hai.
+function voiceHTML(m) {
+  let seed = 0;
+  for (const ch of String(m.id)) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+  const bars = Array.from({ length: 28 }, (_, i) => {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const h = 22 + (seed % 78);
+    return `<span class="voice-bar" style="height:${h}%"></span>`;
+  }).join("");
+  return `<div class="voice-row" data-voice="${esc(m.id)}">
+    <button type="button" class="voice-play" data-voice-play="${esc(m.id)}" aria-label="${esc(t("Voice message"))}">${icon("play")}</button>
+    <span class="voice-wave" aria-hidden="true">${bars}<span class="voice-progress" data-voice-progress></span></span>
+    <span class="voice-time" data-voice-time>${esc(fmtDuration(m.duration))}</span>
+    <audio src="${esc(m.mediaUrl)}" preload="metadata" data-voice-audio="${esc(m.id)}"></audio>
+  </div>`;
+}
+
+function updateScrollDownBtn() {
+  const el = $("#chat-room");
+  const btn = $("[data-scroll-down]", el);
+  const holder = $("[data-messages]", el);
+  if (!btn || !holder || !room) return;
+  const far = holder.scrollHeight - holder.scrollTop - holder.clientHeight > 420;
+  btn.classList.toggle("hidden", !far && !room.unreadBelow);
+  const badge = $("[data-scroll-unread]", el);
+  if (badge) {
+    badge.textContent = room.unreadBelow > 99 ? "99+" : String(room.unreadBelow || "");
+    badge.classList.toggle("hidden", !room.unreadBelow);
+  }
+}
+
+const EMOJI_PANEL = ["😀","😂","🥰","😍","😘","😎","🤔","😴","😭","😡","🥳","😇","🙏","👍","👎","👏","🔥","❤️","💔","✨","🎉","👀","💯","🫡","🤝","🌹","☕","🍕","⚽","🎵","📸","💬"];
+function toggleEmojiPanel(force) {
+  const el = $("#chat-room");
+  const panel = $("[data-emoji-panel]", el);
+  if (!panel || !room) return;
+  room.emojiOpen = force !== undefined ? force : !room.emojiOpen;
+  panel.classList.toggle("hidden", !room.emojiOpen);
+  $("[data-emoji]", el)?.setAttribute("aria-expanded", String(room.emojiOpen));
+  if (!room.emojiOpen) return;
+  panel.innerHTML = EMOJI_PANEL.map((e) =>
+    `<button type="button" class="emoji-cell" data-emoji-insert="${e}" aria-label="${e}">${e}</button>`).join("");
+  $$("[data-emoji-insert]", panel).forEach((b) => {
+    b.onclick = () => {
+      const input = $("[data-input]", el);
+      const start = input.selectionStart ?? input.value.length;
+      input.value = input.value.slice(0, start) + b.dataset.emojiInsert
+        + input.value.slice(input.selectionEnd ?? start);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+      const pos = start + b.dataset.emojiInsert.length;
+      try { input.setSelectionRange(pos, pos); } catch (_) {}
+    };
+  });
+}
+
+// Message menu: upar floating reaction bar, neeche saaf action
+// list (WhatsApp/Instagram jaisa) — bubble ke neeche chipki hui
+// button-patti ab nahi hai.
+const REACTION_EMOJIS = ["❤️", "😂", "😮", "😢", "🙏", "👍"];
+function openMessageMenu(id) {
+  const m = findRoomMessage(id);
+  if (!m || m.deletedEveryone) return;
+  const mine = m.senderId === state.user.uid;
+  const myReaction = m.reactions?.[state.user.uid] || "";
+  const row = (action, iconName, label, danger = false) =>
+    `<button type="button" class="msg-menu-row${danger ? " danger" : ""}" data-menu-act="${action}">${icon(iconName)}<span>${esc(label)}</span></button>`;
+  const { root, close } = openModal(`
+    <div class="reaction-bar" role="group" aria-label="${esc(t("Reaction"))}">
+      ${REACTION_EMOJIS.map((e) =>
+        `<button type="button" class="reaction-choice${myReaction === e ? " mine" : ""}" data-menu-react="${e}" aria-label="${esc(t("Reaction {emoji}", { emoji: e }))}" aria-pressed="${myReaction === e}">${e}</button>`).join("")}
+    </div>
+    <div class="msg-menu">
+      ${row("reply", "reply", t("Reply"))}
+      ${m.text ? row("copy", "file", t("Copy")) : ""}
+      ${m.viewOnce ? "" : row("forward", "forward", t("Forward"))}
+      ${m.viewOnce ? "" : row("star", "star", isStarred(m.id) ? t("Unstar") : t("Star"))}
+      ${row("pin", "pin", t("Pin"))}
+      ${row("info", "info", t("Message info"))}
+      ${row("select", "check", t("Select"))}
+      ${m.mediaUrl && !m.viewOnce ? row("download", "download", t("Original download")) : ""}
+      ${mine && m.type === "text" ? row("edit", "edit", t("Edit")) : ""}
+      ${!mine ? row("report", "flag", t("Report")) : ""}
+      ${row("delete-me", "trash", t("Mere liye delete"), true)}
+      ${mine ? row("delete-all", "trash", t("Sabke liye delete"), true) : ""}
+    </div>`);
+  $$("[data-menu-react]", root).forEach((b) => {
+    b.onclick = () => { close(); handleMessageAction("react", id, b.dataset.menuReact); };
+  });
+  $$("[data-menu-act]", root).forEach((b) => {
+    b.onclick = () => {
+      const action = b.dataset.menuAct;
+      close();
+      if (action === "info") openMessageInfo(id);
+      else if (action === "select") {
+        room.selected = new Set([id]);
+        drawSelectBar(); renderMessages();
+      } else handleMessageAction(action, id);
+    };
+  });
+}
+
+function openMessageInfo(id) {
+  const conv = currentConv();
+  const m = findRoomMessage(id);
+  if (!m) return;
+  const others = (conv.members || []).filter((u) => u !== state.user.uid);
+  const readBy = m.readBy || [];
+  const line = (label, value) =>
+    `<div class="info-line"><span class="muted">${esc(label)}</span><b>${esc(value)}</b></div>`;
+  openModal(`
+    <div class="modal-title">${icon("info")} ${esc(t("Message info"))}</div>
+    ${line(t("Bheja gaya"), fmtExactDateTime(toMillis(m.createdAt) || Date.now()))}
+    ${m.edited ? line(t("edited"), "✓") : ""}
+    ${m.senderId === state.user.uid ? `
+      <div class="section-title" style="margin-top:14px">${esc(t("Padha gaya"))}</div>
+      ${others.length ? others.map((uid) =>
+        line(userName(uid), readBy.includes(uid)
+          ? (m.readAt?.[uid] ? `${t("Seen")} · ${fmtExactDateTime(toMillis(m.readAt[uid]))}` : t("Seen"))
+          : t("Abhi nahi padha"))).join("")
+        : `<p class="muted">${esc(t("Abhi nahi padha"))}</p>`}` : ""}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${esc(t("Band karo"))}</button>`);
+}
+
+// Select multiple: upar bar me count + bulk action.
+function drawSelectBar() {
+  const holder = $("[data-select-bar]", $("#chat-room"));
+  if (!holder || !room) return;
+  const n = room.selected?.size || 0;
+  if (!n) { holder.innerHTML = ""; return; }
+  holder.innerHTML = `<div class="select-bar">
+    <button type="button" class="icon-btn" data-select-close aria-label="${esc(t("Cancel"))}">${icon("close")}</button>
+    <b class="grow">${esc(t("{count} select hue", { count: n }))}</b>
+    <button type="button" class="icon-btn" data-select-copy aria-label="${esc(t("Copy"))}">${icon("file")}</button>
+    <button type="button" class="icon-btn" data-select-star aria-label="${esc(t("Star"))}">${icon("star")}</button>
+    <button type="button" class="icon-btn" data-select-forward aria-label="${esc(t("Forward"))}">${icon("forward")}</button>
+    <button type="button" class="icon-btn" data-select-delete aria-label="${esc(t("Mere liye delete"))}">${icon("trash")}</button>
+  </div>`;
+  const selectedMsgs = () => [...room.selected]
+    .map((id) => findRoomMessage(id)).filter(Boolean)
+    .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+  const done = () => { room.selected = new Set(); drawSelectBar(); renderMessages(); };
+  $("[data-select-close]", holder).onclick = done;
+  $("[data-select-copy]", holder).onclick = async () => {
+    const text = selectedMsgs().map((m) => m.text || "").filter(Boolean).join("\n");
+    if (!text) { toast(t("Copy karne ke liye text nahi hai."), true); return; }
+    await navigator.clipboard.writeText(text).catch(() => {});
+    toast(t("Message copy ho gaya."));
+    done();
+  };
+  $("[data-select-star]", holder).onclick = async () => {
+    for (const m of selectedMsgs()) {
+      if (!isStarred(m.id)) await toggleStar(room.convId, m).catch(() => {});
+    }
+    toast(t("Message star ho gaya. Chats tab me Starred me milega."));
+    done();
+  };
+  $("[data-select-forward]", holder).onclick = () => {
+    const msgs = selectedMsgs().filter((m) => !m.viewOnce);
+    done();
+    if (msgs.length) openForwardPicker(msgs[0], msgs.slice(1));
+  };
+  $("[data-select-delete]", holder).onclick = async () => {
+    if (!await confirmModal(t("Mere liye delete?"),
+        t("{count} select hue", { count: n }), t("Delete karo"))) return;
+    for (const m of selectedMsgs()) {
+      await updateDoc(doc(db, "conversations", room.convId, "messages", m.id),
+        { deletedFor: arrayUnion(state.user.uid) }).catch(() => {});
+    }
+    done();
+  };
+}
+
+function highlightSearch(html) {
+  const q = room?.search?.trim();
+  if (!q || q.length < 2) return html;
+  const escQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Sirf tag ke bahar wala text highlight ho — link/attribute na toote.
+  return html.split(/(<[^>]+>)/g).map((part) =>
+    part.startsWith("<") ? part
+      : part.replace(new RegExp(`(${escQ})`, "gi"), "<mark class=\"search-hit\">$1</mark>")).join("");
+}
+
 function messageHTML(m, conv, isNew = false, group = { first: true, last: true }) {
   const me = state.user.uid;
   const mine = m.senderId === me;
@@ -1250,7 +1513,11 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
         : `<span title="${esc(t("Bhej diya"))}" aria-label="${esc(t("Bhej diya"))}">✓</span>`)
     : "";
   // Time + ticks bubble ke ANDAR neeche-dahine (screenshot look).
-  const metaHTML = `<span class="msg-meta-in">${m.edited && !m.deletedEveryone ? `<span>${esc(t("edited"))}</span>` : ""}${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</span>`;
+  const metaHTML = `<span class="msg-meta-in">${conv.disappearAfterSec ? `<span title="${esc(t("Gayab hone wala message"))}">${icon("timer")}</span>` : ""}<span>${esc(fmtTime(m.createdAt))}</span>${readTick}</span>`;
+  const editedHTML = m.edited && !m.deletedEveryone
+    ? `<span class="msg-edited">${esc(t("edited"))}</span>` : "";
+  const seenHTML = mine && group.last && allRead && !m.deletedEveryone
+    ? `<span class="msg-seen">${esc(t("Seen"))}</span>` : "";
   // Group me pehle message par bubble ke andar naam (rang ke
   // saath) + @username dahine — baar-baar naam nahi dohrata.
   const senderHTML = !mine && conv.type === "group" && group.first
@@ -1277,9 +1544,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
         <video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" playsinline preload="none" tabindex="-1"></video>
         <span class="msg-play-badge">${icon("play")}</span></button>`;
     } else if (m.type === "voice" && m.mediaUrl) {
-      media = `<div class="voice-row">${icon("mic")}
-        <audio src="${esc(m.mediaUrl)}" controls preload="metadata" aria-label="${esc(t("Voice message"))}"></audio>
-        <span class="small">${esc(fmtDuration(m.duration))}</span></div>`;
+      media = voiceHTML(m);
     } else if (m.type === "file" && m.mediaUrl) {
       media = `<a class="file-chip" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}" target="_blank" rel="noopener" download>
         ${icon("file")}<span>${esc(m.fileName || t("File"))}<br><span class="small" style="opacity:.75">${esc(fmtSize(m.fileSize))} · ${esc(t("Original download karo"))}</span></span></a>`;
@@ -1301,37 +1566,31 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     // button ke andar button/link galat (nested interactive) hai.
     // Tap se actions phir bhi khulte hain, keyboard ke liye neeche
     // alag "Message options" button hai.
-    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${linkifyText(m.text)}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
+    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${highlightSearch(linkifyText(m.text))}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
   }
-  const reactions = m.deletedEveryone ? [] : Object.entries(m.reactions || {});
-  const reactionHTML = reactions.length
-    ? `<div class="reactions">${reactions.map(([uid, emoji]) =>
-        `<span class="reaction-pill" title="${esc(userName(uid))}">${esc(emoji)}</span>`).join("")}</div>` : "";
-  const actions = room.actionId === m.id && !m.deletedEveryone ? `
-    <div class="msg-actions">
-      <button data-mact="reply" data-id="${esc(m.id)}">${esc(t("Reply"))}</button>
-      ${["❤️", "😂", "👍", "😮", "🙏"].map((e) =>
-        `<button data-mact="react" data-emoji="${e}" data-id="${esc(m.id)}" aria-label="${esc(t("Reaction {emoji}", { emoji: e }))}">${e}</button>`).join("")}
-      ${m.viewOnce ? "" : `<button data-mact="star" data-id="${esc(m.id)}">${esc(isStarred(m.id) ? t("Unstar") : t("Star"))}</button>
-      <button data-mact="forward" data-id="${esc(m.id)}">${esc(t("Forward"))}</button>`}
-      ${m.text ? `<button data-mact="copy" data-id="${esc(m.id)}">${esc(t("Copy"))}</button>` : ""}
-      <button data-mact="pin" data-id="${esc(m.id)}">${esc(t("Pin"))}</button>
-      ${m.mediaUrl && !m.viewOnce ? `<button data-mact="download" data-id="${esc(m.id)}">${esc(t("Original download"))}</button>` : ""}
-      ${mine && m.type === "text" ? `<button data-mact="edit" data-id="${esc(m.id)}">${esc(t("Edit"))}</button>` : ""}
-      ${!mine ? `<button data-mact="report" data-id="${esc(m.id)}">${esc(t("Report"))}</button>` : ""}
-      <button data-mact="delete-me" data-id="${esc(m.id)}">${esc(t("Mere liye delete"))}</button>
-      ${mine ? `<button data-mact="delete-all" data-id="${esc(m.id)}">${esc(t("Sabke liye delete"))}</button>` : ""}
-    </div>` : "";
+  const reactionEntries = m.deletedEveryone ? [] : Object.entries(m.reactions || {});
+  const reactionGroups = new Map();
+  for (const [uid, emoji] of reactionEntries) {
+    if (!reactionGroups.has(emoji)) reactionGroups.set(emoji, []);
+    reactionGroups.get(emoji).push(uid);
+  }
+  const reactionHTML = reactionGroups.size
+    ? `<div class="reactions">${[...reactionGroups.entries()].map(([emoji, uids]) =>
+        `<button type="button" class="reaction-pill${uids.includes(me) ? " mine" : ""}" data-reaction-pill="${esc(m.id)}" data-emoji="${esc(emoji)}" title="${esc(uids.map((u) => userName(u)).join(", "))}" aria-label="${esc(t("Reaction {emoji}", { emoji }))}">${esc(emoji)}${uids.length > 1 ? `<span class="reaction-count">${uids.length}</span>` : ""}</button>`).join("")}</div>` : "";
+  const selecting = room.selected?.size > 0;
+  const isSelected = !!room.selected?.has(m.id);
   return `
-  <div class="msg-row ${mine ? "me" : "them"}${group.first ? " first" : ""}${group.last ? " last" : ""}${isNew ? " msg-new" : ""}" id="msg-${esc(m.id)}" data-key="msg-${esc(m.id)}">
-    ${!mine && conv.type === "group"
+  <div class="msg-row ${mine ? "me" : "them"}${group.first ? " first" : ""}${group.last ? " last" : ""}${isNew ? " msg-new" : ""}${isSelected ? " selected" : ""}${reactionGroups.size ? " has-reactions" : ""}" id="msg-${esc(m.id)}" data-key="msg-${esc(m.id)}" data-msg-row="${esc(m.id)}">
+    ${selecting ? `<span class="msg-check${isSelected ? " on" : ""}" aria-hidden="true">${isSelected ? "✓" : ""}</span>` : ""}
+    <span class="swipe-reply-hint" aria-hidden="true">${icon("reply")}</span>
+    ${!mine
       ? (group.last ? avatarHTML(sender, "sm") : `<span class="avatar sm avatar-spacer" aria-hidden="true"></span>`)
       : ""}
     <div class="msg-col">
+      ${editedHTML}
       ${body}
-      ${m.deletedEveryone ? "" : `<button type="button" class="icon-btn" data-bubble-options="${esc(m.id)}" aria-label="${esc(t("Message options"))}" aria-expanded="${room.actionId === m.id}" style="width:28px;height:28px;min-height:28px;opacity:.55;align-self:${mine ? "flex-end" : "flex-start"}">${icon("dots")}</button>`}
       ${reactionHTML}
-      ${actions}
+      ${seenHTML}
     </div>
   </div>`;
 }
@@ -1463,23 +1722,26 @@ async function searchServerMessages(q) {
   try {
     for (let page = 0; page < 10 && found.size < 100; page++) {
       if (!room || room.convId !== convId || room.searchToken !== token) return;
-      const parts = [collection(db, "conversations", convId, "messages"),
-        where("createdAt", ">", messageRetentionCutoff(currentConv())),
-        orderBy("createdAt", "asc")];
-      if (cursor) parts.push(endBefore(cursor));
-      parts.push(limitToLast(200));
-      const snap = await getDocs(query(...parts));
+      const qs = messageBranchQueries(convId, currentConv(),
+        { cursor, pageLimit: 200 });
+      const settled = await Promise.allSettled([getDocs(qs.a), getDocs(qs.b),
+        ...(page === 0 ? [getDocs(qs.c)] : [])]);
       if (!room || room.convId !== convId || room.searchToken !== token) return;
-      snap.docs.forEach((d) => {
+      const docs = settled.flatMap((r) =>
+        r.status === "fulfilled" ? r.value.docs : []);
+      docs.forEach((d) => {
         room.messageDocs.set(d.id, d);
         const m = normalizeMessage({ id: d.id, ...d.data() });
         if (messageMatchesSearch(m, q)) found.set(m.id, m);
       });
       room.serverSearch.results = [...found.values()];
-      room.serverSearch.scanned += snap.docs.length;
+      room.serverSearch.scanned += docs.length;
       renderMessages();
-      if (snap.docs.length < 200) break;
-      cursor = snap.docs[0];
+      const pageDocs = settled.slice(0, 2).flatMap((r) =>
+        r.status === "fulfilled" ? r.value.docs : []);
+      if (pageDocs.length < 200) break;
+      cursor = pageDocs.sort((x, y) =>
+        toMillis(x.data().createdAt) - toMillis(y.data().createdAt))[0];
     }
   } catch (_) { /* jo mila wahi dikhao; load hue par search chal raha hai */ }
   if (room?.convId === convId && room.searchToken === token
@@ -1632,6 +1894,12 @@ function renderMessages() {
       { first: !sameGroup(msgs[i - 1], m), last: !sameGroup(m, msgs[i + 1]) });
     if (html) items.push({ key: `msg-${m.id}`, html });
   });
+  if (room.renderedIds && !nearBottom && !q) {
+    const fresh = room.messages.filter((m) =>
+      !room.renderedIds.has(m.id) && m.senderId !== state.user.uid
+      && m.type !== "system" && !m.sysKey);
+    if (fresh.length) room.unreadBelow = (room.unreadBelow || 0) + fresh.length;
+  }
   room.renderedIds = new Set(room.messages.map((m) => m.id));
   const blockedDm = isBlockedDM(conv);
   if (!items.length) {
@@ -1666,21 +1934,101 @@ function renderMessages() {
     };
   });
 
-  // Bubble button nahi hai (#35): tap par actions khulte hain, lekin
-  // andar ke link/button/audio/poll par tap unhi ka kaam karega.
-  // Keyboard ke liye har message par alag options button hai.
-  const toggleActions = (id) => {
-    room.actionId = room.actionId === id ? null : id;
-    renderMessages();
-  };
+  // Tap = menu, long-press = menu, swipe-right = reply.
+  // Select mode me tap sirf select/unselect karta hai.
   $$("[data-bubble]", holder).forEach((b) => {
+    const id = b.dataset.bubble;
+    let pressTimer = null;
+    let startX = 0, startY = 0, dragging = false, swiped = false;
+    const row = b.closest("[data-msg-row]");
+    b.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("a, button, video, audio, input, textarea, select")) return;
+      startX = e.clientX; startY = e.clientY; dragging = true; swiped = false;
+      pressTimer = setTimeout(() => {
+        if (dragging && !swiped) { swiped = true; openMessageMenu(id); }
+      }, 480);
+    });
+    b.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+        dragging = false; clearTimeout(pressTimer);
+        if (row) row.style.transform = "";
+        return;
+      }
+      if (dx > 8) {
+        clearTimeout(pressTimer);
+        const shift = Math.min(dx, 72);
+        if (row) {
+          row.style.transform = `translateX(${shift}px)`;
+          row.classList.toggle("swipe-ready", shift >= 56);
+        }
+        if (shift >= 56) swiped = true;
+      }
+    });
+    const endGesture = () => {
+      clearTimeout(pressTimer);
+      if (row) { row.style.transform = ""; row.classList.remove("swipe-ready"); }
+      dragging = false;
+    };
+    b.addEventListener("pointerup", (e) => {
+      const dx = e.clientX - startX;
+      const wasSwipe = dragging && dx >= 56;
+      endGesture();
+      if (wasSwipe) handleMessageAction("reply", id);
+    });
+    b.addEventListener("pointercancel", endGesture);
+    b.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openMessageMenu(id);
+    });
     b.onclick = (e) => {
       if (e.target.closest("a, button, video, audio, input, textarea, select")) return;
-      toggleActions(b.dataset.bubble);
+      if (room.selected?.size) {
+        if (room.selected.has(id)) room.selected.delete(id);
+        else room.selected.add(id);
+        drawSelectBar(); renderMessages();
+        return;
+      }
+      openMessageMenu(id);
     };
   });
-  $$("[data-bubble-options]", holder).forEach((b) => {
-    b.onclick = (e) => { e.stopPropagation(); toggleActions(b.dataset.bubbleOptions); };
+  $$("[data-reaction-pill]", holder).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      handleMessageAction("react", b.dataset.reactionPill, b.dataset.emoji);
+    };
+  });
+  $$("[data-voice-play]", holder).forEach((btn) => {
+    const wrap = btn.closest("[data-voice]");
+    const audio = wrap?.querySelector("[data-voice-audio]");
+    if (!audio) return;
+    const timeEl = wrap.querySelector("[data-voice-time]");
+    const progress = wrap.querySelector("[data-voice-progress]");
+    audio.ontimeupdate = () => {
+      const pct = audio.duration ? (audio.currentTime / audio.duration) * 100 : 0;
+      if (progress) progress.style.width = `${pct}%`;
+      if (timeEl) timeEl.textContent = fmtDuration(
+        Math.max(0, (audio.duration || 0) - audio.currentTime));
+    };
+    audio.onended = () => {
+      btn.innerHTML = icon("play");
+      if (progress) progress.style.width = "0%";
+    };
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      // Ek samay par ek hi voice chale.
+      $$("[data-voice-audio]", holder).forEach((a) => {
+        if (a !== audio && !a.paused) a.pause();
+      });
+      if (audio.paused) {
+        audio.play().catch(() => toast(t("Voice message chal nahi paya."), true));
+        btn.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>';
+      } else {
+        audio.pause();
+        btn.innerHTML = icon("play");
+      }
+    };
   });
   $$("[data-view-media]", holder).forEach((el) => {
     const open = () => {
@@ -1703,9 +2051,6 @@ function renderMessages() {
   $$("[data-poll-vote]", holder).forEach((btn) => {
     btn.onclick = () => votePoll(btn.dataset.pollVote, Number(btn.dataset.option));
   });
-  $$("[data-mact]", holder).forEach((btn) => {
-    btn.onclick = () => handleMessageAction(btn.dataset.mact, btn.dataset.id, btn.dataset.emoji);
-  });
   if (nearBottom || room.messages.at(-1)?.senderId === state.user.uid) {
     holder.scrollTop = holder.scrollHeight;
   } else if (prevHeight > 0) {
@@ -1713,11 +2058,8 @@ function renderMessages() {
     // naya message aane par screen uchhle nahi.
     holder.scrollTop = prevTop + (holder.scrollHeight - prevHeight);
   }
-  const downBtn = $("[data-scroll-down]", $("#chat-room"));
-  if (downBtn) {
-    const far = holder.scrollHeight - holder.scrollTop - holder.clientHeight > 500;
-    downBtn.classList.toggle("hidden", !far);
-  }
+  if (nearBottom) room.unreadBelow = 0;
+  updateScrollDownBtn();
 }
 
 async function loadOlderMessages() {
@@ -1731,13 +2073,19 @@ async function loadOlderMessages() {
     // timestamp wale baaki messages hamesha ke liye skip ho jate
     // the. Doc snapshot na mile (purana state) tabhi timestamp.
     const cursor = room.messageDocs.get(oldest.id) || oldest.createdAt;
-    const snap = await getDocs(query(
-      collection(db, "conversations", room.convId, "messages"),
-      where("createdAt", ">", messageRetentionCutoff(currentConv())),
-      orderBy("createdAt", "asc"), endBefore(cursor),
-      limitToLast(100)));
-    snap.docs.forEach((d) => room.messageDocs.set(d.id, d));
-    const older = snap.docs.map((d) => normalizeMessage({ id: d.id, ...d.data() }));
+    const qs = messageBranchQueries(room.convId, currentConv(),
+      { cursor, pageLimit: 100 });
+    const settled = await Promise.allSettled([getDocs(qs.a), getDocs(qs.b)]);
+    const docs = settled.flatMap((r) =>
+      r.status === "fulfilled" ? r.value.docs : []);
+    if (!docs.length && settled.every((r) => r.status === "rejected")) {
+      throw settled[0].reason;
+    }
+    docs.forEach((d) => room.messageDocs.set(d.id, d));
+    const byId = new Map(docs.map((d) =>
+      [d.id, normalizeMessage({ id: d.id, ...d.data() })]));
+    const older = [...byId.values()]
+      .sort((x, y) => toMillis(x.createdAt) - toMillis(y.createdAt));
     if (older.length < 100) room.olderDone = true;
     const known = new Set(room.messages.map((m) => m.id));
     room.olderMessages = [
@@ -1906,7 +2254,22 @@ async function handleSend() {
   }
 }
 
-function openAttachMenu() {
+function pickChatFiles(accept, multiple = false) {
+  if (!isMediaConfigured) { toast(t(MEDIA_PENDING_MSG), true); return; }
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = accept; input.multiple = multiple;
+  input.className = "hidden";
+  document.body.appendChild(input);
+  input.onchange = () => {
+    const files = [...input.files];
+    input.remove();
+    if (files.length) confirmAndSendFiles(files);
+  };
+  input.click();
+}
+
+function openAttachMenu(presetAccept = "") {
+  if (presetAccept) { pickChatFiles(presetAccept, true); return; }
   const { root, close } = openModal(`
     <div class="modal-title">${esc(t("Kya bhejna hai?"))}</div>
     <div class="attach-grid">
@@ -2248,7 +2611,7 @@ async function openViewOnce(messageId) {
 
 // ---------- Forward ----------
 
-export function openForwardPicker(message) {
+export function openForwardPicker(message, extraMessages = []) {
   if (message.viewOnce) {
     toast(t("Ek baar wala media forward nahi ho sakta."), true);
     return;
@@ -2280,19 +2643,21 @@ export function openForwardPicker(message) {
     b.disabled = true;
     try {
       const conv = state.conversations.find((c) => c.id === b.dataset.forwardTo);
-      await sendMessage(conv, {
-        text: message.text || "", type: message.type || "text",
-        mediaUrl: message.mediaUrl || "", fileName: message.fileName || "",
-        fileSize: message.fileSize || 0,
-        mediaPublicId: message.mediaPublicId || "",
-        mediaResourceType: message.mediaResourceType || "",
-        mediaFormat: message.mediaFormat || "",
-        duration: message.duration || 0,
-        poll: message.type === "poll"
-          ? { question: message.poll.question, options: message.poll.options, votes: {} }
-          : null,
-        forwarded: true,
-      });
+      for (const msg of [message, ...extraMessages]) {
+        await sendMessage(conv, {
+          text: msg.text || "", type: msg.type || "text",
+          mediaUrl: msg.mediaUrl || "", fileName: msg.fileName || "",
+          fileSize: msg.fileSize || 0,
+          mediaPublicId: msg.mediaPublicId || "",
+          mediaResourceType: msg.mediaResourceType || "",
+          mediaFormat: msg.mediaFormat || "",
+          duration: msg.duration || 0,
+          poll: msg.type === "poll"
+            ? { question: msg.poll.question, options: msg.poll.options, votes: {} }
+            : null,
+          forwarded: true,
+        });
+      }
       toast(t('"{name}" ko forward kar diya.', { name: convTitle(conv) }));
       close();
     } catch (err) { toast(friendlyError(err), true); b.disabled = false; }

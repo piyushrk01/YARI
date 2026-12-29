@@ -305,9 +305,16 @@ export function bindAutoGrow(el, maxPx = 168) {
 }
 
 const TOAST_MAX = 3;
+const toastLastShown = new Map();
 export function toast(message, isError = false) {
   const root = $("#toast-root");
   if (!root) return;
+  // Wahi error baar-baar na aaye: ek hi message 60 second me ek
+  // hi baar (listener retry loop popup spam karta tha).
+  const key = String(message);
+  const now = Date.now();
+  if (isError && now - (toastLastShown.get(key) || 0) < 60000) return;
+  toastLastShown.set(key, now);
   // Wahi message pehle se dikh raha ho to dusra na lagao —
   // purane ko hata kar taaza wala dikhao (screen reader bhi
   // dobara sunega, stack bhi nahi badhega).
@@ -614,7 +621,7 @@ export function friendlyError(err) {
     "already-exists": t("Ye pehle se maujood hai."),
     "not-found": t("Ye cheez nahi mili. Shayad delete ho chuki hai."),
     "invalid-argument": t("Kuch galat bhar diya hai. Dobara check karo."),
-    "failed-precondition": t("Abhi ye nahi ho sakta. Page refresh karke phir try karo."),
+    "failed-precondition": t("Kuch load nahi ho paya. Thodi der baad khud theek ho jayega."),
     "aborted": t("Kaam beech me ruk gaya. Dobara try karo."),
     "cancelled": t("Kaam ruk gaya. Dobara try karo."),
     "deadline-exceeded": t("Bahut der lag gayi. Internet check karke dobara try karo."),
