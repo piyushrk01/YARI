@@ -465,7 +465,7 @@ To add true Firebase Cloud Messaging push later:
 
 - Chat-send hardening: legacy/corrupt `rl*At` values no longer error the rate-limit check, a legacy `locked` flag on a DM (or a missing `admins` field) no longer blocks messages, blocked-list and profile/maintenance checks use single cached document accesses, and the conversation-preview path no longer duplicates the message rate-limit check. Group lock, blocked-DM, banned/frozen, ghost-profile and maintenance gates remain enforced.
 
-## v3.0.0 notes
+## v3.0.1 notes
 
 - Query-poison sweep: story read no longer excludes expired stories for their audience/public (client hides and sweep-deletes them; until the sweep runs, the audience could read an expired story via the API — same accepted trade-off as chat messages in v2.9.4), and comment read follows only the parent post's visibility. One legacy document can no longer deny a whole list query.
 - Private-state updates touching only the password-policy flag, reminder snooze or lastSeen skip whole-document re-validation, so a legacy private document cannot block marking a strong password as set.

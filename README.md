@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.0
+- **Current version:** 3.0.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1153,7 +1153,7 @@ ask the repository owner.
 
 - Chat send fix: a legacy private-state or conversation document can no longer block the whole message batch with permission-denied. Rate-limit-only and preview/unread-only updates skip re-validating legacy fields, and the client retries the message alone if the full batch is denied. Rules publish required.
 
-## Version 3.0.0 notes
+## Version 3.0.1 notes
 
 - Story visibility fix: an old private/expired story can no longer poison the whole stories query, so friends reliably see new stories. Story/post creation also refreshes the friend list first, so a story posted right after opening the app still reaches friends. Rules publish required.
 - Password reminder banner now stops for good after the password is set/changed, and banner/popup text always wraps in clean full-width lines.

@@ -159,18 +159,6 @@ service cloud.firestore {
     function authEmailIsReal() {
       return emailFormatOk(authEmailLower());
     }
-    // Mandatory email asal me hai ya nahi: private state ka email
-    // (naya tareeka) ya legacy public profile ka email (migration
-    // se pehle wala purana account, jiska reservation shayad bana
-    // hi na ho — use content se rokna purane user ko tod dega).
-    function profileEmailOk() {
-      return hasProfile()
-        && (authEmailIsReal()
-            || (exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-              && emailFormatOk(get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-                   .data.get('email', '')))
-            || emailFormatOk(myProfile().get('email', '')));
-    }
     // Naya content banane ki ijazat: profile doc asal me ho
     // (ghost identity band — sirf Auth account se post/story/
     // message/comment/request nahi banega), banned/frozen na ho,
@@ -215,10 +203,6 @@ service cloud.firestore {
     // koi aur domain message/post/story/profile me nahi chalega.
     // Cloud name public identifier hai (browser ko pata hota hai),
     // secret nahi.
-    function mediaUrlOk(v) {
-      return v == '' || (v is string
-        && v.matches('https://res[.]cloudinary[.]com/t2iwpfad/.*'));
-    }
     // v2.7.0: video upload band. Photo hamesha Cloudinary image
     // resource se; voice audio Cloudinary me video resource type
     // me jata hai, isliye voice ke liye alag function hai.
@@ -325,7 +309,7 @@ service cloud.firestore {
         && data.audience.toSet().size() == data.audience.size();
     }
     function retentionOk(data) {
-      return data.get('retentionDays', 7) in [1, 3, 7, 15];
+      return data.get('retentionDays', 1) in [1, 3, 7, 15];
     }
     // Message ka samay pura ho gaya? Disappearing expiresAt ya
     // retention (createdAt + retentionDays, ghataane par 24h
@@ -340,7 +324,7 @@ service cloud.firestore {
         && data.expiresAt < request.time;
       let retentionDone = data.get('createdAt', null) != null
         && data.createdAt
-             + duration.value(conv.get('retentionDays', 7) * 24, 'h')
+             + duration.value(conv.get('retentionDays', 1) * 24, 'h')
            < request.time
         && (conv.get('retentionChangedAt', null) == null
             || conv.retentionChangedAt + duration.value(24, 'h')
@@ -969,7 +953,11 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/users/$(uid))
               && request.resource.data.diff(resource.data).affectedKeys()
                    .hasOnly(['passwordPolicyVersion',
-                     'passwordReminderSnoozeUntil', 'lastSeen'])
+                     'passwordReminderSnoozeUntil', 'lastSeen',
+                     'rlMessageAt', 'rlPostAt', 'rlStoryAt',
+                     'rlCommentAt', 'rlReportAt', 'rlFriendRequestAt',
+                     'rlGroupAt', 'rlJoinAt'])
+              && rateFieldsMonotonic(request.resource.data, resource.data)
               && request.resource.data.get('passwordPolicyVersion', 0)
                    is number
               && request.resource.data.get('passwordPolicyVersion', 0) >= 0
@@ -979,14 +967,6 @@ service cloud.firestore {
               && (request.resource.data.get('lastSeen', null) == null
                   || request.resource.data.get('lastSeen', null)
                        is timestamp))
-          || (docId == 'state' && isSelf(uid)
-              && maintenanceOk()
-              && existsAfter(/databases/$(database)/documents/users/$(uid))
-              && request.resource.data.diff(resource.data).affectedKeys()
-                   .hasOnly(['rlMessageAt', 'rlPostAt', 'rlStoryAt',
-                     'rlCommentAt', 'rlReportAt', 'rlFriendRequestAt',
-                     'rlGroupAt', 'rlJoinAt'])
-              && rateFieldsMonotonic(request.resource.data, resource.data))
           || (docId == 'state' && (isSelf(uid) || isAdmin())
           && maintenanceOk()
           && existsAfter(/databases/$(database)/documents/users/$(uid))
