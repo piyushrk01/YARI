@@ -959,7 +959,27 @@ service cloud.firestore {
         // band). rl fields monotonic hi rahenge, aur kuch nahi
         // badal sakta is raaste se.
         allow update:
+          // v3.0.0: sirf chhote scalar nishan (password strong
+          // flag / reminder snooze / lastSeen) badlein to bhi
+          // poora purana doc dobara validate nahi hoga — legacy
+          // doc poison se markPasswordStrong fail hota tha aur
+          // password set ke baad bhi banner aata rehta tha.
           if (docId == 'state' && isSelf(uid)
+              && maintenanceOk()
+              && existsAfter(/databases/$(database)/documents/users/$(uid))
+              && request.resource.data.diff(resource.data).affectedKeys()
+                   .hasOnly(['passwordPolicyVersion',
+                     'passwordReminderSnoozeUntil', 'lastSeen'])
+              && request.resource.data.get('passwordPolicyVersion', 0)
+                   is number
+              && request.resource.data.get('passwordPolicyVersion', 0) >= 0
+              && request.resource.data.get('passwordPolicyVersion', 0) <= 10
+              && request.resource.data.get('passwordReminderSnoozeUntil', 0)
+                   is number
+              && (request.resource.data.get('lastSeen', null) == null
+                  || request.resource.data.get('lastSeen', null)
+                       is timestamp))
+          || (docId == 'state' && isSelf(uid)
               && maintenanceOk()
               && existsAfter(/databases/$(database)/documents/users/$(uid))
               && request.resource.data.diff(resource.data).affectedKeys()
@@ -2088,18 +2108,13 @@ service cloud.firestore {
 
       match /comments/{commentId} {
         // Comments parent post jaisi hi visibility rakhte hain.
+        // v3.0.0: comment read sirf parent post ki visibility se
+        // (postReadable). Blocked/friend ki extra jaanch query ko
+        // poison karti thi (ek clause fail = saare comments band)
+        // aur har comment par bhaari get bhi padta tha. Block
+        // client par chhupata hai, comment likhna rules se band hai.
         allow read: if isAdmin()
-          || (postReadable(get(/databases/$(database)/documents/posts/$(postId)).data)
-              && (get(/databases/$(database)/documents/posts/$(postId)).data.authorId
-                    == request.auth.uid
-                  || (!blockedEither(
-                        get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
-                        request.auth.uid)
-                      && (get(/databases/$(database)/documents/posts/$(postId)).data
-                            .get('visibility', 'friends') == 'public'
-                          || areFriends(
-                               get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
-                               request.auth.uid)))));
+          || postReadable(get(/databases/$(database)/documents/posts/$(postId)).data);
         allow create: if canCreate()
           && request.resource.data.authorId == request.auth.uid
           && request.resource.data.createdAt == request.time
@@ -2144,12 +2159,18 @@ service cloud.firestore {
     function storyVisibility(data) {
       return data.get('visibility', 'friends');
     }
+    // v3.0.0 query-poison fix: audience query me aane wala har
+    // doc padhne yogya hona chahiye, warna ek purani private/
+    // expired story poori stories query permission-denied kar
+    // deti thi aur dusro ko koi story dikhti hi nahi thi (chat
+    // wala hi pattern). Private story ki asal suraksha audience
+    // hai: create/update par private => audience sirf author
+    // (neeche bandha hai), isliye audience me hona hi ijazat hai.
     function storyReadable(data) {
       return hasProfile()
         && (storyVisibility(data) == 'public'
             || request.auth.uid == data.authorId
-            || (storyVisibility(data) == 'friends'
-                && request.auth.uid in data.audience));
+            || request.auth.uid in data.get('audience', []));
     }
     // 24 ghante pure: expiresAt se, purani stories me createdAt+24h.
     function storyExpired(data) {
@@ -2160,13 +2181,13 @@ service cloud.firestore {
             && data.createdAt + duration.value(24, 'h') < request.time);
     }
     match /stories/{storyId} {
-      // Expired story padhna band (audit #7) — sirf author/admin.
-      // Dhyaan: stories list query ko expiresAt > now ke saath
-      // aana hoga, warna expired doc query ko rok dega.
-      allow read: if isAdmin()
-        || (storyReadable(resource.data)
-            && (resource.data.authorId == request.auth.uid
-                || !storyExpired(resource.data)));
+      // v3.0.0: expired story bhi audience/public ko padhne do —
+      // rules filter nahi hote, ek expired doc poori query rok
+      // deta tha (dusro ko story dikhti hi nahi thi). Client
+      // expired story chhupata hai aur sweep delete karta hai.
+      // Sach: expiry ke baad sweep tak audience API se padh
+      // sakta hai — chat messages (v2.9.4) jaisa hi samjhota.
+      allow read: if isAdmin() || storyReadable(resource.data);
       allow create: if canCreate()
         && request.resource.data.authorId == request.auth.uid
         && audienceOk(request.resource.data)
