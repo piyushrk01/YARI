@@ -2119,3 +2119,132 @@ input[type="color"].input { padding: 4px; height: 48px; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .post, .msg-row.msg-new, .online-dot { animation: none; }
 }
+
+/* ---------- v2.1.0 ---------- */
+/* Blue tick snowfall: upar se slow girti barf. Chat (z80) aur
+   modal ke neeche, header/nav ke upar; tap kabhi nahi rokta. */
+.snowfall-canvas {
+  position: fixed; inset: 0; z-index: 70;
+  pointer-events: none;
+}
+
+/* Header naam: Pacifico font constant, pehla akshar (Y) aadha
+   na kate — kinare par jagah + line-height zyada, overflow khula. */
+.brand {
+  flex: 0 1 auto; min-width: 0; overflow: visible;
+  padding: 4px 10px 4px 8px;
+}
+.brand-word {
+  display: inline-block; white-space: nowrap;
+  line-height: 1.35; padding: .06em .14em .16em .2em;
+  margin-left: -.14em;
+}
+.app-header .icon-btn { flex: none; }
+
+/* Chat look (screenshot-inspired, saaf): bubble ke kinare halke
+   gol, pehle message par chhoti tail, time+ticks bubble ke andar
+   neeche-dahine, group naam bubble ke andar rang ke saath,
+   date chip beech me, wallpaper par halka pattern. */
+.messages {
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--text) 5%, transparent) 1px, transparent 1.4px),
+    radial-gradient(color-mix(in srgb, var(--text) 4%, transparent) 1px, transparent 1.4px);
+  background-size: 46px 46px, 74px 74px;
+  background-position: 0 0, 23px 31px;
+}
+.messages { gap: 2px; padding: 12px 12px 10px; }
+.day-chip-wrap { display: flex; justify-content: center; margin: 12px 0 10px; }
+.day-chip {
+  margin: 0; padding: 5px 13px; border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border); color: var(--muted);
+  font-size: calc(12px * var(--font-scale, 1)); font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0,0,0,.18);
+}
+.msg-row { margin-bottom: 2px; gap: 6px; }
+.msg-row.last { margin-bottom: 9px; }
+.msg-col { max-width: min(84%, 540px); }
+.avatar-spacer { visibility: hidden; flex: none; }
+.bubble {
+  border-radius: 11px; padding: 7px 10px 6px;
+  line-height: 1.45; box-shadow: 0 1px 3px rgba(0,0,0,.22);
+}
+.msg-row.them .bubble { border-bottom-left-radius: 11px; }
+.msg-row.me .bubble { border-bottom-right-radius: 11px; }
+.msg-row.first.them .bubble { border-top-left-radius: 3px; }
+.msg-row.first.me .bubble { border-top-right-radius: 3px; }
+/* Tail: sirf group ke pehle bubble par, chhoti si nok. */
+.msg-row.first.them .bubble::before,
+.msg-row.first.me .bubble::before {
+  content: ""; position: absolute; top: 0; width: 9px; height: 13px;
+}
+.msg-row.first.them .bubble::before {
+  left: -8px; background: var(--bubble-them);
+  clip-path: polygon(100% 0, 0 0, 100% 100%);
+}
+.msg-row.first.me .bubble::before {
+  right: -8px; background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.bubble.has-media { padding: 4px 4px 6px; }
+.bubble.has-media .msg-media { border-radius: 8px; margin-bottom: 4px; }
+.bubble.has-media .msg-text { display: block; padding: 2px 6px 0; }
+.msg-sender-in {
+  display: flex; align-items: baseline; gap: 8px;
+  margin: 1px 0 3px; font-size: calc(13px * var(--font-scale, 1));
+}
+.msg-sender-name {
+  font-weight: 800; color: hsl(var(--sender-hue, 160) 75% 62%);
+}
+html[data-theme="pearl"] .msg-sender-name,
+html[data-theme="rose"] .msg-sender-name {
+  color: hsl(var(--sender-hue, 160) 70% 36%);
+}
+.msg-sender-user {
+  margin-left: auto; color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale, 1)); white-space: nowrap;
+}
+.msg-row.me .msg-sender-user { color: rgba(255,255,255,.75); }
+.msg-meta-in {
+  float: right; display: inline-flex; align-items: center; gap: 4px;
+  margin: 8px 0 0 12px; pointer-events: none;
+  color: var(--muted); font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1; white-space: nowrap;
+}
+.msg-row.me .msg-meta-in { color: rgba(255,255,255,.82); }
+.msg-meta-in svg { width: 12px; height: 12px; }
+.msg-meta-in .ticks { color: #7dd3fc; }
+.bubble::after { content: ""; display: block; clear: both; }
+.reactions { margin-top: -5px; }
+
+/* Composer: ek pill ke andar message + attach/camera, bahar
+   alag gol mic/send button (screenshot jaisa saaf). */
+.composer-bar { gap: 8px; background: transparent; border-top: none; }
+.composer-pill {
+  flex: 1; min-width: 0; display: flex; align-items: flex-end; gap: 2px;
+  padding: 4px 6px 4px 4px; border-radius: 27px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 18px rgba(0,0,0,.22);
+}
+.composer-pill textarea {
+  flex: 1; min-width: 0; min-height: 44px; max-height: 168px;
+  padding: 11px 8px 11px 14px; border: none; background: none;
+  border-radius: 22px; resize: none; outline: none;
+  font-size: max(16px, calc(16px * var(--font-scale, 1))); line-height: 1.4;
+}
+.composer-pill:focus-within {
+  border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow);
+}
+.composer-icon {
+  width: 44px; height: 44px; flex: none; border-radius: 50%;
+  color: var(--muted);
+}
+.composer-icon svg { width: 23px; height: 23px; }
+.composer-icon:active { color: var(--accent-2); }
+.send-btn { width: 52px; height: 52px; }
+.wallpaper-card.locked { opacity: .72; }
+.wallpaper-card.locked .theme-check { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  .snowfall-canvas { display: none; }
+}
