@@ -78,6 +78,35 @@ announcements cannot carry the admin uid, verified/banned flags
 admin-only, banned users cannot create content, story/post
 visibility enforced in rules, view-once not forwardable/star-able.
 
+
+## v2.0.0 review additions
+
+- Admin creation/removal is now owner-only in rules
+  (`admins/{uid}.role == "owner"`); the owner document cannot be
+  deleted or demoted from the app, only from the Firebase Console.
+  The Admin Panel additionally re-authenticates (password or
+  Google) when opened, unlocking for 30 minutes.
+- Reservation squatting closed: a username reservation can only be
+  created in the same transaction as a profile using that username.
+- Field-level write tightening: message reactions/read receipts/
+  poll votes, post likes and story viewers can only be changed for
+  oneself; notification recipients can only flip `read`; device
+  session documents are shape-checked; private-state lists are
+  size-capped; conversation creation is size/type checked; a locked
+  group accepts messages only from group admins (or app admin).
+- New collections: `appConfig` (maintenance flag, signed-in read,
+  admin write, shape-checked) and `adminAudit` (admin-only read and
+  create, shape-checked) for an admin action log.
+- Verified-only data (header name, tick colour, pinned post,
+  featured post, longer stories) is enforced in rules against the
+  profile `verified` flag, which only admin can change. A frozen
+  (read-only) account is enforced like a banned one for creating
+  content, and users cannot unfreeze themselves.
+- Still open (unchanged): no end-to-end encryption, unsigned media
+  upload abuse without a server, App Check / API-key restrictions,
+  independent professional rules review before public launch.
+
+
 ## 5. Open risks — need decisions / professional review
 
 These are **not fixed** and must be resolved or explicitly accepted

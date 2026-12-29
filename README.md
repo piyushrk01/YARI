@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 1.9.0
+- **Current version:** 2.0.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -944,6 +944,39 @@ appears, with one automatic reload at boot (loop-protected).
   after the story ring renders (touching a ring also preloads).
 - Phone (system) notifications + app-icon unread badge (see
   Notifications above). No Firestore rules change in this version.
+
+## Version 2.0.0 notes
+
+- **Security hardening:** only the owner admin (role `owner`) can
+  create or remove other admins, and the owner document cannot be
+  deleted or demoted from the app. The Admin Panel now asks for the
+  password/Google confirmation again when opened (then stays
+  unlocked for 30 minutes). Username/email reservations can no
+  longer be squatted without a matching profile. Members can only
+  change their own reaction/read/vote on a message, only their own
+  like on a post, and only add themselves to story viewers.
+  Notification documents can only be marked read by the recipient.
+  Admin actions are written to an admin-only audit log.
+- **Blue tick extra features (10):** own name in the header instead
+  of YARI; chat wallpaper brightness slider in the chat three-dot
+  menu; double weekly post limit (20 posts / 6 videos); 30-second
+  story video and 48-hour stories; login on 5 devices; exclusive
+  Royal Gold theme; pin a post on the profile; Featured post at
+  the top of the feed; custom accent colour; custom tick colour.
+  Server-side rules enforce the story limits and the verified-only
+  profile fields.
+- **Admin powers:** a new Powers tab (maintenance mode banner,
+  one-click spam cleanup, backup JSON export, audit log, inactive
+  users, panel lock) plus per-user actions (message from admin,
+  freeze read-only, password-reset email, change username, export
+  user data), pin any post for everyone, feature any story, lock a
+  group, and disable all invite links of a group.
+- **Chat:** the emoji button is removed (the phone keyboard has
+  emojis); smoother message/feed animations, presence pulse and
+  composer focus polish. **Feed:** download and report now live
+  inside the post three-dot menu; posts can be saved privately.
+- Firestore rules changed in this version — publish them with the
+  release or the new protections/features will not be live.
 
 ## Roadmap ideas
 
