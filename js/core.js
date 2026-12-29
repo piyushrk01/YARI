@@ -21,6 +21,7 @@ export const state = {
   stories: [],
   notifications: [],
   announcements: [],
+  maintenance: false,
   isAdmin: false,        // admins/{uid} doc hai to true
   // Pehla snapshot aaya ya nahi — loading aur khaali (empty)
   // state alag dikhane ke liye.
@@ -259,7 +260,7 @@ export function userName(uid) {
 // jaisa hi, isse admin ki pehchan leak nahi hoti.
 export function verifiedBadge(profile) {
   if (!profile || profile.verified !== true) return "";
-  return `<span class="verified-badge" role="img" title="${esc(t("Verified account"))}" aria-label="${esc(t("Verified account"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1d9bf0" d="M12 1.8l2.5 2 3.1-.5 1 3 3 1-.5 3.1 2 2.5-2 2.5.5 3.1-3 1-1 3-3.1-.5-2.5 2-2.5-2-3.1.5-1-3-3-1 .5-3.1-2-2.5 2-2.5-.5-3.1 3-1 1-3 3.1.5z"/><path fill="#fff" d="M10.6 15.6l-3-3 1.4-1.4 1.6 1.6 4.4-4.4 1.4 1.4z"/></svg></span>`;
+  return `<span class="verified-badge" role="img" title="${esc(t("Verified account"))}" aria-label="${esc(t("Verified account"))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="${/^#[0-9a-f]{6}$/i.test(profile.badgeColor || "") ? profile.badgeColor : "#1d9bf0"}" d="M12 1.8l2.5 2 3.1-.5 1 3 3 1-.5 3.1 2 2.5-2 2.5.5 3.1-3 1-1 3-3.1-.5-2.5 2-2.5-2-3.1.5-1-3-3-1 .5-3.1-2-2.5 2-2.5-.5-3.1 3-1 1-3 3.1.5z"/><path fill="#fff" d="M10.6 15.6l-3-3 1.4-1.4 1.6 1.6 4.4-4.4 1.4 1.4z"/></svg></span>`;
 }
 // Naam + (ho to) blue tick, HTML me. Naam hamesha esc() se guzarta hai.
 export function nameHTML(profile, fallback = "") {
@@ -552,6 +553,8 @@ const ICON_PATHS = {
   comment: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-5A8 8 0 1 1 21 12z"/>',
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/>',
   pin: '<path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 16.9l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z"/>',
   moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   settings: '<circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>',

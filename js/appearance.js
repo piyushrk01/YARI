@@ -170,6 +170,15 @@ function forgetLocalImage(key) {
 // appearance = settings.appearance { wallpaper, wallpaperUrl, font, fontSize }
 export async function applyAppearance(appearance = {}) {
   applyFont(appearance.font);
+  const bright = Math.min(150, Math.max(40, Number(appearance.wallpaperBrightness) || 100));
+  document.documentElement.style.setProperty("--wallpaper-brightness", String(bright / 100));
+  if (/^#[0-9a-f]{6}$/i.test(appearance.accentColor || "")) {
+    document.documentElement.style.setProperty("--accent-custom", appearance.accentColor);
+    document.documentElement.dataset.customAccent = "1";
+  } else {
+    document.documentElement.style.removeProperty("--accent-custom");
+    delete document.documentElement.dataset.customAccent;
+  }
   applyFontSize(appearance.fontSize);
   const wp = normalizeWallpaper(appearance.wallpaper);
   const root = document.documentElement;

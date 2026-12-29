@@ -720,7 +720,6 @@ function drawRoomShell() {
     <div data-upload></div>
     <div class="composer-bar" data-composer>
       <button class="icon-btn attach-btn" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}">${icon("plus")}</button>
-      <button class="icon-btn attach-btn" data-emoji aria-label="${esc(t("Emoji"))}">${icon("smile")}</button>
       <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message likho…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
       <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
       <button class="send-btn mic-btn" data-mic aria-label="${esc(t("Voice message record karo"))}">${icon("mic")}</button>
@@ -748,7 +747,6 @@ function drawRoomShell() {
     $("[data-scroll-down]", el)?.classList.toggle("hidden", !far);
   });
   $("[data-attach]", el).onclick = openAttachMenu;
-  $("[data-emoji]", el).onclick = openEmojiPicker;
 
   const input = $("[data-input]", el);
   const autoGrow = () => fitAutoGrow(input, 168);
@@ -1557,27 +1555,6 @@ async function handleSend() {
   }
 }
 
-function openEmojiPicker() {
-  const emojis = ["😀","😂","🥰","😍","😎","🤔","😢","😡","👍","👎","🙏","👏","🔥","❤️","🎉","😴","🤗","😜","🥳","💯"];
-  const { root, close } = openModal(`
-    <div class="modal-title">${esc(t("Emoji choose karo"))}</div>
-    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px">
-      ${emojis.map((e) => `<button class="btn btn-ghost" data-emoji-pick="${e}" aria-label="${esc(t("Emoji {emoji}", { emoji: e }))}" style="font-size:24px;padding:12px">${e}</button>`).join("")}
-    </div>
-    <p class="muted small" style="margin-top:12px">${esc(t("Kai emoji ek saath chun sakte ho."))}</p>
-    <button class="btn btn-primary btn-block" data-emoji-done>${esc(t("Ho gaya"))}</button>`);
-  $$("[data-emoji-pick]", root).forEach((b) => {
-    b.onclick = () => {
-      const input = $("[data-input]", $("#chat-room"));
-      if (input) { input.value += b.dataset.emojiPick; input.dispatchEvent(new Event("input")); }
-    };
-  });
-  $("[data-emoji-done]", root).onclick = () => {
-    close();
-    $("[data-input]", $("#chat-room"))?.focus();
-  };
-}
-
 function openAttachMenu() {
   const { root, close } = openModal(`
     <div class="modal-title">${esc(t("Kya bhejna hai?"))}</div>
@@ -2151,7 +2128,9 @@ function commonInfoRowsHTML(conv) {
     ${retentionRowHTML(conv)}
     <button class="setting-row" data-act="export-pdf">${icon("download")}<span class="grow"><b>${esc(t("Chat PDF download karo"))}</b><br><span class="muted small">${esc(t("Load hue messages ek PDF file me save karo — purane ke liye pehle chat me Purane messages dekho dabao"))}</span></span></button>
     ${disappearRowHTML(conv)}
-    <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow">${esc(t("Chat wallpaper badlo"))}</span></button>
+    <button class="setting-row" data-act="wallpaper">${icon("image")}<span class="grow"><b>${esc(t("Chat wallpaper badlo"))}</b><br><span class="muted small">${esc(t("Gallery photo bhi laga sakte ho"))}</span></span></button>
+    ${state.profile?.verified === true ? `<div class="setting-row">${icon("sun")}<span class="grow"><b>${esc(t("Wallpaper brightness"))}</b><br>
+      <input type="range" min="40" max="150" step="5" value="${getSettings().appearance?.wallpaperBrightness || 100}" data-wallpaper-brightness style="width:100%" aria-label="${esc(t("Wallpaper brightness"))}" /></span></div>` : ""}
     <button class="setting-row" data-act="starred">${icon("star")}<span class="grow">${esc(t("Starred messages dekho"))}</span></button>
     <button class="setting-row" data-act="clear-chat">${icon("trash")}<span class="grow">${esc(t("Chat saaf karo (sirf mere liye)"))}</span></button>`;
 }
@@ -2179,6 +2158,11 @@ function bindCommonInfoRows(root, conv, close) {
       refresh: () => state.refresh(),
     });
   });
+  const bright = root.querySelector("[data-wallpaper-brightness]");
+  if (bright) bright.oninput = async () => {
+    document.documentElement.style.setProperty("--wallpaper-brightness", String(Number(bright.value) / 100));
+    await updateSettings(state.user.uid, { appearance: { wallpaperBrightness: Number(bright.value) } });
+  };
   on("starred", () => { close(); openStarredMessages(); });
   on("clear-chat", async () => {
     if (await confirmModal(t("Chat saaf karo?"),

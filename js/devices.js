@@ -26,6 +26,7 @@ import { $, esc, toast, toMillis } from "./core.js";
 import { t } from "./i18n.js";
 
 export const MAX_DEVICES = 3;
+export const MAX_DEVICES_VERIFIED = 5; // blue tick feature (v2.0.0)
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
 const HEARTBEAT_MS = 10 * 60 * 1000;
 
@@ -87,6 +88,8 @@ export async function ensureDeviceAllowed(uid) {
   try {
     const adminSnap = await getDoc(doc(db, "admins", uid)).catch(() => null);
     const isAdmin = !!adminSnap?.exists();
+    const profileSnap = await getDoc(doc(db, "users", uid)).catch(() => null);
+    const maxDevices = profileSnap?.data()?.verified === true ? MAX_DEVICES_VERIFIED : MAX_DEVICES;
     const devices = await listDevices(uid);
     const active = activeDevices(devices);
     const mine = devices.find((d) => d.id === myId);
@@ -96,8 +99,8 @@ export async function ensureDeviceAllowed(uid) {
     devices.filter((d) => !isActive(d) && d.id !== myId)
       .forEach((d) => deleteDoc(deviceRef(uid, d.id)).catch(() => {}));
 
-    if (!isAdmin && !mine && active.length >= MAX_DEVICES) {
-      return { allowed: false, isAdmin, devices: active };
+    if (!isAdmin && !mine && active.length >= maxDevices) {
+      return { allowed: false, isAdmin, devices: active, maxDevices };
     }
     await setDoc(deviceRef(uid, myId), {
       deviceId: myId,
