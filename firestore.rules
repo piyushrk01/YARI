@@ -176,8 +176,18 @@ service cloud.firestore {
     // message/comment/request nahi banega), banned/frozen na ho,
     // maintenance na chal raha ho, aur mandatory email laga ho.
     function canCreate() {
-      return signedIn() && hasProfile() && !isBanned() && !isFrozen()
-        && maintenanceOk() && profileEmailOk();
+      // v2.9.2: profile doc ek hi get se (banned/frozen wahi se),
+      // aur profileEmailOk is raaste se hata — profile banna hi
+      // email reservation ke saath bandha hai (signup/add-email
+      // transaction), isliye profile hai matlab email gate paar
+      // ho chuka. Pehle har content create par private-state +
+      // auth-token email dobara jaanchne se asal users ke message
+      // permission-denied se ruk rahe the (v2.6 se chat band).
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && myProfile().get('banned', false) != true
+        && myProfile().get('frozen', false) != true
+        && maintenanceOk();
     }
     // Diye gaye data (private state) ka email sahi ho aur usi
     // transaction me emails/{emailLower} reservation isi uid ke
@@ -383,7 +393,7 @@ service cloud.firestore {
     // Ek content me zyada se zyada 5 mention (rules document
     // access seema ke andar rahe), duplicate nahi.
     function mentionsOk(data) {
-      return data.get('mentions', []) == []
+      return data.get('mentions', []).size() == 0
         || (data.get('mentions', []) is list
         && data.get('mentions', []).size() <= 5
         && data.get('mentions', []).toSet().size()
@@ -400,8 +410,7 @@ service cloud.firestore {
     // state update rule rokta hai (rateFieldsMonotonic), isliye
     // cooldown reset karke bypass nahi hota.
     function rateOk(field, cooldownMs) {
-      return existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+      return getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
              .data.get(field, null) == request.time
         && (!exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
             || get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)

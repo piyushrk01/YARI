@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.9.1
+- **Current version:** 2.9.2
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
