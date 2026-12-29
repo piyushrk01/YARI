@@ -65,8 +65,8 @@ export function normalizeConversation(c) {
     mutedBy: asArray(c.mutedBy),
     // Chat retention: messages kitne din rahenge (1/3/7/15).
     // Purani chats me field nahi hai — default 7 din.
-    retentionDays: [1, 3, 7, 15].includes(Number(c.retentionDays))
-      ? Number(c.retentionDays) : 7,
+    retentionDays: Number(c.retentionDays) >= 7 ? 7
+      : [1, 3].includes(Number(c.retentionDays)) ? Number(c.retentionDays) : 1,
   };
 }
 export function postPhotos(p) {

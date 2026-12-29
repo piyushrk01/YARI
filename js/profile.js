@@ -408,7 +408,6 @@ function openLanguagePicker() {
 // disappearAfterSec = ghante * 3600 karke lagaye.
 function disappearOptions() {
   return [
-    { hours: 0, label: t("Band (messages rahenge)") },
     { hours: 24, label: t("24 ghante baad gayab") },
     { hours: 168, label: t("7 din baad gayab") },
   ];
@@ -418,7 +417,7 @@ function disappearOptions() {
 function disappearingHours(value) {
   let v = Number(value) || 0;
   if (v >= 3600) v = Math.round(v / 3600);
-  return [0, 24, 168].includes(v) ? v : 0;
+  return v >= 168 ? 168 : 24;
 }
 
 function openDisappearingPicker() {

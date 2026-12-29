@@ -26,6 +26,7 @@ import {
   getSettings, updateSettings, normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
 import { openWallpaperPicker } from "./appearance.js";
+import { addSaveNotification } from "./notifications.js";
 import {
   bindMentionInput, resolveMentions, notifyMentions, richTextHTML,
 } from "./mentions.js";
@@ -140,7 +141,7 @@ export function localizedLastMessage(conv) {
 // Nayi chat/group par Settings wala disappearing default (ghante)
 // lagao; conversation me timer seconds me rehta hai.
 function disappearingDefaultSec() {
-  return Math.max(0, Number(getSettings().chat.disappearingDefault) || 0) * 3600;
+  const h = Number(getSettings().chat.disappearingDefault); return (h >= 168 ? 168 : 24) * 3600;
 }
 
 // ---------- Chat retention (auto-delete) ----------
@@ -378,7 +379,7 @@ async function sendMessageNow(conv, {
       throw new Error(t("Aapne is user ko block kiya hua hai. Pehle unblock karo."));
     }
   }
-  const disappearSec = conv.disappearAfterSec || 0;
+  const disappearSec = (conv.disappearAfterSec || 0) >= 604800 ? 604800 : 86400;
   // expiresAt sirf disappearing timer ke liye likhte hain (wo
   // retention se chhota ho tab). Retention expiry createdAt se
   // ginni jati hai, taaki retention badhaane par purane messages
@@ -2059,6 +2060,7 @@ function drawRetentionWarning(conv, msgs, now = Date.now()) {
     return;
   }
   const bucket = nextExpiry - now <= 3600e3 ? "1h" : "24h";
+  addSaveNotification(conv.id, bucket, fmtExactDateTime(nextExpiry));
   const seenKey = `yari-retention-warn-${conv.id}`;
   const seenValue = `${new Date(now).toDateString()}-${bucket}`;
   let seen = "";
@@ -3873,13 +3875,12 @@ export function openJoinGroup(prefill = "") {
 // ---------- Chat info (DM + group management) ----------
 
 const DISAPPEAR_OPTIONS = [
-  { sec: 0, label: "Band (messages rahenge)" },
   { sec: 24 * 3600, label: "24 ghante baad gayab" },
   { sec: 7 * 24 * 3600, label: "7 din baad gayab" },
 ];
 
 function disappearRowHTML(conv) {
-  const current = DISAPPEAR_OPTIONS.find((o) => o.sec === (conv.disappearAfterSec || 0));
+  const current = DISAPPEAR_OPTIONS.find((o) => o.sec === ((conv.disappearAfterSec || 0) >= 604800 ? 604800 : 86400));
   return `<button class="setting-row" data-act="disappear">${icon("timer")}
     <span class="grow"><b>${esc(t("Gayab hone wale messages"))}</b><br>
     <span class="muted small">${esc(t("Abhi: {label} — naye messages par lagega",
@@ -3895,7 +3896,7 @@ function openDisappearPicker(conv, closeInfo) {
     ${DISAPPEAR_OPTIONS.map((o) => `
       <button class="setting-row" data-disappear="${o.sec}">
         <span class="grow"><b>${esc(t(o.label))}</b></span>
-        ${(conv.disappearAfterSec || 0) === o.sec ? "<b>✓</b>" : ""}
+        ${((conv.disappearAfterSec || 0) >= 604800 ? 604800 : 86400) === o.sec ? "<b>✓</b>" : ""}
       </button>`).join("")}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${esc(t("Cancel"))}</button>`);
   $$("[data-disappear]", root).forEach((b) => b.onclick = async () => {

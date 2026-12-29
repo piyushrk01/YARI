@@ -63,11 +63,11 @@ export const DEFAULT_SETTINGS = {
   },
   notifications: { messages: true, social: true, sound: true, vibration: true },
   chat: {
-    enterToSend: false, readReceipts: true, disappearingDefault: 0,
+    enterToSend: false, readReceipts: true, disappearingDefault: 24,
     // retentionDefaultDays: nayi chat ke messages kitne din rahenge
     // (1 / 3 / 7 / 15 — "kabhi delete nahi" option jaan-bujh kar
     // NAHI hai, max 15 din, taaki backend halka rahe).
-    retentionDefaultDays: 7,
+    retentionDefaultDays: 1,
     // autoDownload: aayi photo/video khud device me save ho.
     // autoDownloadWifiOnly: sirf Wi-Fi par (data bache).
     autoDownload: false, autoDownloadWifiOnly: true,
@@ -98,9 +98,9 @@ export const normalizePostDownload = normalizeStoryDownload;
 export const normalizeMentionPolicy = (v) =>
   ["friends", "none"].includes(v) ? v : "everyone";
 // Chat retention ke allowed din (min 24 ghante = 1 din, max 15 din).
-export const RETENTION_DAYS = [1, 3, 7, 15];
+export const RETENTION_DAYS = [1, 3, 7];
 export const normalizeRetentionDays = (v) =>
-  RETENTION_DAYS.includes(Number(v)) ? Number(v) : 7;
+  Number(v) >= 7 ? 7 : RETENTION_DAYS.includes(Number(v)) ? Number(v) : 1;
 
 function mergeSettings(base, patch) {
   const out = { ...base, ...(patch || {}) };

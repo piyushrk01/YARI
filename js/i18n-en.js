@@ -1383,4 +1383,6 @@ export default {
   "Koi user nahi mila": "No user found",
   "Voice record ho raha hai — awaaz ke saath wave hilegi": "Recording voice — the wave moves with your voice",
   "Select Language": "Select Language",
+  "Messages save kar lo": "Save your messages",
+  "Purane messages {when} par auto-delete ho jayenge. Rakhna hai to chat khol kar PDF download karo ya starred/pinned karo.": "Old messages will auto-delete on {when}. To keep them, open the chat and download the PDF, or star/pin them.",
 }

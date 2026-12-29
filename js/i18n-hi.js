@@ -1383,4 +1383,6 @@ export default {
   "Koi user nahi mila": "कोई user नहीं मिला",
   "Voice record ho raha hai — awaaz ke saath wave hilegi": "वॉइस रिकॉर्ड हो रहा है — आवाज़ के साथ वेव हिलेगी",
   "Select Language": "भाषा चुनें",
+  "Messages save kar lo": "Messages save kar lo",
+  "Purane messages {when} par auto-delete ho jayenge. Rakhna hai to chat khol kar PDF download karo ya starred/pinned karo.": "Purane messages {when} par auto-delete ho jayenge. Rakhna hai to chat khol kar PDF download karo ya starred/pinned karo.",
 }

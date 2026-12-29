@@ -95,13 +95,35 @@ function localizedNotif(n) {
 // (actor) ki notification bhi yahin rukti hai — list me bhi nahi,
 // unread badge me bhi nahi (unreadNotifCount isi par chalta hai).
 // Blocked list private state se state.profile.blocked me aati hai.
+const LOCAL_NOTIF_KEY = "yari-local-notifs";
+export function localNotifications() {
+  try { return JSON.parse(localStorage.getItem(LOCAL_NOTIF_KEY) || "[]"); }
+  catch (_) { return []; }
+}
+function saveLocal(list) {
+  try { localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(list.slice(0, 30))); } catch (_) {}
+}
+// Message auto-delete se pehle save warning: notification section
+// me entry + app khula ho to phone notification (ek bucket ek baar).
+export function addSaveNotification(convId, bucket, when) {
+  const id = `local-save-${convId}-${new Date().toDateString()}-${bucket}`;
+  const list = localNotifications();
+  if (list.some((n) => n.id === id)) return;
+  const title = t("Messages save kar lo");
+  const body = t("Purane messages {when} par auto-delete ho jayenge. Rakhna hai to chat khol kar PDF download karo ya starred/pinned karo.", { when });
+  list.unshift({ id, type: "save", refId: convId, title, body,
+    read: false, createdAt: Date.now() });
+  saveLocal(list);
+  showSystemNotification(title, body, { type: "save", refId: convId, tag: id });
+  state.refresh?.();
+}
 function visibleNotifications() {
   const prefs = getSettings().notifications || {};
   const blocked = state.profile?.blocked || [];
-  return state.notifications.filter((n) => {
+  return [...localNotifications(), ...state.notifications].filter((n) => {
     // Admin ka sandesh hamesha dikhega — band type ya block se
     // nahi rukega (account wali zaroori baat ho sakti hai).
-    if (n.type === "admin") return true;
+    if (n.type === "admin" || n.type === "save") return true;
     if (blocked.includes(n.actorId)) return false;
     const key = (n.type === "message" || n.type === "group")
       ? "messages" : "social";
@@ -156,8 +178,11 @@ export async function markAllNotificationsRead() {
   // wali chup-chaap read nahi hongi.
   const unread = visibleNotifications().filter((n) => !n.read);
   if (!unread.length) return;
+  saveLocal(localNotifications().map((n) => ({ ...n, read: true })));
+  const remote = unread.filter((n) => !String(n.id).startsWith("local-"));
+  if (!remote.length) return;
   const batch = writeBatch(db);
-  unread.slice(0, 400).forEach((n) =>
+  remote.slice(0, 400).forEach((n) =>
     batch.update(doc(db, "notifications", n.id), { read: true }));
   await batch.commit();
 }
@@ -380,12 +405,17 @@ export function renderNotifications(el) {
     // Group ki saari unread ek saath padhi hui mark karo.
     const unread = g.items.filter((x) => !x.read);
     if (unread.length) {
-      const batch = writeBatch(db);
-      unread.slice(0, 400).forEach((x) =>
-        batch.update(doc(db, "notifications", x.id), { read: true }));
-      batch.commit().catch(() => {});
+      saveLocal(localNotifications().map((x) =>
+        unread.some((u) => u.id === x.id) ? { ...x, read: true } : x));
+      const remote = unread.filter((x) => !String(x.id).startsWith("local-"));
+      if (remote.length) {
+        const batch = writeBatch(db);
+        remote.slice(0, 400).forEach((x) =>
+          batch.update(doc(db, "notifications", x.id), { read: true }));
+        batch.commit().catch(() => {});
+      }
     }
-    if (n.type === "message" || n.type === "group") {
+    if (n.type === "message" || n.type === "group" || n.type === "save") {
       if (n.refId) state.openChat(n.refId);
       else state.navigate("chats");
     } else if (n.type === "friend_request" || n.type === "friend_accept") {
