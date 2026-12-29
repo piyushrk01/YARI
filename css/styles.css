@@ -145,7 +145,7 @@ body {
     radial-gradient(900px 520px at 85% -10%, var(--glow-2), transparent 60%),
     radial-gradient(800px 500px at -10% 0%, var(--glow), transparent 55%),
     var(--bg);
-  background-attachment: fixed;
+  background-repeat: no-repeat;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: none;
@@ -447,6 +447,12 @@ textarea.input { min-height: 76px; resize: vertical; line-height: 1.5; }
 .list-row:active { background: var(--surface-2); }
 /* Request row: naam dabne ki jagah Accept/Reject neeche aa jayein */
 .user-row .grow { min-width: 130px; }
+/* Keyboard se focus: row div hai (role=button), outline list ke
+   overflow:hidden me kat na jaye isliye andar ki taraf. */
+.user-row:focus-visible {
+  outline: 2px solid var(--accent-2); outline-offset: -2px;
+  background: var(--surface-2);
+}
 .row-menu-btn { align-self: center; margin-right: 6px; color: var(--muted); }
 .list-name { font-weight: 800; font-size: calc(16px * var(--font-scale, 1)); }
 .list-sub { color: var(--muted); font-size: calc(13.5px * var(--font-scale, 1)); margin-top: 2px; }
@@ -503,15 +509,10 @@ button.setting-row:active { background: var(--surface-2); border-radius: 12px; }
   display: flex; align-items: center; justify-content: center;
   font-size: calc(16px * var(--font-scale, 1)); font-weight: 900; border: 2.5px solid var(--bg);
 }
-.quick-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 8px; }
-.quick-actions button {
-  min-height: 76px; border-radius: 19px; background: var(--surface);
-  border: 1px solid var(--border); box-shadow: var(--shadow);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
-  font-weight: 800; font-size: calc(13px * var(--font-scale, 1)); transition: transform .15s;
-}
-.quick-actions button:active { transform: scale(.96); }
-.quick-actions svg { color: var(--accent-2); width: 25px; height: 25px; }
+
+
+
+
 .composer textarea { border: none; background: transparent; min-height: 52px; padding: 8px 4px; }
 .composer textarea:focus { box-shadow: none; }
 .composer-actions { display: flex; align-items: center; gap: 9px; margin-top: 10px; flex-wrap: wrap; }
@@ -770,10 +771,7 @@ video.msg-media { max-height: 300px; background: #000; cursor: pointer; }
   font-size: max(16px, calc(16px * var(--font-scale, 1))); line-height: 1.45; outline: none;
 }
 .composer-bar textarea:focus { border-color: var(--accent); }
-.attach-btn {
-  width: 50px; height: 50px; border-radius: 50%; flex: none;
-  background: var(--surface-2); border: 1px solid var(--border);
-}
+
 .send-btn {
   width: 52px; height: 52px; border-radius: 50%; flex: none;
   background: var(--grad); color: var(--on-accent);
@@ -1034,8 +1032,8 @@ button.stat-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--g
   .msg-col { max-width: 560px; }
 }
 @media (max-width: 380px) {
-  .quick-actions { grid-template-columns: repeat(4, 1fr); gap: 7px; }
-  .quick-actions button { font-size: calc(11.5px * var(--font-scale, 1)); min-height: 68px; }
+  
+  
   .greeting { font-size: calc(24px * var(--font-scale, 1)); }
   .attach-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
 }
@@ -1049,21 +1047,15 @@ button.stat-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--g
 }
 
 /* ---------- Language picker / settings refinement ---------- */
-.lang-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.lang-chip {
-  flex: 1; min-width: 96px; min-height: 52px; padding: 10px 12px;
-  border-radius: 16px; background: var(--surface-2);
-  border: 2px solid var(--border); font-weight: 800; font-size: calc(15px * var(--font-scale, 1));
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
-  transition: border-color .2s, transform .15s, background .2s;
-}
-.lang-chip small { color: var(--muted); font-size: calc(12px * var(--font-scale, 1)); font-weight: 700; }
-.lang-chip:active { transform: scale(.97); }
-.lang-chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, var(--surface)); box-shadow: 0 0 0 3px var(--glow); }
-.auth-lang { margin-bottom: 18px; }
-.auth-lang .lang-chip { min-height: 48px; }
-.setting-value { color: var(--muted); font-weight: 750; font-size: calc(13.5px * var(--font-scale, 1)); white-space: nowrap; }
-.setting-chevron { color: var(--muted); font-size: calc(20px * var(--font-scale, 1)); line-height: 1; flex: none; }
+
+
+
+
+
+
+
+
+
 select.input { appearance: none; -webkit-appearance: none; }
 .empty .btn { margin-top: 14px; }
 .empty-icon {
@@ -1073,15 +1065,8 @@ select.input { appearance: none; -webkit-appearance: none; }
 }
 .empty-icon svg { width: 30px; height: 30px; }
 
-/* Loading skeleton (data aane tak) */
-.skeleton {
-  border-radius: var(--radius); border: 1px solid var(--border);
-  background: linear-gradient(100deg, var(--surface) 40%, var(--surface-2) 50%, var(--surface) 60%);
-  background-size: 200% 100%; animation: shimmer 1.3s ease infinite;
-  min-height: 92px; margin-bottom: 14px;
-}
-.skeleton-row { min-height: 72px; border-radius: 0; border: none; margin: 0; }
-@keyframes shimmer { from { background-position: 120% 0; } to { background-position: -80% 0; } }
+
+
 
 /* Light themes par danger text ka contrast theek rakho */
 html[data-theme="pearl"] .btn-danger, html[data-theme="rose"] .btn-danger { color: #b91c1c; }
@@ -1099,16 +1084,9 @@ html[lang="hi"] body { line-height: 1.55; }
 html[lang="hi"] .btn, html[lang="hi"] .chip-btn { line-height: 1.35; }
 
 /* ---------- Login methods (username / email / Google) ---------- */
-.auth-methods { display: flex; gap: 8px; margin-bottom: 16px; }
-.auth-methods button {
-  flex: 1; min-height: 48px; border-radius: 14px; font-weight: 800; font-size: calc(14.5px * var(--font-scale, 1));
-  background: var(--surface-2); border: 1.5px solid var(--border); color: var(--muted);
-  transition: background .2s, color .2s, border-color .2s;
-}
-.auth-methods button.active {
-  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
-  border-color: var(--accent); color: var(--text);
-}
+
+
+
 .auth-divider {
   display: flex; align-items: center; gap: 12px;
   color: var(--muted); font-size: calc(13px * var(--font-scale, 1)); font-weight: 700; margin: 18px 0;
@@ -1131,8 +1109,8 @@ html[lang="hi"] .btn, html[lang="hi"] .chip-btn { line-height: 1.35; }
   min-height: 44px; padding: 8px 14px; font-weight: 750;
   color: var(--accent-2); font-size: calc(14.5px * var(--font-scale, 1));
 }
-.system-message { align-self: center; margin: 10px 0; text-align: center; max-width: 92%; }
-.system-message .chip { white-space: normal; line-height: 1.5; padding: 6px 14px; }
+
+
 .hint.ok { color: var(--success); font-weight: 700; }
 .hint.bad { color: #f87171; font-weight: 700; }
 html[data-theme="pearl"] .hint.bad, html[data-theme="rose"] .hint.bad { color: #b91c1c; }
@@ -1318,12 +1296,7 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 /* view animation sirf tab-shift par (blink fix) */
 .progress > div { background-size: 200% 100%; animation: gradShift 3s ease infinite; }
 
-/* Skeleton shimmer loading */
-.skeleton {
-  border-radius: var(--radius-sm); min-height: 18px;
-  background: linear-gradient(100deg, var(--surface-2) 40%, color-mix(in srgb, var(--accent) 14%, var(--surface-2)) 50%, var(--surface-2) 60%);
-  background-size: 200% 100%; animation: shimmer 1.4s linear infinite;
-}
+
 
 /* Toggle accent glow */
 .switch input:checked + .track { box-shadow: 0 4px 14px var(--glow); }
@@ -1597,7 +1570,7 @@ html[data-wallpaper="paper"] { --wp-scrim: rgba(255,252,244,.42); }
 }
 .chat-room { position: fixed; }
 @media (max-width: 380px) {
-  .attach-btn { width: 46px; height: 46px; }
+  
   .send-btn { width: 50px; height: 50px; }
   .composer-bar { gap: 5px; padding-left: 8px; padding-right: 8px; }
 }
@@ -1609,38 +1582,27 @@ html[data-theme="glass"] body {
     radial-gradient(650px 520px at -10% 25%, rgba(168,85,247,.45), transparent 60%),
     radial-gradient(600px 460px at 60% 110%, rgba(34,211,238,.32), transparent 60%),
     linear-gradient(160deg, #0b1226, #101827 55%, #0a1a24);
-  background-attachment: fixed;
+  background-repeat: no-repeat;
 }
 /* Blur sirf bade hisso par — performance ke liye. */
-html[data-theme="glass"] .card,
-html[data-theme="glass"] .list,
-html[data-theme="glass"] .profile-hero,
-html[data-theme="glass"] .empty,
-html[data-theme="glass"] .modal-sheet,
-html[data-theme="glass"] .update-banner {
+html[data-theme="glass"] .card, html[data-theme="glass"] .list, html[data-theme="glass"] .profile-hero, html[data-theme="glass"] .empty, html[data-theme="glass"] .modal-sheet, html[data-theme="glass"] .update-banner {
   background: rgba(255,255,255,calc(var(--glass-alpha) * .18));
   backdrop-filter: blur(14px) saturate(150%);
   -webkit-backdrop-filter: blur(14px) saturate(150%);
   border-color: rgba(255,255,255,calc(var(--glass-alpha) * .4));
 }
-html[data-theme="glass"] .app-header,
-html[data-theme="glass"] .bottom-nav,
-html[data-theme="glass"] .chat-head,
-html[data-theme="glass"] .composer-bar {
+html[data-theme="glass"] .app-header, html[data-theme="glass"] .bottom-nav, html[data-theme="glass"] .chat-head, html[data-theme="glass"] .composer-bar {
   background: rgba(16,24,39,calc(var(--glass-alpha) * 1));
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
 }
-html[data-theme="glass"] .msg-row.them .bubble,
-html[data-theme="glass"] .bubble-c {
+html[data-theme="glass"] .msg-row.them .bubble, html[data-theme="glass"] .bubble-c {
   background: rgba(255,255,255,calc(var(--glass-alpha) * .27));
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(255,255,255,calc(var(--glass-alpha) * .31));
 }
-html[data-theme="glass"] .input,
-html[data-theme="glass"] .chip-btn,
-html[data-theme="glass"] .btn-ghost {
+html[data-theme="glass"] .input, html[data-theme="glass"] .chip-btn, html[data-theme="glass"] .btn-ghost {
   background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
   border-color: rgba(255,255,255,calc(var(--glass-alpha) * .44));
 }
@@ -1660,8 +1622,7 @@ html[data-theme="flow"] body {
   background-size: 300% 300%;
   animation: flowBg 24s ease infinite;
 }
-html[data-theme="flow"] .btn-primary,
-html[data-theme="flow"] .announce-banner {
+html[data-theme="flow"] .btn-primary, html[data-theme="flow"] .announce-banner {
   background-size: 250% 250%;
   animation: flowBg 9s ease infinite;
 }
@@ -1675,11 +1636,7 @@ html[data-theme="flow"] .brand {
   animation: flowBg 8s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-theme="flow"] body,
-  html[data-theme="flow"] .btn-primary,
-  html[data-theme="flow"] .nav-item.active,
-  html[data-theme="flow"] .announce-banner,
-  html[data-theme="flow"] .brand { animation: none !important; }
+  html[data-theme="flow"] body, html[data-theme="flow"] .btn-primary, html[data-theme="flow"] .nav-item.active, html[data-theme="flow"] .announce-banner, html[data-theme="flow"] .brand { animation: none !important; }
 }
 
 /* ---------- Blue tick (verified badge) ---------- */
@@ -1755,14 +1712,9 @@ html[data-theme="glass"] body {
     radial-gradient(640px 480px at 55% 112%, rgba(45,212,191,.38), transparent 62%),
     radial-gradient(420px 360px at 78% 68%, rgba(244,114,182,.28), transparent 65%),
     linear-gradient(165deg, #0a1128, #101a33 52%, #081c26);
-  background-attachment: fixed;
+  background-repeat: no-repeat;
 }
-html[data-theme="glass"] .card,
-html[data-theme="glass"] .list,
-html[data-theme="glass"] .empty,
-html[data-theme="glass"] .modal-sheet,
-html[data-theme="glass"] .update-banner,
-html[data-theme="glass"] .announce-banner {
+html[data-theme="glass"] .card, html[data-theme="glass"] .list, html[data-theme="glass"] .empty, html[data-theme="glass"] .modal-sheet, html[data-theme="glass"] .update-banner, html[data-theme="glass"] .announce-banner {
   background: linear-gradient(150deg,
     rgba(255,255,255,calc(var(--glass-alpha) * .31)),
     rgba(255,255,255,calc(var(--glass-alpha) * .11)) 55%,
@@ -1774,10 +1726,7 @@ html[data-theme="glass"] .announce-banner {
     inset 0 -1px 0 rgba(255,255,255,.06),
     0 18px 44px rgba(2,6,20,.38);
 }
-html[data-theme="glass"] .app-header,
-html[data-theme="glass"] .bottom-nav,
-html[data-theme="glass"] .chat-head,
-html[data-theme="glass"] .composer-bar {
+html[data-theme="glass"] .app-header, html[data-theme="glass"] .bottom-nav, html[data-theme="glass"] .chat-head, html[data-theme="glass"] .composer-bar {
   background: linear-gradient(180deg,
     rgba(255,255,255,calc(var(--glass-alpha) * .29)),
     rgba(255,255,255,calc(var(--glass-alpha) * .11)));
@@ -1787,8 +1736,7 @@ html[data-theme="glass"] .composer-bar {
   box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .71)), 0 10px 32px rgba(2,6,20,.3);
 }
 html[data-theme="glass"] .bottom-nav { border-radius: 26px; }
-html[data-theme="glass"] .msg-row.them .bubble,
-html[data-theme="glass"] .bubble-c {
+html[data-theme="glass"] .msg-row.them .bubble, html[data-theme="glass"] .bubble-c {
   background: linear-gradient(150deg,
     rgba(255,255,255,calc(var(--glass-alpha) * .36)),
     rgba(255,255,255,calc(var(--glass-alpha) * .18)));
@@ -1796,10 +1744,7 @@ html[data-theme="glass"] .bubble-c {
   border: 1px solid rgba(255,255,255,calc(var(--glass-alpha) * .44));
   box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .62)), 0 6px 18px rgba(2,6,20,.22);
 }
-html[data-theme="glass"] .input,
-html[data-theme="glass"] .chip-btn,
-html[data-theme="glass"] .btn-ghost,
-html[data-theme="glass"] .composer-bar textarea {
+html[data-theme="glass"] .input, html[data-theme="glass"] .chip-btn, html[data-theme="glass"] .btn-ghost, html[data-theme="glass"] .composer-bar textarea {
   background: rgba(255,255,255,calc(var(--glass-alpha) * .22));
   border-color: rgba(255,255,255,calc(var(--glass-alpha) * .53));
   box-shadow: inset 0 1px 0 rgba(255,255,255,calc(var(--glass-alpha) * .49));
@@ -1808,19 +1753,15 @@ html[data-theme="glass"] .btn-primary {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.45),
     inset 0 -8px 16px rgba(0,0,0,.14), 0 12px 28px rgba(56,130,246,.35);
 }
-html[data-theme="glass"] .icon-btn,
-html[data-theme="glass"] .nav-item.active {
+html[data-theme="glass"] .icon-btn, html[data-theme="glass"] .nav-item.active {
   box-shadow: inset 0 1px 0 rgba(255,255,255,.3);
 }
 /* Smooth: screen ke bahar ke cards ka paint roko, image blink roko */
-.post-card, .list-row-wrap { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+.list-row-wrap { content-visibility: auto; contain-intrinsic-size: auto 120px; }
 img.avatar, .post-media img, .msg-media img { background: var(--surface-2); }
 .online-dot[hidden] { display: none; }
 @media (prefers-reduced-transparency: reduce) {
-  html[data-theme="glass"] .card, html[data-theme="glass"] .list,
-  html[data-theme="glass"] .app-header, html[data-theme="glass"] .bottom-nav,
-  html[data-theme="glass"] .chat-head, html[data-theme="glass"] .composer-bar,
-  html[data-theme="glass"] .modal-sheet {
+  html[data-theme="glass"] .card, html[data-theme="glass"] .list, html[data-theme="glass"] .app-header, html[data-theme="glass"] .bottom-nav, html[data-theme="glass"] .chat-head, html[data-theme="glass"] .composer-bar, html[data-theme="glass"] .modal-sheet {
     backdrop-filter: none; -webkit-backdrop-filter: none;
     background: rgba(16,24,39,.94);
   }
@@ -1856,9 +1797,7 @@ img.avatar, .post-media img, .msg-media img { background: var(--surface-2); }
    Modal sheet, chat bubble, button waisi hi rehti hain (wo card
    nahi, kaam ki satah hain). Glass theme par bhi yahi lagega:
    blur sirf header/nav/modal par, list/post par nahi. */
-.card, .list, .empty, .quick-actions button, .install-banner,
-html[data-theme="glass"] .card, html[data-theme="glass"] .list,
-html[data-theme="glass"] .empty, html[data-theme="glass"] .install-banner {
+.card, .list, .empty, .install-banner, html[data-theme="glass"] .card, html[data-theme="glass"] .list, html[data-theme="glass"] .empty, html[data-theme="glass"] .install-banner {
   background: none; border: none; border-radius: 0; box-shadow: none;
   backdrop-filter: none; -webkit-backdrop-filter: none;
 }
@@ -1866,7 +1805,7 @@ html[data-theme="glass"] .empty, html[data-theme="glass"] .install-banner {
 .list { margin-bottom: 6px; overflow: visible; }
 .list-row { padding-left: 2px; padding-right: 2px; }
 .empty { padding: 28px 12px; border-bottom: 1px solid var(--border); }
-.quick-actions button { border-bottom: none; }
+
 .install-banner { border-bottom: 1px solid var(--border); padding-left: 2px; padding-right: 2px; }
 .admin-item, .admin-report { border-bottom: 1px solid var(--border); }
 .stat-card { box-shadow: none; }
@@ -1940,23 +1879,16 @@ html[data-theme="glass"] .composer textarea {
 /* Theme compatibility: har theme me text/button/input saaf */
 ::placeholder { color: var(--muted); opacity: .85; }
 select.input option { background: var(--surface); color: var(--text); }
-html[data-theme="pearl"] { --accent-2: #0e7490; --muted: #52526b; }
-html[data-theme="rose"] { --accent-2: #b45309; --muted: #7c4a59; }
+html[data-theme="pearl"] { --accent-2: #155e75; --muted: #52526b; }
+html[data-theme="rose"] { --accent-2: #92400e; --muted: #7c4a59; }
 html[data-theme="glass"] { --muted: #c3d4ea; }
-html[data-theme="amoled"] .app-header,
-html[data-theme="amoled"] .bottom-nav,
-html[data-theme="amoled"] .chat-head,
-html[data-theme="amoled"] .composer-bar {
+html[data-theme="amoled"] .app-header, html[data-theme="amoled"] .bottom-nav, html[data-theme="amoled"] .chat-head, html[data-theme="amoled"] .composer-bar {
   background: rgba(0,0,0,.88);
 }
-html[data-theme="pearl"] .app-header, html[data-theme="rose"] .app-header,
-html[data-theme="pearl"] .bottom-nav, html[data-theme="rose"] .bottom-nav,
-html[data-theme="pearl"] .chat-head, html[data-theme="rose"] .chat-head,
-html[data-theme="pearl"] .composer-bar, html[data-theme="rose"] .composer-bar {
+html[data-theme="pearl"] .app-header, html[data-theme="rose"] .app-header, html[data-theme="pearl"] .bottom-nav, html[data-theme="rose"] .bottom-nav, html[data-theme="pearl"] .chat-head, html[data-theme="rose"] .chat-head, html[data-theme="pearl"] .composer-bar, html[data-theme="rose"] .composer-bar {
   background: color-mix(in srgb, var(--bg) 86%, transparent);
 }
-html[data-theme="glass"] .modal-sheet, html[data-theme="glass"] .story-sheet,
-html[data-theme="glass"] .update-banner, html[data-theme="glass"] .toast {
+html[data-theme="glass"] .modal-sheet, html[data-theme="glass"] .story-sheet, html[data-theme="glass"] .update-banner, html[data-theme="glass"] .toast {
   background: linear-gradient(150deg,
     rgba(255,255,255,calc(var(--glass-alpha) * .31)),
     rgba(255,255,255,calc(var(--glass-alpha) * .11)) 55%,
@@ -1990,8 +1922,7 @@ html[data-theme="flow"] .brand span {
    saaf icon, sahi spacing. Tap target 44px waisa hi hai, bas
    dikhne wala gola (background/border/inset shadow) hata diya.
    Active page par bhi gola nahi, sirf rang badalta hai. */
-.app-header .icon-btn,
-html[data-theme="glass"] .app-header .icon-btn {
+.app-header .icon-btn, html[data-theme="glass"] .app-header .icon-btn {
   background: none; border: none; box-shadow: none; border-radius: 12px;
 }
 .app-header .icon-btn:hover { background: none; }
@@ -2184,8 +2115,7 @@ input[type="color"].input { padding: 4px; height: 48px; cursor: pointer; }
 .msg-row.first.them .bubble { border-top-left-radius: 3px; }
 .msg-row.first.me .bubble { border-top-right-radius: 3px; }
 /* Tail: sirf group ke pehle bubble par, chhoti si nok. */
-.msg-row.first.them .bubble::before,
-.msg-row.first.me .bubble::before {
+.msg-row.first.them .bubble::before, .msg-row.first.me .bubble::before {
   content: ""; position: absolute; top: 0; width: 9px; height: 13px;
 }
 .msg-row.first.them .bubble::before {
@@ -2206,8 +2136,7 @@ input[type="color"].input { padding: 4px; height: 48px; cursor: pointer; }
 .msg-sender-name {
   font-weight: 800; color: hsl(var(--sender-hue, 160) 75% 62%);
 }
-html[data-theme="pearl"] .msg-sender-name,
-html[data-theme="rose"] .msg-sender-name {
+html[data-theme="pearl"] .msg-sender-name, html[data-theme="rose"] .msg-sender-name {
   color: hsl(var(--sender-hue, 160) 70% 36%);
 }
 .msg-sender-user {
@@ -2266,4 +2195,186 @@ html[data-theme="rose"] .msg-sender-name {
   display: inline-block; min-width: 20px; text-align: center;
   padding: 0 6px; border-radius: 999px; font-size: 11.5px;
   background: var(--accent); color: var(--on-accent); vertical-align: 1px;
+}
+
+/* ============================================================
+   v2.3.0 — contrast / desktop / touch / settings search
+   ============================================================ */
+/* #27 Gradient button contrast (WCAG AA 4.5:1): --grad ke halke
+   stops (cyan/amber/lime/teal) par safed text fail hota tha.
+   Button/badge/nav/avatar ke liye alag --grad-btn hai jiske har
+   stop par --on-accent text 4.5:1 se upar hai. --grad sirf
+   sajawat (ring, cover, progress) ke liye waisa hi rehta hai. */
+html[data-theme="midnight"], html[data-theme="amoled"], html[data-theme="pearl"] {
+  --grad-btn: linear-gradient(135deg, #7c3aed 0%, #2563eb 55%, #0e7490 100%);
+}
+html[data-theme="ocean"] {
+  --grad-btn: linear-gradient(135deg, #0369a1 0%, #075985 50%, #0f766e 100%);
+  --bubble-me: linear-gradient(135deg, #0369a1, #0f766e);
+}
+html[data-theme="sunset"] {
+  --grad-btn: linear-gradient(135deg, #be185d 0%, #db2777 45%, #b45309 100%);
+  --bubble-me: linear-gradient(135deg, #be185d, #c2410c);
+}
+html[data-theme="forest"] {
+  --grad-btn: linear-gradient(135deg, #166534 0%, #15803d 50%, #4d7c0f 100%);
+}
+html[data-theme="rose"] {
+  --grad-btn: linear-gradient(135deg, #be185d 0%, #e11d48 45%, #b45309 100%);
+  --bubble-me: linear-gradient(135deg, #be185d, #c2410c);
+}
+html[data-theme="glass"] {
+  --grad-btn: linear-gradient(135deg, #0369a1 0%, #4f46e5 55%, #7e22ce 100%);
+  --bubble-me: linear-gradient(135deg, #0369a1, #4f46e5);
+}
+html[data-theme="flow"] {
+  --grad-btn: linear-gradient(120deg, #be185d, #7c3aed, #0e7490, #15803d, #be185d);
+}
+html[data-theme="royal"] {
+  /* Royal par text gehra hai, isliye stops halke sunehre rakhe
+     hain — gehre text ke saath har stop 4.5:1 se upar. */
+  --grad-btn: linear-gradient(135deg, #b8860b 0%, #d4af37 55%, #f5d76e 100%);
+  --bubble-me: linear-gradient(135deg, #b8860b, #d4af37);
+}
+/* Blue tick custom accent: rang user ka hai, isliye button wala
+   gradient usi rang ko gehra karke banta hai (lightness cap) —
+   safed text har rang par padha jayega. */
+html[data-custom-accent="1"] {
+  --on-accent: #ffffff;
+  --grad-btn: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent-custom) 45%, #000),
+    color-mix(in srgb, var(--accent-2) 55%, #000));
+  --grad-btn: linear-gradient(135deg,
+    hsl(from var(--accent-custom) h s min(l, 24%)),
+    hsl(from var(--accent-2) h s min(l, 24%)));
+  --bubble-me: var(--grad-btn);
+}
+.btn-primary, .chip-btn.on, .auth-tabs button.active, .nav-item.active,
+.announce-banner, .visibility-picker button.on, .badge, .nav-badge,
+.unread-pill, .notif-count, .checkbox.on, .send-btn, .avatar,
+.story-add .plus, .story-plus-btn, .avatar-cam {
+  background: var(--grad-btn, var(--grad));
+  background-size: 200% 200%;
+  color: var(--on-accent);
+}
+.story-ring .avatar { color: var(--text); }
+.switch input:checked + .track { background: var(--grad-btn, var(--grad)); }
+.msg-row.me .bubble { color: var(--on-accent); }
+/* Bada gradient naam bhi halke stops par light theme me fail
+   hota tha — wahi gehra gradient, look lagbhag waisa hi. */
+.splash-name, .auth-title, .brand-word,
+html[data-theme="flow"] .brand-word, html[data-theme="flow"] .brand span {
+  background: var(--grad-btn, var(--grad));
+  background-size: 200% 200%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+
+/* #28 Link sirf rang se nahi, underline se bhi pehchana jaye.
+   Light themes me --accent-2 upar gehra kar diya hai (AA pass). */
+a { color: var(--accent-2); text-underline-offset: 3px; }
+a:not(.btn):not(.social-link):not(.orig-download):not(.file-chip)
+  :not(.story-menu-row):not(.setting-row):not(.icon-btn) {
+  text-decoration: underline;
+}
+.post-pin-tag { color: var(--accent-2); }
+html[data-theme="pearl"] .profile-chip.online-chip,
+html[data-theme="rose"] .profile-chip.online-chip { color: #15803d; }
+html[data-theme="pearl"] .msg-sender-name,
+html[data-theme="rose"] .msg-sender-name {
+  color: hsl(var(--sender-hue, 160) 70% 26%);
+}
+
+/* #32 Splash AMOLED: manifest/theme-color pure #000 hai, isliye
+   AMOLED splash bhi pure kala (glow ki parat nahi) — install
+   splash se app splash tak rang ek jaisa, flash nahi. */
+html[data-theme="amoled"] .splash { background: #000; }
+.fatal-error { background: var(--bg, #000); }
+
+/* #39 Touch target kam se kam 44x44px. Chhote dikhne wale gole
+   (cover camera, story plus) ka visual waisa hi hai — tap ki
+   jagah ::before ke peeche 44px kar di hai. */
+button { min-height: 44px; min-width: 44px; }
+.app-header .icon-btn { width: 44px; height: 44px; }
+.cover-cam {
+  width: 44px; height: 44px; background: none; border: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.cover-cam::before {
+  content: ""; position: absolute; inset: 3px; border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.45);
+  background: rgba(10,10,20,.45);
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+}
+.cover-cam svg { position: relative; z-index: 1; }
+.story-plus-btn {
+  width: 44px; height: 44px; top: 31px; right: -5px;
+  background: none; border: none;
+}
+.story-plus-btn::before {
+  content: ""; position: absolute; inset: 7px; border-radius: 50%;
+  background: var(--grad-btn, var(--grad));
+  border: 2.5px solid var(--bg);
+}
+.story-plus-btn span, .story-plus-btn svg { position: relative; z-index: 1; }
+.voice-row audio { height: 44px; }
+@media (max-width: 400px) {
+  .app-header .icon-btn { width: 44px; }
+}
+
+/* #36/#43 Label + settings search */
+.field > label, .field-label {
+  display: block; font-weight: 750;
+  font-size: calc(14px * var(--font-scale, 1)); margin-bottom: 7px;
+}
+.setting-title-label { cursor: pointer; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.settings-search { margin: 14px 0 4px; }
+.setting-row[hidden], .section-title[hidden], .settings-list[hidden],
+.glass-slider[hidden] { display: none !important; }
+.settings-no-result { padding: 26px 12px; text-align: center; color: var(--muted); line-height: 1.6; }
+.modal-sheet:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }
+
+/* #30 Desktop layout: phone wala column badi screen par beech
+   me akela na lage — chaudi view, header bhi usi chaudi me,
+   chat ek panel ki tarah, settings do column me. */
+@media (min-width: 900px) {
+  .view { max-width: 800px; padding: 26px 24px calc(var(--nav-h) + 34px); }
+  .app-header {
+    padding-left: max(24px, calc((100% - 800px) / 2));
+    padding-right: max(24px, calc((100% - 800px) / 2));
+  }
+  .profile-hero, .user-profile-page { margin: -26px -24px 0; }
+  .profile-body, .user-profile-page .user-profile-body { padding-left: 24px; padding-right: 24px; }
+  .post > .post-media, .post > video.post-media {
+    width: calc(100% + 48px); margin-left: -24px; max-height: 620px;
+  }
+  .chat-room {
+    left: max(0px, calc((100vw - 960px) / 2));
+    right: max(0px, calc((100vw - 960px) / 2));
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    box-shadow: var(--shadow);
+  }
+  .messages, .composer-bar, .reply-bar, .upload-bar { max-width: 860px; }
+  .msg-col { max-width: 600px; }
+  .modal-sheet { max-width: 680px; }
+  .bottom-nav { width: min(94vw, 620px); }
+  .auth-card { max-width: 460px; }
+  .cover, .profile-hero .cover, .user-profile-page .profile-cover { height: 210px; }
+}
+@media (min-width: 1200px) {
+  .view { max-width: 880px; }
+  .app-header {
+    padding-left: max(24px, calc((100% - 880px) / 2));
+    padding-right: max(24px, calc((100% - 880px) / 2));
+  }
+  .settings-list {
+    display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px;
+  }
+  .settings-list .glass-slider { grid-column: 1 / -1; }
+  .theme-grid { grid-template-columns: repeat(3, 1fr); }
+  .wallpaper-grid { grid-template-columns: repeat(4, 1fr); }
 }
