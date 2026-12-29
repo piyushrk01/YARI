@@ -1,19 +1,19 @@
 // YARI — dost search, friend requests, friends list, block/unblock.
 
 import {
-  db, doc, setDoc, deleteDoc, writeBatch,
+  db, doc, deleteDoc, writeBatch,
   serverTimestamp, arrayUnion, arrayRemove,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
-  openModal, confirmModal, friendlyError, icon, canViewFullProfile,
+  confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
   openReportModal, shareYari, nameHTML,
 } from "./core.js";
 import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { goBack } from "./history.js";
-import { savePrivateState } from "./private-state.js";
+import { savePrivateState, privateStateRef } from "./private-state.js";
 import { t } from "./i18n.js";
 import { socialLinksHTML } from "./social-links.js";
 
@@ -30,9 +30,24 @@ export async function sendFriendRequest(toUid) {
   if (incoming) { await acceptRequest(incoming); return; }
   // Deterministic id: ek hi jodi ki duplicate request nahi banegi, aur
   // rules friendship banane se pehle is request ka hona check kar sakte hain.
-  await setDoc(doc(db, "friendRequests", `${state.user.uid}_${toUid}`), {
+  // Rate-limit (audit #4): usi batch me private state ka
+  // rlFriendRequestAt server time par set hota hai — rules 10
+  // second se jaldi dusri request rok dete hain. Block bhi rules
+  // server-side check karte hain (dusre ki blocked list se).
+  const batch = writeBatch(db);
+  batch.set(doc(db, "friendRequests", `${state.user.uid}_${toUid}`), {
     from: state.user.uid, to: toUid, status: "pending", createdAt: serverTimestamp(),
   });
+  batch.set(privateStateRef(state.user.uid),
+    { rlFriendRequestAt: serverTimestamp() }, { merge: true });
+  try {
+    await batch.commit();
+  } catch (err) {
+    if (err?.code === "permission-denied") {
+      throw new Error(t("Request abhi nahi ja payi. Thodi der ruk kar phir try karo — ho sakta hai is user ne aapko block kiya ho."));
+    }
+    throw err;
+  }
   try {
     await notify(toUid, "friend_request", "Nayi friend request",
       `${state.profile.name} (@${state.profile.username}) ne aapko friend request bheji hai.`);
@@ -114,7 +129,7 @@ export async function unblockUser(uid) {
 function userRow(profile, actionsHTML) {
   const online = isOnline(profile);
   return `
-  <div class="list-row user-row" data-user-row="${esc(profile.uid)}">
+  <div class="list-row user-row" data-user-row="${esc(profile.uid)}" role="button" tabindex="0" aria-label="${esc(t("{name} ki profile kholo", { name: profile.name || profile.username || "" }))}">
     <div class="avatar-wrap" data-presence-uid="${esc(profile.uid || "")}">${avatarHTML(profile)}<span class="online-dot" ${online ? "" : "hidden"}></span></div>
     <div class="grow">
       <div class="list-name ellipsis">${nameHTML(profile)}</div>
@@ -329,6 +344,15 @@ export function renderUserProfile(el, uid) {
 
 let searchText = "";
 let suggestionLimit = 50;
+// Server search ke results (state.searchUsers, main.js): state.users
+// me sirf dost/cache wale hain, naya banda search query se hi
+// milega. Results usi query ke liye rakhe hain jispar aaye the —
+// purani query ke results nayi search me nahi ghusenge.
+let remoteResults = [];
+let remoteQuery = "";
+let remoteLoading = false;
+let remoteSeq = 0;
+let remoteTimer = null;
 
 export function renderFriends(el) {
   const me = state.user.uid;
@@ -353,9 +377,24 @@ export function renderFriends(el) {
     ...state.requestsIn.map((r) => r.from),
     ...state.requestsOut.map((r) => r.to),
   ]);
-  const suggestions = all.filter((p) =>
-    !state.friends.has(p.uid) && !requestedIds.has(p.uid) && !isBlocked(p.uid) &&
-    discoverable(p) && matches(p))
+  const suggestionById = new Map();
+  for (const p of all) {
+    if (!state.friends.has(p.uid) && !requestedIds.has(p.uid)
+        && !isBlocked(p.uid) && discoverable(p) && matches(p)) {
+      suggestionById.set(p.uid, p);
+    }
+  }
+  // Server se aaye naye log (cache me nahi the) bhi suggestions me.
+  if (q && remoteQuery === q) {
+    for (const p of remoteResults) {
+      if (p.uid !== me && !state.friends.has(p.uid)
+          && !requestedIds.has(p.uid) && !isBlocked(p.uid)
+          && discoverable(p) && matches(p)) {
+        suggestionById.set(p.uid, p);
+      }
+    }
+  }
+  const suggestions = [...suggestionById.values()]
     .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 
   const section = (title, rows, emptyText) => `
@@ -391,7 +430,8 @@ export function renderFriends(el) {
       }), "") : ""}
     ${section(t("Dost dhundho ({count})", { count: suggestions.length }),
       suggestions.slice(0, suggestionLimit).map((p) => userRow(p, `<button class="btn btn-ghost btn-sm" data-add="${esc(p.uid)}">+ ${t("Request")}</button>`)),
-      esc(q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
+      esc(q && remoteLoading ? t("Load ho raha hai…")
+        : q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
     ${suggestions.length > suggestionLimit
       ? `<button class="btn btn-ghost btn-block" data-more-suggestions style="margin-top:12px">${t("Aur dikhao ({count} bache hain)", { count: suggestions.length - suggestionLimit })}</button>` : ""}
   `;
@@ -400,19 +440,76 @@ export function renderFriends(el) {
   const moreBtn = $("[data-more-suggestions]", el);
   if (moreBtn) moreBtn.onclick = () => { suggestionLimit += 50; renderFriends(el); };
   const search = $("[data-search]", el);
-  search.oninput = () => {
+  // Hindi IME composition (audit #53): composition ke dauraan
+  // re-render hoga to aadha bana akshar toot jayega. Composition
+  // khatm hone par hi search chalao.
+  let composing = false;
+  const applySearch = () => {
     searchText = search.value;
     const pos = search.selectionStart;
     renderFriends(el);
     const again = $("[data-search]", el);
     again.focus();
-    again.setSelectionRange(pos, pos);
+    try { again.setSelectionRange(pos, pos); } catch (_) {}
+    // Server search (debounce): local results turant dikhe, naye
+    // log query se aakar jud jayenge. Focus/cursor dobara render
+    // par bhi wahi rahega.
+    const q = searchText.trim().toLowerCase();
+    clearTimeout(remoteTimer);
+    if (q.length < 2 || !state.searchUsers) {
+      remoteLoading = false;
+      return;
+    }
+    const seq = ++remoteSeq;
+    remoteLoading = true;
+    remoteTimer = setTimeout(async () => {
+      try {
+        const results = await state.searchUsers(q);
+        if (seq !== remoteSeq) return;
+        remoteResults = results || [];
+        remoteQuery = q;
+      } catch (_) {
+        if (seq !== remoteSeq) return;
+        remoteResults = [];
+        remoteQuery = q;
+      }
+      remoteLoading = false;
+      if (!el.isConnected
+          || searchText.trim().toLowerCase() !== q) return;
+      const input = $("[data-search]", el);
+      const cursor = input?.selectionStart;
+      const hadFocus = document.activeElement === input;
+      renderFriends(el);
+      if (hadFocus) {
+        const again = $("[data-search]", el);
+        again?.focus();
+        try { again?.setSelectionRange(cursor, cursor); } catch (_) {}
+      }
+    }, 300);
+  };
+  search.addEventListener("compositionstart", () => { composing = true; });
+  search.addEventListener("compositionend", () => {
+    composing = false;
+    applySearch();
+  });
+  search.oninput = (e) => {
+    if (composing || e.isComposing) return;
+    applySearch();
   };
 
   $$("[data-user-row]", el).forEach((row) => {
     row.addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
       openUserProfile(row.dataset.userRow);
+    });
+    // Keyboard: Enter/Space se profile khule (audit #37). Row ke
+    // andar ke button par ye nahi chalega — unka apna kaam hai.
+    row.addEventListener("keydown", (e) => {
+      if (e.target !== row) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openUserProfile(row.dataset.userRow);
+      }
     });
   });
   const bind = (attr, fn) => $$(`[data-${attr}]`, el).forEach((b) => {

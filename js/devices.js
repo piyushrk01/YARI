@@ -1,26 +1,29 @@
 // YARI — device limit: ek account zyada se zyada 3 devices par
-// (admin ke liye koi limit nahi).
+// (blue tick par 5, admin ke liye koi limit nahi).
 //
-// Kaise kaam karta hai:
+// Kaise kaam karta hai (v2.3.0, audit #9):
 //  - Har browser/device ka ek stable deviceId localStorage me rehta
 //    hai (yari-device-id). Logout par deviceId nahi mitta, lekin
 //    Firestore session doc hat jata hai taaki slot free ho jaye.
-//  - Session: users/{uid}/devices/{deviceId} — label (browser/OS),
-//    firstSeen, lastSeen (login par + har ~10 minute heartbeat,
-//    sirf jab app dikh raha ho — halka).
+//  - Session doc ab SLOT doc hai: users/{uid}/devices/slot1..slot3
+//    (verified: slot4/slot5 bhi). Rules sirf inhi ids par create
+//    allow karte hain, isliye limit app ke bharose nahi, rules se
+//    pakki hai — 3 se zyada session doc ban hi nahi sakta. Slot
+//    dusri device tabhi le sakti hai jab purani 30 din stale ho.
+//  - Purane (deviceId-id wale) session doc login par slot me
+//    migrate ho jate hain aur purana doc hat jata hai.
 //  - Login par: admin ho to bina limit; ye device pehle se ho to
-//    allow; active devices (30 din ke andar lastSeen) 3 se kam hon
-//    to register karke allow; warna entry block — dusri device ko
-//    chupke se kick nahi karte, user ko saaf message + sirf logout.
-//  - 30 din se purani (stale) devices count nahi hotin aur
-//    best-effort saaf ho jati hain.
-//  - Apni device session koi aur (Settings se khud dusri device par,
-//    ya admin) hata de to is device par listener pakad leta hai aur
+//    allow; free/stale slot mile to claim karke allow; warna entry
+//    block — dusri device ko chupke se kick nahi karte, user ko
+//    saaf message + sirf logout.
+//  - Apni session koi aur (Settings se khud dusri device par, ya
+//    admin) hata de to is device par listener pakad leta hai aur
 //    message ke saath logout ho jata hai.
 
 import {
   auth, db, doc, collection, getDoc, getDocs, setDoc, updateDoc,
   deleteDoc, onSnapshot, serverTimestamp, signOut, writeBatch,
+  runTransaction,
 } from "./firebase-init.js";
 import { $, esc, toast, toMillis } from "./core.js";
 import { t } from "./i18n.js";
@@ -29,6 +32,8 @@ export const MAX_DEVICES = 3;
 export const MAX_DEVICES_VERIFIED = 5; // blue tick feature (v2.0.0)
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
 const HEARTBEAT_MS = 10 * 60 * 1000;
+const SLOT_IDS = ["slot1", "slot2", "slot3", "slot4", "slot5"];
+const isSlotId = (id) => SLOT_IDS.includes(id);
 
 export function getDeviceId() {
   try {
@@ -46,6 +51,17 @@ export function getDeviceId() {
     }
     return getDeviceId._fallback;
   }
+}
+
+// Is device ka slot yaad rakho (heartbeat/watcher usi doc par).
+let currentSlotId = null;
+try { currentSlotId = localStorage.getItem("yari-device-slot") || null; } catch (_) {}
+function rememberSlot(slotId) {
+  currentSlotId = slotId;
+  try {
+    if (slotId) localStorage.setItem("yari-device-slot", slotId);
+    else localStorage.removeItem("yari-device-slot");
+  } catch (_) { /* private mode: memory me hi rahega */ }
 }
 
 // Rough label: "Chrome · Android" jaisa. Sirf dikhane ke liye hai.
@@ -66,20 +82,24 @@ export function deviceLabel() {
 }
 
 const devicesCol = (uid) => collection(db, "users", uid, "devices");
-const deviceRef = (uid, deviceId = getDeviceId()) =>
-  doc(db, "users", uid, "devices", deviceId);
+const slotRef = (uid, slotId) => doc(db, "users", uid, "devices", slotId);
+// Apni session doc: slot mila ho to wahi, warna purana deviceId doc.
+const ownRef = (uid) =>
+  doc(db, "users", uid, "devices", currentSlotId || getDeviceId());
 const isActive = (d) => Date.now() - toMillis(d.lastSeen) < STALE_MS;
 
+// id = asal deviceId (profile/settings UI "ye device" isse pehchanta
+// hai), slotId = Firestore doc id.
 export async function listDevices(uid) {
   const snap = await getDocs(devicesCol(uid));
   return snap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
+    .map((d) => ({ ...d.data(), id: d.data().deviceId || d.id, slotId: d.id }))
     .sort((a, b) => toMillis(b.lastSeen) - toMillis(a.lastSeen));
 }
 
 export const activeDevices = (devices) => devices.filter(isActive);
 
-// Login gate. Return { allowed, isAdmin, devices }.
+// Login gate. Return { allowed, isAdmin, devices, maxDevices }.
 // Rules publish hone se pehle devices collection par permission-
 // denied aa sakta hai — tab entry rokna galat hoga, allow kar do
 // (rules publish hote hi limit lagne lagegi).
@@ -89,26 +109,79 @@ export async function ensureDeviceAllowed(uid) {
     const adminSnap = await getDoc(doc(db, "admins", uid)).catch(() => null);
     const isAdmin = !!adminSnap?.exists();
     const profileSnap = await getDoc(doc(db, "users", uid)).catch(() => null);
-    const maxDevices = profileSnap?.data()?.verified === true ? MAX_DEVICES_VERIFIED : MAX_DEVICES;
+    const maxDevices = profileSnap?.data()?.verified === true
+      ? MAX_DEVICES_VERIFIED : MAX_DEVICES;
     const devices = await listDevices(uid);
     const active = activeDevices(devices);
     const mine = devices.find((d) => d.id === myId);
 
-    // Stale devices saaf karo (best-effort, apni wali chhod kar —
-    // wo neeche taaza ho jayegi).
-    devices.filter((d) => !isActive(d) && d.id !== myId)
-      .forEach((d) => deleteDoc(deviceRef(uid, d.id)).catch(() => {}));
+    // Stale purane (non-slot) docs saaf karo — slot wale stale
+    // claim ke waqt khud reuse ho jayenge.
+    devices.filter((d) => !isActive(d) && d.id !== myId && !isSlotId(d.slotId))
+      .forEach((d) => deleteDoc(slotRef(uid, d.slotId)).catch(() => {}));
 
+    if (mine && isSlotId(mine.slotId)) {
+      rememberSlot(mine.slotId);
+      await updateDoc(slotRef(uid, mine.slotId), {
+        label: deviceLabel(), lastSeen: serverTimestamp(),
+      }).catch(() => {});
+      return { allowed: true, isAdmin, devices: active, maxDevices };
+    }
     if (!isAdmin && !mine && active.length >= maxDevices) {
       return { allowed: false, isAdmin, devices: active, maxDevices };
     }
-    await setDoc(deviceRef(uid, myId), {
-      deviceId: myId,
-      label: deviceLabel(),
-      firstSeen: mine?.firstSeen || serverTimestamp(),
-      lastSeen: serverTimestamp(),
-    }, { merge: true });
-    return { allowed: true, isAdmin, devices: active };
+
+    // Slot claim transaction me: do device ek saath ek hi slot
+    // na le lein. Admin ko saare 5 slot, verified ko 5, baaki 3.
+    const slotCount = isAdmin ? SLOT_IDS.length : maxDevices;
+    const claimed = await runTransaction(db, async (tx) => {
+      const snaps = [];
+      for (const slotId of SLOT_IDS.slice(0, slotCount)) {
+        snaps.push([slotId, await tx.get(slotRef(uid, slotId))]);
+      }
+      const free = snaps.find(([, snap]) => !snap.exists()
+        || snap.data().deviceId === myId
+        || Date.now() - toMillis(snap.data().lastSeen) >= STALE_MS);
+      if (!free) return null;
+      const [slotId, snap] = free;
+      const sameDevice = snap.exists() && snap.data().deviceId === myId;
+      tx.set(slotRef(uid, slotId), {
+        deviceId: myId,
+        label: deviceLabel(),
+        firstSeen: sameDevice ? snap.data().firstSeen : serverTimestamp(),
+        lastSeen: serverTimestamp(),
+      });
+      return slotId;
+    }).catch(() => null);
+
+    if (claimed) {
+      rememberSlot(claimed);
+      // Purana deviceId-id wala doc migrate ho gaya — hata do.
+      if (mine && !isSlotId(mine.slotId)) {
+        deleteDoc(slotRef(uid, mine.slotId)).catch(() => {});
+      }
+      return { allowed: true, isAdmin, devices: active, maxDevices };
+    }
+    if (mine) {
+      // Purana session doc pehle se hai lekin saare slot bhare
+      // hain (migration ke samay ka overflow) — apni device ko
+      // bahar mat karo; slot khaali hote hi agle login par
+      // migrate ho jayegi.
+      rememberSlot(null);
+      return { allowed: true, isAdmin, devices: active, maxDevices };
+    }
+    if (isAdmin) {
+      // Admin exempt: 5 slot bhi bhar jayein to purane tareeke ka
+      // doc (rules admin ko allow karte hain).
+      rememberSlot(null);
+      await setDoc(ownRef(uid), {
+        deviceId: myId, label: deviceLabel(),
+        firstSeen: mine?.firstSeen || serverTimestamp(),
+        lastSeen: serverTimestamp(),
+      }, { merge: true }).catch(() => {});
+      return { allowed: true, isAdmin, devices: active, maxDevices };
+    }
+    return { allowed: false, isAdmin, devices: active, maxDevices };
   } catch (err) {
     if (err?.code === "permission-denied") {
       return { allowed: true, isAdmin: false, devices: [], rulesPending: true };
@@ -123,11 +196,15 @@ let suppressRemoval = false;
 export async function removeOwnDeviceSession(uid) {
   suppressRemoval = true;
   stopDeviceHeartbeat();
-  try { await deleteDoc(deviceRef(uid)); } catch (_) { /* ignore */ }
+  try { await deleteDoc(ownRef(uid)); } catch (_) { /* ignore */ }
+  rememberSlot(null);
 }
 
+// deviceId se hatao (UI ke paas asal deviceId hota hai, slot nahi).
 export async function removeDevice(uid, deviceId) {
-  await deleteDoc(deviceRef(uid, deviceId));
+  const devices = await listDevices(uid);
+  const target = devices.find((d) => d.id === deviceId || d.slotId === deviceId);
+  await deleteDoc(slotRef(uid, target ? target.slotId : deviceId));
 }
 
 // Admin: user ki saari devices reset karo.
@@ -146,7 +223,7 @@ export function startDeviceHeartbeat(uid) {
   stopDeviceHeartbeat();
   const beat = () => {
     if (document.visibilityState !== "visible") return;
-    updateDoc(deviceRef(uid), { lastSeen: serverTimestamp() }).catch(() => {});
+    updateDoc(ownRef(uid), { lastSeen: serverTimestamp() }).catch(() => {});
   };
   heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
   heartbeatHandler = () => { if (document.visibilityState === "visible") beat(); };
@@ -160,23 +237,26 @@ export function stopDeviceHeartbeat() {
   }
 }
 
-// Apni session par nazar: koi aur hata de to message + logout.
+// Apni session par nazar: koi aur hata de (ya slot kisi aur device
+// ko mil jaye) to message + logout.
 export function watchOwnDevice(uid) {
   suppressRemoval = false;
+  const myId = getDeviceId();
   let seen = false;
-  const unsub = onSnapshot(deviceRef(uid), async (snap) => {
-    if (snap.exists()) { seen = true; return; }
+  const unsub = onSnapshot(ownRef(uid), async (snap) => {
+    if (snap.exists() && snap.data().deviceId === myId) { seen = true; return; }
     if (!seen || suppressRemoval) return;
     // Session hatayi gayi (dusri device ke Settings se ya admin ne).
     unsub();
     stopDeviceHeartbeat();
+    rememberSlot(null);
     toast(t("Is device ko account se hata diya gaya hai, isliye logout ho raha hai."), true);
     try { await signOut(auth); } catch (_) { /* ignore */ }
   }, () => { /* rules pending ho to chup raho */ });
   return unsub;
 }
 
-// Block screen: 3 devices pehle se active hain. Sirf logout ka rasta.
+// Block screen: devices pehle se active hain. Sirf logout ka rasta.
 export function renderDeviceLimitScreen(devices = []) {
   const root = $("#auth-screen");
   root.innerHTML = `

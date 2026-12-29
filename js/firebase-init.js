@@ -16,6 +16,7 @@ import {
   EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup,
   signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
   fetchSignInMethodsForEmail, linkWithCredential,
+  sendEmailVerification, verifyBeforeUpdateEmail,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   initializeFirestore, getFirestore, persistentLocalCache,
@@ -78,6 +79,7 @@ export {
   EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup,
   signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
   fetchSignInMethodsForEmail, linkWithCredential,
+  sendEmailVerification, verifyBeforeUpdateEmail,
   collection, collectionGroup, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
   query, where, orderBy, limit, limitToLast, endBefore, onSnapshot, serverTimestamp, Timestamp,
   arrayUnion, arrayRemove, increment, writeBatch, runTransaction,
