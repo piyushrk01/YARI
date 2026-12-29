@@ -19,7 +19,7 @@ hiding them.
 3. Media files (photos, videos, voice, documents, stories).
 4. The database (profiles, posts, stories, reports, settings).
 5. Administrative access (who is admin, what admin can do).
-6. Service availability (free-plan quotas, abuse, spam, cost).
+6. Service availability (abuse, spam, cost).
 
 ## 2. Security requirements
 
@@ -39,16 +39,15 @@ hiding them.
 - Media links must not be guessable secrets; download permission is
   a product rule, not a security boundary, and must be described
   honestly as such.
-- Abuse (spam, quota exhaustion, oversized documents, fake
+- Abuse (spam, oversized documents, fake
   notifications) must be limited by rules, not only by the UI.
 - Deleted/expired content must actually leave the database on the
   documented schedule (stories 24 h, chat retention 1–15 days).
 
 ## 3. Current architecture (summary)
 
-- Static PWA on GitHub Pages; Firebase Auth + Firestore (free
-  Spark plan); media on a free Cloudinary account via unsigned
-  uploads; no custom server.
+- Static PWA on GitHub Pages; Firebase Auth + Firestore; media
+  on a Cloudinary account via unsigned uploads; no custom server.
 - Firestore rules are the main authorization layer. The admin panel
   is lazy-loaded only for admins, but hiding UI is not security —
   rules enforce admin-only actions.
@@ -61,7 +60,7 @@ hiding them.
 | Group membership | Any member could remove other members or rewrite the admin list via a direct database write | Rules: members can only be added, or you remove yourself; only group admins remove others or change admins; `createdBy`/`type` immutable |
 | Messages | A non-sender member could change another member's message media/type; sender could rewrite identity fields | Rules: sender/media/type/timestamp immutable; non-sender may only touch reactions/read/deleted-for/viewed/poll/keep flags |
 | Posts | Author could change audience/media after posting; others could rewrite the whole likes list | Rules: author/audience/media immutable; likes/comment count change by at most one |
-| Document size | No size limits — one account could write huge documents and burn the free quota | Rules: text/name/bio/note size caps on profiles, messages, posts, comments, stories, notifications, reports, announcements |
+| Document size | No size limits — one account could write huge documents and abuse the database | Rules: text/name/bio/note size caps on profiles, messages, posts, comments, stories, notifications, reports, announcements |
 | Media URLs | A crafted document could point media at an arbitrary external URL (tracking, dangerous schemes on download) | Rules: media URLs must be empty or on the media CDN domain (profile photo may also be the Google avatar domain) |
 | Notifications | Any signed-in user could create fake notifications of any type/content | Rules: fixed type list, size caps, cannot notify yourself, `read` must start false |
 | Friend requests | Request document id was not tied to sender/recipient | Rules: id must be `sender_recipient` |
@@ -202,13 +201,12 @@ before public launch:
    registered, but cannot enumerate emails.
 3. **Unsigned media uploads (partially mitigated v1.6.1).** Anyone
    who extracts the public preset can still upload directly to the
-   media account, bypassing the app, and consume free quota or host
-   abusive content. **This cannot be fully closed without a server**
+   media account, bypassing the app, and host abusive content. **This cannot be fully closed without a server**
    (signed uploads). App-side mitigations now in place: strict
    type allowlist (photo/video/voice/document only; executable,
    script, HTML and SVG rejected), file-signature sniffing before
-   upload, per-device rate limit (12 uploads / 10 min, 250 MB /
-   hour, max 3 concurrent), rules accept media URLs only from the
+   upload, per-device upload rate limit, rules accept media URLs
+   only from the
    app's own media cloud, and rules cap `fileSize` per type.
    Owner dashboard steps (do these): Cloudinary Console → Settings
    → Upload → open the unsigned preset → set allowed formats to
@@ -216,7 +214,7 @@ before public launch:
    docx,xls,xlsx,ppt,pptx → set max file size (e.g. 100 MB) and
    folder restriction if offered → Settings → Security: enable
    "Strict transformations" if available → Dashboard/Usage: set
-   usage alert emails at 50% and 80% of the free quota → review
+   usage alert emails → review
    the Media Library monthly for foreign uploads and delete them.
 4. **Media links are public to anyone who has them.** Download
    permissions only hide buttons. Deleted/expired story media files
@@ -224,7 +222,7 @@ before public launch:
 5. **No App Check / API-key referrer restriction verified.** The
    Firebase web config is public by design; without App Check and
    HTTP-referrer restrictions, third parties can call the project
-   APIs directly (rules still apply, but quota/abuse risk rises).
+   APIs directly (rules still apply, but abuse risk rises).
    Owner steps: (a) API key — Google Cloud Console → APIs &
    Services → Credentials → the browser key → Application
    restrictions: HTTP referrers → add only the app's own domains
@@ -246,8 +244,7 @@ before public launch:
    enforced by the app. Admin account compromise = full compromise.
    The app URL/repo name also makes the owner guessable; a custom
    domain or separate admin username is an owner decision.
-8. **Presence heartbeat cost.** 10-second heartbeat writes are heavy
-   on the free plan at scale; availability risk if user count grows.
+8. **Presence heartbeat.** Frequent heartbeat writes add backend load; monitor usage as the user base grows.
 9. **Account recovery limits.** Username-only legacy accounts depend
    on the linked-email flow; admin cannot delete Auth accounts from
    the panel (Console only). No in-app account deletion flow has
@@ -288,7 +285,7 @@ before public launch:
 - [ ] User-facing privacy disclosure matches reality (no E2EE,
       admin can access data, media links public, retention rules).
 - [ ] Abuse/rate-limit plan for growth beyond a friends circle,
-      including free-plan quota monitoring and alerts.
+      including usage monitoring and alerts.
 - [ ] Account deletion and data-export flows tested end to end.
 
 ## 7. Recommendation
@@ -319,8 +316,8 @@ To add true Firebase Cloud Messaging push later:
    shell worker), request permission from a user tap, and store each
    device's FCM token in that user's private state
    (`users/{uid}/private/state`) — never in the public profile.
-3. Send pushes only from a trusted server: a Cloud Function
-   (requires the Blaze plan) or another small backend holding the
+3. Send pushes only from a trusted server: a Cloud Function or
+   another small backend holding the
    FCM credentials, triggered on notification-document creation.
    The sender must re-check recipient preferences/blocked state
    server-side; client-side filtering alone is not a security
@@ -371,3 +368,22 @@ To add true Firebase Cloud Messaging push later:
   passwords unless a stricter password policy is configured in
   the Firebase console (Authentication → Settings → Password
   policy, where available on the plan).
+
+## v2.2.0 review additions — password reminder, reset, uploads
+
+- Legacy-password reminder: a hash cannot reveal password
+  strength, so accounts created before the strong-password policy
+  (and without the private `passwordPolicyVersion` flag) see a
+  reminder with Change now / Do it later (7-day snooze in private
+  state). Changing the password under the new rule sets the flag
+  and ends the reminder. New accounts are flagged at creation.
+- Forgot password works from both login tabs using the account
+  email. The response is identical whether or not an account
+  exists for that email (no account enumeration), attempts are
+  counted before sending, and reset emails stay rate-limited per
+  device on top of Firebase's own limits.
+- Every gallery photo (profile, cover, wallpaper) is size- and
+  type-checked before cropping, and the cropped result is capped
+  too, so oversized uploads are refused with a clear message.
+- Public documentation and normal UI no longer state backend
+  capacity or plan quotas; usage estimates remain admin-panel only.

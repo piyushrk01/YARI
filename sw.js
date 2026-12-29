@@ -15,7 +15,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v33";
+const SHELL_CACHE = "yari-shell-v34";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -50,6 +50,9 @@ const SHELL = [
   "./js/i18n.js",
   "./js/i18n-en.js",
   "./js/i18n-hi.js",
+  "./js/i18n-mai.js",
+  "./js/i18n-bho.js",
+  "./js/i18n-ru.js",
   "./js/settings.js",
   "./js/devices.js",
   "./js/install.js",
@@ -243,7 +246,13 @@ self.addEventListener("notificationclick", (event) => {
         refId: data.refId || "",
       });
     } else {
-      await self.clients.openWindow("./");
+      // App band tha: sahi page ke hash ke saath kholo, taaki
+      // chat seedha wahi khule (route restore hash padhta hai).
+      const target = (data.notifType === "message" || data.notifType === "group")
+        && data.refId ? `./#/chat/${data.refId}`
+        : (data.notifType === "friend_request" || data.notifType === "friend_accept")
+          ? "./#/friends" : "./#/notifications";
+      await self.clients.openWindow(target);
     }
   })());
 });

@@ -8,10 +8,10 @@ can be added to a phone's home screen like a native app.
 
 - **Platform:** Progressive Web App (PWA) — Chrome and modern mobile browsers
 - **Hosting:** Any static host (for example GitHub Pages); no build step
-- **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
-- **Media:** Cloudinary (free plan) — stored and downloadable in original quality
+- **Backend:** Firebase Authentication + Cloud Firestore
+- **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.1.1
+- **Current version:** 2.2.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -206,8 +206,7 @@ account.
 - **Disappearing messages** per chat: off / 24 hours / 7 days.
 - **Chat retention (automatic deletion):** messages in every chat are
   auto-deleted after **1 / 3 / 7 (default) / 15 days**. There is
-  deliberately **no "never delete" option** (15 days maximum), keeping the
-  database light and within free-plan limits. Set per chat in chat info
+  deliberately **no "never delete" option** (15 days maximum). Set per chat in chat info
   (in groups, only a group admin can change it); the default for new
   chats lives in Settings → Chat. **Starred and pinned messages are never
   auto-deleted.** Twenty-four hours before deletion, a warning banner in
@@ -227,10 +226,9 @@ account.
   the gallery.
 - In-chat search and auto-saved drafts.
 
-Media limits (sized for free plans): photo **25 MB**, video **100 MB**,
-document **25 MB**, voice **10 MB**. Files travel in original quality, so
-large videos should be sent thoughtfully — free storage and bandwidth
-fill up quickly.
+Media limits: photo **25 MB**, video **100 MB**, document **25 MB**,
+voice **10 MB**. Files travel in original quality, so large videos
+should be sent thoughtfully.
 
 ### Groups
 
@@ -274,8 +272,7 @@ fill up quickly.
   and Chrome tab alike).
 - **Stories:** photo, video, or text — after **24 hours** the story
   document is deleted from the Firestore database automatically (a
-  cleanup sweep on app load removes expired stories, so backend load and
-  storage do not grow). Photo stories show for **7 seconds**; video
+  cleanup sweep on app load removes expired stories). Photo stories show for **7 seconds**; video
   stories are **10 seconds maximum** (longer videos are rejected with a
   clear message — trim and resend; photo max 15 MB, video max 25 MB).
   **Long-press** holds a story paused; releasing resumes. Left/right tap
@@ -347,13 +344,9 @@ The admin can:
   stories, and open reports — tapping one opens that section. The
   section tab strip keeps its scroll position, so the selected tab
   stays in view.
-- **Storage dashboard:** the panel's **Storage** tab estimates backend
-  usage — media (Cloudinary free, ~25 GB) and database (Firestore free,
-  1 GB): how much is used, how much remains, with percentage bars; counts
-  of users/chats/messages/posts/stories/documents; the daily free limits
-  (50,000 reads / 20,000 writes); and links to the Firebase and
-  Cloudinary consoles. **These are estimates** — actual usage is in the
-  consoles. Nothing of this appears in the normal UI.
+- **Storage dashboard:** the panel's **Storage** tab shows backend
+  usage estimates and counts for the admin only. Nothing of this
+  appears in the normal UI.
 - **Users:** list and search all users; **restrict (ban)** or unban
   anyone. A restricted user can log in but cannot send messages, posts,
   or stories, and sees an "Account restricted" screen. This is enforced
@@ -413,7 +406,7 @@ The admin can:
 - **Voice:** the browser's `MediaRecorder` records from the microphone;
   the file goes to Cloudinary and plays back in the chat.
 - **Poll votes / reactions / read ticks:** stored as maps/arrays inside
-  the message document — no extra collections, friendly to free plans.
+  the message document — no extra collections.
 - **Pins, archive, starred, blocked, settings:** kept in the user's
   **private state** (`users/{uid}/private/state`) — readable only by the
   user (and the admin), never exposed to other users through the raw
@@ -481,7 +474,7 @@ The admin can:
 Fork this repository, or upload the files to a new GitHub repository of
 your own.
 
-### Step 2 — Create a Firebase project (free Spark plan)
+### Step 2 — Create a Firebase project
 1. Create a new project in the
    [Firebase Console](https://console.firebase.google.com) (Analytics can
    stay off).
@@ -495,13 +488,12 @@ your own.
    `firestore.rules` and **Publish**.
 6. Project settings → **Your apps → Web app**: add one, copy the config
    into `js/firebase-config.js`.
-7. **You do not need Firebase Storage** — on the free Spark plan it
-   requires the paid Blaze plan, which is why media goes to Cloudinary
-   (Step 3). `storage.rules` only matters if you later enable Storage on
-   Blaze; it is unused otherwise.
+7. **You do not need Firebase Storage** — media goes to Cloudinary
+   (Step 3). `storage.rules` only matters if you later enable Firebase
+   Storage; it is unused otherwise.
 
-### Step 3 — Cloudinary setup (media, free)
-1. Create a free account at [cloudinary.com](https://cloudinary.com).
+### Step 3 — Cloudinary setup (media)
+1. Create an account at [cloudinary.com](https://cloudinary.com).
 2. Note the **Cloud name** from the dashboard.
 3. **Settings (gear) → Upload → Upload presets → Add upload preset**:
    - **Signing mode: Unsigned** (required)
@@ -530,28 +522,21 @@ friend request, text/photo/video/voice chat, a poll, a group invite link,
 a feed post, a story, an announcement, a report, and restricting a test
 user to see the restricted screen.
 
-### Running on free plans
-- **Firebase Spark:** Firestore has daily read/write limits. The app is
-  built for them — presence heartbeat every 10 seconds **only while the
-  app is on screen** (360 writes per user-hour of open app; nothing in
-  the background, and nothing at all for users who hid last seen),
-  throttled typing,
-  capped listeners, no separate notification document for online friends,
-  chat retention and story expiry keeping the database small.
-- **Cloudinary free:** monthly storage, bandwidth, and transformation
-  limits. Original-quality video consumes the most — ask friends not to
-  send huge videos daily. When the limit is reached, uploads fail but
-  existing files and links keep working.
+### Keeping the backend light
+- Presence heartbeat runs only while the app is on screen; typing is
+  throttled, listeners are capped, and chat retention plus story
+  expiry keep old data from piling up.
+- Original-quality video is the heaviest media — the per-file limits
+  above keep uploads sensible.
 - **Stories** are deleted from Firestore after 24 hours by a cleanup
   sweep when the app loads / the story list arrives (the rules let any
   signed-in user delete an expired story; no server job needed). The
   media **file** may remain on Cloudinary — unsigned uploads cannot
-  delete files, and there is no server job in the free setup. Once the
-  document is gone, the link appears nowhere in the app. Story limits are
-  strict to protect quota (photo 15 MB, video 10 seconds / 25 MB), and
-  story video plays as a light compressed stream (720px, q_auto) while
-  the original file remains for download. Old story files can be cleaned
-  up occasionally from the Cloudinary dashboard.
+  delete files. Once the document is gone, the link appears nowhere
+  in the app. Story limits are strict (photo 15 MB, video 10 seconds /
+  25 MB), and story video plays as a light compressed stream (720px,
+  q_auto) while the original file remains for download. Old story
+  files can be cleaned up occasionally from the Cloudinary dashboard.
 
 ---
 
@@ -605,7 +590,7 @@ scripts/health-check.sh     Verifies the live site and version
 js/firebase-config.js       Your Firebase project config
 js/firebase-init.js         Firebase SDK setup (local-first cache)
 firestore.rules             Firestore security rules (admin/ban/report/…)
-storage.rules               Only relevant if Storage is enabled on Blaze
+storage.rules               Only relevant if Firebase Storage is enabled
 sw.js                       Service worker (offline cache)
 manifest.webmanifest        PWA manifest
 icons/                      App icons
@@ -653,19 +638,19 @@ and media shows a setup-pending message.
 ## Known limitations (stated plainly)
 
 - **No voice/video calling.** Browser calling (WebRTC) needs a TURN
-  server, which is not reliably available in a free setup, so no
+  server, which is not reliably available in the current setup, so no
   half-working call button was added. Voice **messages** (record and
   send) work fully.
 - **No background push while the app is fully closed.** Phone
   notifications work while the app is open or in a background tab
   (Settings → Notifications). True push needs Firebase Cloud
-  Messaging plus something on a server to send it — the free static
-  setup has no server. To add it later: (1) Firebase Console →
+  Messaging plus something on a server to send it — the current
+  static setup has no server. To add it later: (1) Firebase Console →
   Project settings → Cloud Messaging → generate a Web Push (VAPID)
   key pair; (2) add `firebase-messaging.js` + a
   `firebase-messaging-sw.js` service worker and store each user's
   FCM token in Firestore (private state); (3) send pushes from a
-  trusted server — a Cloud Function (needs the Blaze plan) or any
+  trusted server — a Cloud Function or any
   small backend holding the FCM server credentials — triggered when
   a notification document is created; (4) never put server
   credentials in this repo. Until then, no fake push is shown.
@@ -698,8 +683,6 @@ and media shows a setup-pending message.
 - A chat loads the **latest 150 messages** first; **Load older
   messages** at the top fetches earlier ones in batches. PDF export
   includes the messages loaded so far.
-- This is built for a small friends circle — at thousands of users the
-  free quotas (Firestore reads, Cloudinary bandwidth) would run out fast.
 
 ## Security notes
 
@@ -739,8 +722,7 @@ and media shows a setup-pending message.
 - The Firebase web config and the Cloudinary cloud name / unsigned
   preset are **not secrets** — they are visible in the browser by design.
   Always set size and format limits on the Cloudinary preset, or anyone
-  who learns the preset name can upload files to your Cloudinary account
-  and consume your free quota.
+  who learns the preset name can upload files to your Cloudinary account.
 - If you change the rules, remember to **Publish** them in the Firebase
   Console — editing the file in this repo does not change live rules.
   Until new rules are published, the app keeps working the old way
@@ -1024,6 +1006,32 @@ appears, with one automatic reload at boot (loop-protected).
   changing a password — each with a live strength meter. Password
   reset sets the new password on Firebase's hosted page, so the
   app cannot meter it there; Firebase's own minimum applies.
+
+## Version 2.2.0 notes
+
+- Accounts whose password predates the strong-password rule get a
+  gentle in-app reminder with **Change now** / **Do it later**
+  (later snoozes it for 7 days). A password hash cannot reveal
+  whether the password itself is weak, so the reminder is based on
+  account age and a private flag that is set once the password is
+  changed under the new rule.
+- Forgot password is available from both login tabs (username and
+  email): enter the account email and a reset link is sent. The
+  reply is identical whether or not the account exists, and reset
+  emails are rate-limited per device.
+- Upload size checks now run before cropping for every gallery
+  photo (profile, cover, wallpaper), with a clear message for
+  oversized files.
+- Notifications: grouped rows in the notification centre, per-chat
+  mute respected for badge/sound/phone alerts, optional sound and
+  vibration, actor photo on phone notifications, tap opens the
+  right chat/page, and read notifications can be cleared.
+  Reminders and notifications use the language each user selected.
+- Three more languages: **Maithili, Bhojpuri and Russian** — six in
+  total (English default, Hindi, Hinglish, Maithili, Bhojpuri,
+  Russian), each lazy-loaded only when chosen.
+- Public docs and UI no longer state backend capacity or plan
+  quotas; usage figures live only inside the admin panel.
 
 ## Roadmap ideas
 

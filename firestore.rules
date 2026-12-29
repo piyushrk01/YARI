@@ -816,7 +816,7 @@ service cloud.firestore {
           && request.auth.uid in request.resource.data.viewers);
       // Delete: admin, author, ya 24 ghante puri ho chuki story
       // koi bhi signed-in user (app ka cleanup sweep) — taaki
-      // database khaali rahe aur free plan par load na pade.
+      // database khaali rahe aur backend halka rahe.
       allow delete: if isAdmin()
         || (signedIn() && resource.data.authorId == request.auth.uid)
         || (signedIn() && storyExpired(resource.data));

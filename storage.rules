@@ -1,15 +1,13 @@
 rules_version = '2';
 
 // YARI — Firebase Storage rules
-// NOTE: Abhi ye rules USE NAHI hoti. Free Spark plan par Firebase
-// Storage ke liye Blaze (paid) chahiye, isliye media Cloudinary par
-// original quality me jata hai (js/media.js). Ye file sirf tab kaam
-// aayegi jab kabhi Blaze lekar Storage on kiya jaye.
+// NOTE: Abhi ye rules USE NAHI hoti. Media Cloudinary par original
+// quality me jata hai (js/media.js). Ye file sirf tab kaam aayegi
+// jab kabhi Firebase Storage on kiya jaye.
 // Photo/video/file sirf logged-in users ke liye.
 // Chat media sirf us conversation ke members dekh/bhej sakte hain
 // (Firestore se membership check hota hai — cross-service rules).
-// Size limit: 20 MB se badi file kabhi upload nahi hogi
-// (free Spark plan ke hisaab se; photo app me pehle compress hoti hai).
+// Size limit: 20 MB se badi file kabhi upload nahi hogi.
 
 service firebase.storage {
   match /b/{bucket}/o {
