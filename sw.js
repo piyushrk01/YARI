@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v55";
+const SHELL_CACHE = "yari-shell-v56";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -110,7 +110,11 @@ self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL))
+      // cache:"reload": shell files HTTP cache se kabhi na aayein,
+      // warna naye cache me purani JS pad jati aur version atka
+      // rehta (reinstall ke baad bhi purana version dikha tha).
+      .then((cache) => cache.addAll(
+        SHELL.map((u) => new Request(u, { cache: "reload" }))))
       .catch(async (err) => {
         // Aadha download bacha ho to use saaf karo — purana
         // version (dusra cache) bina chhue chalta rahega, aur

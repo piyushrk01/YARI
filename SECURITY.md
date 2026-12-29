@@ -494,3 +494,7 @@ To add true Firebase Cloud Messaging push later:
 ## v3.0.7 notes
 
 - Admin error reporting now includes a stage and error code (import/reauth/render/data/listener) on the admin's own screen only, and the panel shell remains available when a tab's data fails. Re-authentication and Firestore rules enforcement are unchanged; no admin identity or secret is added. No rules publish required.
+
+## v3.0.8 notes
+
+- Update/cache recovery only: version-mismatch cache clearing removes only this app's own `yari-` caches and its service worker registration; user data, settings and login are untouched. No rules publish required.

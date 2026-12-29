@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.7
+- **Current version:** 3.0.8
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1188,3 +1188,7 @@ ask the repository owner.
 ## Version 3.0.7 notes
 
 - Admin Panel on phones: import, re-authentication, render, tab-data and listener failures now show their stage and error code instead of only a generic message. If panel data fails, the panel shell stays open with the error and a retry action; a render failure after a correct password no longer looks like a password failure. No rules change.
+
+## Version 3.0.8 notes
+
+- Stuck old version permanent fix: an update now waits for the new service worker to finish installing before reloading (previously a slow phone could reload mid-install, keep the old shell, and then show no update banner for an hour). If the live version is still newer after an update attempt, the app unregisters the service worker, clears its caches and reloads fresh from the network (guarded to once per version per 5 minutes, so no reload loop). The service worker script and shell files are never taken from the HTTP cache. No rules change.
