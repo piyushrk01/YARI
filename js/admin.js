@@ -86,6 +86,42 @@ function adminSessionFresh() {
     && Date.now() - adminLastActivity < ADMIN_IDLE_MS;
 }
 
+// v3.0.7: phone par panel fail ho to sirf "Something went
+// wrong" se asal wajah kabhi pata nahi chalti thi. Ab har
+// admin error ke saath stage + code dikhta hai (import /
+// reauth / render / data / listener), aur data fail hone par
+// bhi panel ka shell khula rehta hai — poori screen generic
+// error par nahi atkti.
+export function adminErrorCode(err, stage) {
+  return `${stage}: ${err?.code || err?.name || "unknown"}`;
+}
+function adminErrorHTML(err, stage) {
+  return `<div class="form-error">${esc(friendlyError(err))}`
+    + `<br><small>${esc(adminErrorCode(err, stage))}</small></div>`;
+}
+// Panel render hi fail ho jaye to fallback shell: heading,
+// version, asal error code, retry + refresh. Retry par poora
+// renderAdmin dobara chalta hai (unlock ho chuka ho to seedha
+// panel, warna lock screen).
+export function renderAdminFallback(el, err, stage = "render") {
+  const target = el?.isConnected ? el
+    : (document.getElementById("view") || el);
+  if (!target) return;
+  target.innerHTML = `
+    <div class="greeting">${icon("shield")} ${t("Admin Panel")}</div>
+    ${adminErrorHTML(err, stage)}
+    <button type="button" class="btn btn-primary btn-block" data-admin-fallback-retry style="min-height:52px;margin-top:12px">${t("Dobara try karo")}</button>
+    <button type="button" class="btn btn-ghost btn-block" data-admin-fallback-refresh style="min-height:52px;margin-top:10px">${t("Refresh karo")}</button>
+    <p class="muted" style="text-align:center;font-size:12px;margin-top:14px">YARI v${esc(APP_VERSION)}</p>`;
+  const retry = $("[data-admin-fallback-retry]", target);
+  if (retry) retry.onclick = () => {
+    try { renderAdmin(target); }
+    catch (e) { renderAdminFallback(target, e, "render"); }
+  };
+  const refresh = $("[data-admin-fallback-refresh]", target);
+  if (refresh) refresh.onclick = () => location.reload();
+}
+
 // Logout/account badalte hi lock; idle rehne par bhi lock aur
 // panel khula ho to lock screen wapas.
 function watchAdminLock() {
@@ -169,8 +205,15 @@ async function ensureAdminUnlock(el) {
     adminUnlockedUid = (auth.currentUser || user).uid;
     adminUnlockedAt = Date.now();
     adminLastActivity = Date.now();
-    renderAdmin(el.isConnected ? el
-      : (document.getElementById("view") || el));
+    // v3.0.7: password sahi hone ke baad panel render fail ho
+    // to pehle wo galti reauth wale catch me jaakar "password
+    // galat / something went wrong" ban jati thi aur baaki
+    // email candidates bhi try hote the. Ab unlock pakka,
+    // render fail par fallback panel asal code ke saath.
+    const target = el.isConnected ? el
+      : (document.getElementById("view") || el);
+    try { renderAdmin(target); }
+    catch (e) { renderAdminFallback(target, e, "render"); }
   };
   let unlocking = false;
   const unlockWithPassword = async () => {
@@ -206,7 +249,7 @@ async function ensureAdminUnlock(el) {
           }
         }
       }
-      err(friendlyError(lastErr), lastErr?.code || "");
+      err(friendlyError(lastErr), adminErrorCode(lastErr, "reauth"));
     } finally {
       unlocking = false;
       const b2 = $("[data-admin-unlock]", liveEl());
@@ -231,7 +274,7 @@ async function ensureAdminUnlock(el) {
       if (user.email) provider.setCustomParameters({ login_hint: user.email });
       await reauthenticateWithPopup(auth.currentUser || user, provider);
       done();
-    } catch (e) { err(friendlyError(e), e?.code || ""); gbtn.disabled = false; }
+    } catch (e) { err(friendlyError(e), adminErrorCode(e, "reauth-google")); gbtn.disabled = false; }
   };
   return false;
 }
@@ -347,10 +390,24 @@ export function renderAdmin(el) {
   el._adminSwitchTab = switchTab;
   loadStats(el);
   const body = $("[data-admin-body]", el);
-  ({ users: renderUsers, powers: renderPowers, reports: renderReports, announce: renderAnnounce,
-     chats: renderAllChats, posts: renderAllPosts, stories: renderAllStories,
-     verify: renderVerify, storage: renderStorage,
-  }[tab] || renderUsers)(body);
+  // v3.0.7: tab ka data/render fail ho (sync throw ya async
+  // rejection) to pehle unhandled rejection se sirf generic
+  // toast aata tha. Ab panel shell + tabs khule rehte hain,
+  // body me asal stage/code + retry dikhta hai.
+  const showTabError = (err) => {
+    if (!body?.isConnected) return;
+    body.innerHTML = `${adminErrorHTML(err, `data-${tab}`)}
+      <button type="button" class="btn btn-ghost btn-block" data-admin-tab-retry style="margin-top:10px">${t("Dobara try karo")}</button>`;
+    const r = $("[data-admin-tab-retry]", body);
+    if (r) r.onclick = () => renderAdmin(el);
+  };
+  try {
+    const p = ({ users: renderUsers, powers: renderPowers, reports: renderReports, announce: renderAnnounce,
+       chats: renderAllChats, posts: renderAllPosts, stories: renderAllStories,
+       verify: renderVerify, storage: renderStorage,
+    }[tab] || renderUsers)(body);
+    if (p?.catch) p.catch(showTabError);
+  } catch (err) { showTabError(err); }
 }
 
 async function loadStats(el) {
@@ -384,7 +441,7 @@ async function loadStats(el) {
       (el._adminSwitchTab || ((id) => { tab = id; renderAdmin(el); }))(b.dataset.adminStat));
   } catch (err) {
     if (holder?.isConnected) {
-      holder.innerHTML = `<div class="card muted">${esc(t("Ginti load nahi hui: {error}", { error: friendlyError(err) }))}</div>`;
+      holder.innerHTML = `<div class="card muted">${esc(t("Ginti load nahi hui: {error}", { error: friendlyError(err) }))}<br><small>${esc(adminErrorCode(err, "data-stats"))}</small></div>`;
     }
   }
 }
@@ -731,7 +788,7 @@ async function openUserPosts(uid) {
   } catch (err) {
     const holder = $("[data-up-list]", root);
     if (holder) {
-      holder.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>
+      holder.innerHTML = `${adminErrorHTML(err, "data")}
         <button class="btn btn-ghost btn-block" data-up-retry style="margin-top:10px">${t("Dobara try karo")}</button>`;
       $("[data-up-retry]", holder).onclick = () => { close(); openUserPosts(uid); };
     }
@@ -832,7 +889,7 @@ async function renderReports(body) {
       } catch (err) { toast(friendlyError(err), true); }
     });
   } catch (err) {
-    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    body.innerHTML = adminErrorHTML(err, "data");
   }
 }
 
@@ -888,7 +945,7 @@ async function renderAnnounce(body) {
       } catch (err) { toast(friendlyError(err), true); }
     });
   } catch (err) {
-    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    body.innerHTML = adminErrorHTML(err, "data");
   }
 }
 
@@ -941,7 +998,7 @@ async function renderAllChats(body) {
     $$("[data-admin-conv]", body).forEach((b) =>
       b.onclick = () => openAdminConv(b.dataset.adminConv));
   } catch (err) {
-    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    body.innerHTML = adminErrorHTML(err, "data");
   }
 }
 
@@ -1020,7 +1077,7 @@ async function openAdminConv(convId) {
   } catch (err) {
     const holder = $("[data-ac-msgs]", root);
     if (holder) {
-      holder.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>
+      holder.innerHTML = `${adminErrorHTML(err, "data")}
         <button class="btn btn-ghost btn-block" data-ac-retry style="margin-top:10px">${t("Dobara try karo")}</button>`;
       $("[data-ac-retry]", holder).onclick = () => { close(); openAdminConv(convId); };
     }
@@ -1109,7 +1166,7 @@ async function renderAllPosts(body) {
       } catch (err) { toast(friendlyError(err), true); }
     });
   } catch (err) {
-    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    body.innerHTML = adminErrorHTML(err, "data");
   }
 }
 
@@ -1159,7 +1216,7 @@ async function renderAllStories(body) {
       } catch (err) { toast(friendlyError(err), true); }
     });
   } catch (err) {
-    body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    body.innerHTML = adminErrorHTML(err, "data");
   }
 }
 
@@ -1271,7 +1328,7 @@ async function renderStorage(body) {
     };
   } catch (err) {
     if (body.isConnected) {
-      body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      body.innerHTML = adminErrorHTML(err, "data");
     }
   }
 }
@@ -1370,7 +1427,7 @@ async function renderVerify(body) {
     });
   } catch (err) {
     if (body.isConnected) {
-      body.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      body.innerHTML = adminErrorHTML(err, "data");
     }
   }
 }
@@ -1536,7 +1593,7 @@ async function renderPowers(body) {
         : `<div class="empty">${t("Abhi koi action log nahi hai.")}</div>`;
     } catch (err) {
       $("[data-audit-list]", root).innerHTML =
-        `<div class="form-error">${esc(friendlyError(err))}</div>`;
+        adminErrorHTML(err, "data");
     }
   });
 }

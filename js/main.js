@@ -68,7 +68,7 @@ function loadAdminModule() {
       // Phone par purana HTTP/SW cache kabhi-kabhi aadha-purana
       // module de deta tha aur panel sirf generic error dikhata
       // tha. Ek baar version-wala fresh import khud try karo.
-      .catch(() => import("./admin.js?v=3.0.6"))
+      .catch(() => import("./admin.js?v=3.0.7"))
       .catch((err) => {
         adminModule = null; // offline fail ho to dobara koshish ho sake
         throw err;
@@ -78,16 +78,31 @@ function loadAdminModule() {
 }
 function renderAdminView(el) {
   el.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
+  // v3.0.7: import fail aur render fail alag stage ke saath
+  // dikhao. Pehle dono ek hi generic "Something went wrong"
+  // ban jate the — phone par asal wajah kabhi dikhti hi nahi
+  // thi. Module aa gaya ho to usi ka fallback panel khulta
+  // hai; import hi fail ho to yahin shell + code + retry.
+  let stage = "import";
   loadAdminModule()
-    .then((m) => { if (state.view === "admin" && el.isConnected) m.renderAdmin(el); })
+    .then((m) => {
+      if (state.view !== "admin" || !el.isConnected) return;
+      stage = "render";
+      try { m.renderAdmin(el); }
+      catch (err) { m.renderAdminFallback(el, err, stage); }
+    })
     .catch((err) => {
       if (state.view !== "admin" || !el.isConnected) return;
-      el.innerHTML = `<div class="empty">
-        <div class="form-error">${esc(friendlyError(err))}</div>
-        <button type="button" class="btn btn-ghost btn-sm" data-admin-retry>${t("Dobara try karo")}</button>
-      </div>`;
+      const code = `${stage}: ${err?.code || err?.name || "unknown"}`;
+      el.innerHTML = `
+        <div class="greeting">${icon("shield")} ${t("Admin Panel")}</div>
+        <div class="form-error">${esc(friendlyError(err))}<br><small>${esc(code)}</small></div>
+        <button type="button" class="btn btn-primary btn-block" data-admin-retry style="min-height:52px;margin-top:12px">${t("Dobara try karo")}</button>
+        <button type="button" class="btn btn-ghost btn-block" data-admin-refresh style="min-height:52px;margin-top:10px">${t("Refresh karo")}</button>`;
       const retry = $("[data-admin-retry]", el);
       if (retry) retry.onclick = () => renderAdminView(el);
+      const refresh = $("[data-admin-refresh]", el);
+      if (refresh) refresh.onclick = () => location.reload();
     });
 }
 
@@ -366,7 +381,7 @@ export function startApp() {
     try {
       await subscribeAll(user.uid);
     } catch (err) {
-      toast(friendlyError(err), true);
+      toast(`${friendlyError(err)} (listener: ${err?.code || err?.name || "unknown"})`, true);
       showAuth();
     }
     hideSplash();
@@ -662,7 +677,9 @@ function subscribeAll(uid) {
       const code = err?.code || "unknown";
       if (listenerErrorToasted.has(code)) return;
       listenerErrorToasted.add(code);
-      toast(friendlyError(err), true);
+      // v3.0.7: listener fail ka code bhi dikhao — sirf generic
+      // message se phone wali dikkat kabhi pakdi nahi gayi.
+      toast(`${friendlyError(err)} (listener: ${code})`, true);
     };
     // Listener error par Firestore us listener ko hamesha ke liye band
     // kar deta hai — phir friend request/message bina refresh ke
