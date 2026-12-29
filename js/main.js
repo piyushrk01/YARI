@@ -1683,8 +1683,7 @@ function buildShell() {
   shellBuilt = true;
   $("#app-header").innerHTML = `
     <button type="button" class="brand brand-btn" data-header-logo aria-label="YARI"><span class="brand-word">YARI</span></button>
-    <div class="header-spacer"></div>
-    <button class="icon-btn" data-header-search>${icon("search")}</button>
+    <button class="header-search" data-header-search>${icon("search")}<span data-header-search-label></span></button>
     <button class="icon-btn hidden" data-header-admin>${icon("shield")}</button>
     <button class="icon-btn" data-header-settings>${icon("settings")}</button>
     <button class="icon-btn" data-header-notifs>
@@ -1746,6 +1745,10 @@ function renderShell() {
   };
   setLabel("[data-header-logo]", t("Refresh karo"));
   setLabel("[data-header-search]", t("Search karo"));
+  const searchLabel = document.querySelector("[data-header-search-label]");
+  if (searchLabel && searchLabel.textContent !== t("Search karo")) {
+    searchLabel.textContent = t("Search karo");
+  }
   setLabel("[data-header-admin]", t("Admin Panel"));
   setLabel("[data-header-settings]", t("Settings"));
   setLabel("[data-header-notifs]", t("Notifications"));
