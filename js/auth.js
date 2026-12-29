@@ -640,7 +640,9 @@ export async function resetPassword(email) {
   data[key] = entry;
   writeGuard(data);
   try {
-    await sendPasswordResetEmail(auth, clean);
+    await sendPasswordResetEmail(auth, clean, {
+      url: `${location.origin}${location.pathname}`, handleCodeInApp: false,
+    });
   } catch (err) {
     // Account hai ya nahi, ye leak mat karo: user-not-found par
     // bhi wahi generic safalta wala message dikhega (caller).
@@ -1025,7 +1027,9 @@ export async function sendVerificationEmail() {
   }
   if (st.verified) return { alreadyVerified: true, email: st.email };
   try {
-    await sendEmailVerification(user);
+    await sendEmailVerification(user, {
+      url: `${location.origin}${location.pathname}`, handleCodeInApp: false,
+    });
   } catch (err) {
     if (err?.code === "auth/too-many-requests") {
       throw new Error(t("Verification email pehle hi bheja ja chuka hai. Inbox/spam check karo, ya kuch der ruk kar phir try karo."));
@@ -1039,7 +1043,9 @@ export async function sendVerificationEmail() {
 async function trySendVerificationEmail(user) {
   try {
     if (user && !isSyntheticEmail(user.email) && !user.emailVerified) {
-      await sendEmailVerification(user);
+      await sendEmailVerification(user, {
+      url: `${location.origin}${location.pathname}`, handleCodeInApp: false,
+    });
     }
   } catch (_) { /* Settings se dobara bheja ja sakta hai */ }
 }

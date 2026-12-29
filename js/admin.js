@@ -26,6 +26,31 @@ import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 import { sweepExpiredStories, isStoryExpired } from "./social.js";
 import { originalDownloadUrl } from "./media.js";
 import { buildSearchGrams, isReservedUsername } from "./auth.js";
+import { queueImportantEmail, sendPendingEmails, emailSenderConfigured } from "./email.js";
+
+// Sirf important account events par professional YARI email.
+// Routine actions (like/message/announcement/pin) email nahi bhejte.
+async function emailUser(uid, type, detail = "", dedupeKey = "") {
+  try {
+    const p = state.users.get(uid) || {};
+    let email = p.email || "";
+    if (!email) {
+      const snap = await getDoc(doc(db, "users", uid, "private", "state"));
+      email = snap.exists() ? (snap.data().email || "") : "";
+    }
+    const r = await queueImportantEmail({ uid, email, name: p.name,
+      username: p.username, type, detail, dedupeKey });
+    if (r.status === "sent") toast(t("YARI ki taraf se email bhej diya gaya."));
+    else if (r.status === "pending_setup" || r.status === "queued")
+      toast(t("Email queue ho gaya hai. Sender setup complete hote hi bhej diya jayega."));
+    else if (r.status === "failed")
+      toast(t("Email abhi nahi gaya. Powers tab se dobara bhej sakte ho."), true);
+    return r;
+  } catch (_) {
+    toast(t("Email queue nahi ho paya. Powers tab se dobara try karo."), true);
+    return { status: "failed" };
+  }
+}
 
 // Admin sab kuch download kar sakta hai — lekin SIRF is panel se.
 // Normal UI (feed/story/chat) me admin ko koi khaas button nahi
@@ -522,6 +547,9 @@ function openAdminUser(uid) {
       <span class="muted small">${t("User dekh payega lekin kuch bhej/post nahi payega.")}</span></span></button>
     <button class="setting-row" data-a="reset-pass">${icon("mail")}
       <span class="grow"><b>${t("Password reset email bhejo")}</b></span></button>
+    <button class="setting-row" data-a="custom-email">${icon("mail")}
+      <span class="grow"><b>${t("YARI ki taraf se email likho")}</b><br>
+      <span class="muted small">${t("Professional email jayega; bhejnewale ka naam sirf YARI dikhega.")}</span></span></button>
     <button class="setting-row" data-a="username">${icon("edit")}
       <span class="grow"><b>${t("Username badlo")}</b></span></button>
     <button class="setting-row" data-a="export">${icon("download")}
@@ -582,6 +610,8 @@ function openAdminUser(uid) {
       await updateDoc(doc(db, "users", uid), { banned: banning });
       await logAdmin(banning ? "ban" : "unban", p.username || uid);
       toast(banning ? t("User restrict ho gaya.") : t("Restriction hat gayi."));
+      await emailUser(uid, banning ? "account_restricted" : "restriction_removed",
+        "", `${banning ? "restricted" : "unrestricted"}:${uid}:${Date.now()}`);
       close();
     } catch (err) { toast(friendlyError(err), true); }
   };
@@ -616,13 +646,45 @@ function openAdminUser(uid) {
     try {
       await updateDoc(doc(db, "users", uid), { frozen: !p.frozen });
       await logAdmin(p.frozen ? "unfreeze" : "freeze", p.username || uid);
-      toast(t("Setting save ho gayi.")); close();
+      toast(t("Setting save ho gayi."));
+      await emailUser(uid, p.frozen ? "restriction_removed" : "account_frozen",
+        "", `${p.frozen ? "unfrozen" : "frozen"}:${uid}:${Date.now()}`);
+      close();
     } catch (err) { toast(friendlyError(err), true); }
+  });
+  act("custom-email", async () => {
+    if (!p.email) { toast(t("Is user ka email nahi hai."), true); return; }
+    const { root: r2, close: c2 } = openModal(`
+      <div class="modal-title">${icon("mail")} ${t("YARI ki taraf se email likho")}</div>
+      <p class="muted small" style="line-height:1.55">${t("Sirf zaroori baat par email bhejo. Bhejnewale ka naam sirf YARI dikhega.")}</p>
+      <div class="field"><label>${t("Subject")}</label>
+        <input class="input" data-email-subject maxlength="140" placeholder="${esc(t("Email ka subject"))}" /></div>
+      <div class="field"><label>${t("Message")}</label>
+        <textarea class="input" data-email-body maxlength="3000" rows="7" placeholder="${esc(t("Apna message yahan likho…"))}"></textarea></div>
+      <button class="btn btn-primary btn-block" data-email-send>${t("Email bhejo")}</button>
+      <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+    $("[data-email-send]", r2).onclick = async (e) => {
+      const subject = $("[data-email-subject]", r2).value.trim();
+      const body = $("[data-email-body]", r2).value.trim();
+      if (!subject || !body) { toast(t("Subject aur message dono likho."), true); return; }
+      e.target.disabled = true;
+      try {
+        const r = await queueImportantEmail({ uid, email: p.email, name: p.name,
+          username: p.username, type: "custom", subject, body,
+          dedupeKey: `custom:${uid}:${Date.now()}` });
+        await logAdmin("custom-email", p.username || uid);
+        toast(r.status === "sent" ? t("YARI ki taraf se email bhej diya gaya.")
+          : t("Email queue ho gaya hai. Sender setup complete hote hi bhej diya jayega."));
+        c2();
+      } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
+    };
   });
   act("reset-pass", async () => {
     if (!p.email) { toast(t("Is user ka email nahi hai."), true); return; }
     try {
-      await sendPasswordResetEmail(auth, p.email);
+      await sendPasswordResetEmail(auth, p.email, {
+        url: `${location.origin}${location.pathname}`, handleCodeInApp: false,
+      });
       await logAdmin("password-reset", p.username || uid);
       toast(t("Password reset email bhej diya."));
     } catch (err) { toast(friendlyError(err), true); }
@@ -779,9 +841,12 @@ async function openUserPosts(uid) {
     $$("[data-del-post]", holder).forEach((b) => b.onclick = async () => {
       if (!(await confirmModal(t("Post delete karo?"), t("Ye post sabke liye hat jayegi."), t("Delete karo")))) return;
       try {
+        const removedPost = posts.find((x) => x.id === b.dataset.delPost);
         await deleteDoc(doc(db, "posts", b.dataset.delPost));
         bust("posts");
         toast(t("Post delete ho gayi."));
+        await emailUser(uid, "post_removed", removedPost?.text || "",
+          `post-removed:${b.dataset.delPost}`);
         close(); openUserPosts(uid);
       } catch (err) { toast(friendlyError(err), true); }
     });
@@ -864,6 +929,8 @@ async function renderReports(body) {
         if (r.targetType === "post") {
           await deleteDoc(doc(db, "posts", r.targetId));
           bust("posts");
+          if (r.targetAuthorId) await emailUser(r.targetAuthorId,
+            "post_removed", r.preview || "", `post-removed:${r.targetId}`);
         } else if (r.targetType === "story") {
           await deleteDoc(doc(db, "stories", r.targetId));
           bust("stories");
@@ -886,6 +953,8 @@ async function renderReports(body) {
       try {
         await updateDoc(doc(db, "users", uid), { banned: true });
         toast(t("User restrict ho gaya."));
+        await emailUser(uid, "account_restricted", "",
+          `restricted:${uid}:${Date.now()}`);
       } catch (err) { toast(friendlyError(err), true); }
     });
   } catch (err) {
@@ -1159,9 +1228,13 @@ async function renderAllPosts(body) {
     $$("[data-admin-del-post]", body).forEach((b) => b.onclick = async () => {
       if (!(await confirmModal(t("Post delete karo?"), t("Ye post sabke liye hat jayegi."), t("Delete karo")))) return;
       try {
+        const removedPost = cache.posts.find((x) => x.id === b.dataset.adminDelPost);
         await deleteDoc(doc(db, "posts", b.dataset.adminDelPost));
         bust("posts");
         toast(t("Post delete ho gayi."));
+        if (removedPost?.authorId) await emailUser(removedPost.authorId,
+          "post_removed", removedPost.text || "",
+          `post-removed:${b.dataset.adminDelPost}`);
         renderAdmin(body.closest("#view"));
       } catch (err) { toast(friendlyError(err), true); }
     });
@@ -1393,6 +1466,8 @@ async function renderVerify(body) {
           { status: "approved", reviewedAt: serverTimestamp() });
         await batch.commit();
         toast(t("Blue tick approve ho gaya!"));
+        await emailUser(uid, "blue_tick_approved", "",
+          `blue-tick-approved:${uid}:${Date.now()}`);
         refresh();
       } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
     });
@@ -1422,6 +1497,8 @@ async function renderVerify(body) {
           { status: "rejected", reviewedAt: serverTimestamp() });
         await batch.commit();
         toast(t("Blue tick hat gaya."));
+        await emailUser(uid, "blue_tick_removed", "",
+          `blue-tick-removed:${uid}:${Date.now()}`);
         refresh();
       } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
     });
@@ -1465,6 +1542,11 @@ async function renderPowers(body) {
     <button class="setting-row" data-pw="audit">${icon("info")}
       <span class="grow"><b>${t("Admin audit log")}</b><br>
       <span class="muted small">${t("Panel se kiye gaye bade actions ki list.")}</span></span></button>
+    <button class="setting-row" data-pw="emails">${icon("mail")}
+      <span class="grow"><b>${t("Pending YARI emails bhejo")}</b><br>
+      <span class="muted small">${emailSenderConfigured()
+        ? t("Sender ready hai. Queue me bache important emails bhej diye jayenge.")
+        : t("Sender setup baki hai; important emails surakshit queue me hain.")}</span></span></button>
     <button class="setting-row" data-pw="lock">${icon("lock")}
       <span class="grow"><b>${t("Panel abhi lock karo")}</b></span></button>
     <div class="section-title">${t("Inactive users (30 din se nahi aaye)")}: ${inactive.length}</div>
@@ -1477,6 +1559,14 @@ async function renderPowers(body) {
   $$("[data-pw-user]", body).forEach((b) =>
     b.onclick = () => openAdminUser(b.dataset.pwUser));
   const on = (id, fn) => { const b = body.querySelector(`[data-pw="${id}"]`); if (b) b.onclick = fn; };
+  on("emails", async () => {
+    if (!emailSenderConfigured()) {
+      toast(t("Email sender setup baki hai. Queue wale emails setup ke baad bheje jayenge."), true);
+      return;
+    }
+    const r = await sendPendingEmails();
+    toast(t("{count} email bhej diye gaye.", { count: r.sent }));
+  });
   on("lock", () => { lockAdminPanel(); renderAdmin(body.closest("#view") || body.parentElement); });
   on("maintenance", async () => {
     try {

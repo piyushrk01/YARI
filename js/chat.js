@@ -36,7 +36,6 @@ import {
 // me edit nahi ho raha) — isliye ye teen icon yahin local SVG hain.
 const CHAT_ICON_PATHS = {
   attach: '<path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
-  emoji: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 };
 const chatIcon = (name) =>
@@ -956,7 +955,7 @@ export async function openChatRoom(convId, opts = {}) {
     serverSearch: null, searchTimer: null, searchToken: 0,
     editingId: null, actionId: null, search: "", typingUsers: [],
     typingTimer: null, lastTypingSent: 0,
-    selected: new Set(), unreadBelow: 0, emojiOpen: false,
+    selected: new Set(), unreadBelow: 0,
   };
   // Chat room ek history layer hai: phone back dabane par chat
   // band hokar chat list aayegi, app band nahi hogi.
@@ -1066,7 +1065,6 @@ function drawRoomShell() {
     <button class="scroll-down-btn hidden" data-scroll-down aria-label="${esc(t("Neeche jao"))}">${icon("back")}<span class="scroll-unread hidden" data-scroll-unread></span></button>
     <div class="typing-line" data-typing></div>
     <div data-select-bar></div>
-    <div class="emoji-panel hidden" data-emoji-panel></div>
     <div data-context-bar></div>
     <div data-upload></div>
     <div class="composer-bar" data-composer>
@@ -1076,7 +1074,6 @@ function drawRoomShell() {
         <span class="composer-tools" data-composer-tools>
           <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo ya file bhejo"))}" title="${esc(t("Photo ya file bhejo"))}">${chatIcon("attach")}</button>
           <button class="icon-btn composer-icon" data-photo aria-label="${esc(t("Gallery se photo choose karo"))}" title="${esc(t("Gallery se photo choose karo"))}">${icon("image")}</button>
-          <button class="icon-btn composer-icon" data-emoji aria-label="${esc(t("Emoji"))}" title="${esc(t("Emoji"))}" aria-expanded="false">${chatIcon("emoji")}</button>
         </span>
       </div>
       <button class="send-btn hidden" data-send aria-label="${esc(t("Bhejo"))}">${icon("send")}</button>
@@ -1137,7 +1134,6 @@ function drawRoomShell() {
     pickChatFiles("image/*", false, "environment");
   $("[data-photo]", el).onclick = () => pickChatFiles("image/*", true);
   bindMessageGestures($("[data-messages]", el));
-  $("[data-emoji]", el).onclick = () => toggleEmojiPanel();
 
   const input = $("[data-input]", el);
   bindMentionInput(input, { allowedUids: () => currentConv()?.members || [] });
@@ -1747,31 +1743,6 @@ function updateScrollDownBtn() {
     badge.textContent = room.unreadBelow > 99 ? "99+" : String(room.unreadBelow || "");
     badge.classList.toggle("hidden", !room.unreadBelow);
   }
-}
-
-const EMOJI_PANEL = ["😀","😂","🥰","😍","😘","😎","🤔","😴","😭","😡","🥳","😇","🙏","👍","👎","👏","🔥","❤️","💔","✨","🎉","👀","💯","🫡","🤝","🌹","☕","🍕","⚽","🎵","📸","💬"];
-function toggleEmojiPanel(force) {
-  const el = $("#chat-room");
-  const panel = $("[data-emoji-panel]", el);
-  if (!panel || !room) return;
-  room.emojiOpen = force !== undefined ? force : !room.emojiOpen;
-  panel.classList.toggle("hidden", !room.emojiOpen);
-  $("[data-emoji]", el)?.setAttribute("aria-expanded", String(room.emojiOpen));
-  if (!room.emojiOpen) return;
-  panel.innerHTML = EMOJI_PANEL.map((e) =>
-    `<button type="button" class="emoji-cell" data-emoji-insert="${e}" aria-label="${e}">${e}</button>`).join("");
-  $$("[data-emoji-insert]", panel).forEach((b) => {
-    b.onclick = () => {
-      const input = $("[data-input]", el);
-      const start = input.selectionStart ?? input.value.length;
-      input.value = input.value.slice(0, start) + b.dataset.emojiInsert
-        + input.value.slice(input.selectionEnd ?? start);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus();
-      const pos = start + b.dataset.emojiInsert.length;
-      try { input.setSelectionRange(pos, pos); } catch (_) {}
-    };
-  });
 }
 
 // Message menu: upar floating reaction bar, neeche saaf action
