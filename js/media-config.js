@@ -15,7 +15,7 @@
 //
 // Note: cloud name aur unsigned preset naam secret nahi hote —
 // ye browser me dikhte hi hain. Asli suraksha preset ki settings
-// (folder, size limit, formats) se aati hai, README me bataya hai.
+// (folder, formats) se aati hai, README me bataya hai.
 // ============================================================
 
 export const CLOUDINARY_CLOUD_NAME = "t2iwpfad";
