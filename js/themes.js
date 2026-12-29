@@ -1,4 +1,4 @@
-// YARI — themes (9: 7 dark + 2 light, AMOLED Black + Glass + Flow bhi).
+// YARI — themes (10: 8 dark + 2 light, AMOLED Black + Glass + Flow bhi).
 // Theme CSS variables se lagta hai (css/styles.css me har theme ke
 // variables hain). Choice settings.js se save hoti hai (device +
 // account), taaki dusre phone par login karne par bhi wahi theme
@@ -31,6 +31,9 @@ export const THEMES = [
     swatch: ["#101827", "#38bdf8", "#a78bfa"] },
   { id: "flow", name: "Flow", hindi: "Behte hue rang", dark: true,
     swatch: ["#12081f", "#ec4899", "#22d3ee"] },
+  // Royal Gold: sirf blue tick walon ke liye (v2.0.0).
+  { id: "royal", name: "Royal Gold", hindi: "Sunehra shahi, sirf blue tick", dark: true, verifiedOnly: true,
+    swatch: ["#0d0a04", "#d4af37", "#f5d76e"] },
 ];
 
 const IDS = new Set(THEMES.map((t) => t.id));

@@ -26,6 +26,7 @@ import {
   localizedLastMessage, isBlockedDM,
 } from "./chat.js";
 import { openUserProfile } from "./friends.js";
+import { savePrivateState } from "./private-state.js";
 import { t } from "./i18n.js";
 
 const audience = () => [state.user.uid, ...state.friends];
@@ -40,7 +41,7 @@ const audience = () => [state.user.uid, ...state.friends];
 const DAY_MS = 24 * 3600 * 1000;
 const STORY_IMAGE_MS = 7000;
 const STORY_TEXT_MS = 5000;
-const STORY_VIDEO_MAX_MS = STORY_LIMITS.videoSeconds * 1000;
+const STORY_VIDEO_MAX_MS = 30 * 1000; // blue tick story 30s tak (v2.0.0)
 
 // Story kab khatm hogi: expiresAt field se, purani stories me
 // createdAt + 24 ghante. Dono na hon (server time abhi aaya nahi)
@@ -148,7 +149,9 @@ export function storiesRowHTML() {
       <button class="story-plus-btn" data-story-add aria-label="${esc(t("Nayi story lagao"))}">+</button>
     </div>`;
   const others = [...byAuthor.entries()].filter(([uid]) => uid !== me);
-  others.sort((a, b) => toMillis(b[1].at(-1).createdAt) - toMillis(a[1].at(-1).createdAt));
+  others.sort((a, b) =>
+    ((b[1].some((x) => x.featured) ? 1 : 0) - (a[1].some((x) => x.featured) ? 1 : 0))
+    || toMillis(b[1].at(-1).createdAt) - toMillis(a[1].at(-1).createdAt));
   for (const [uid, list] of others) {
     const p = state.users.get(uid);
     const seen = list.every((s) => (s.viewers || []).includes(me));
@@ -256,9 +259,10 @@ async function checkStoryFile(file) {
   let duration = 0;
   if (kind === "video") {
     duration = await probeVideoSeconds(file);
-    if (duration > STORY_LIMITS.videoSeconds + 0.25) {
-      throw new Error(t("Story video max 10 second ki ho sakti hai — ye {sec} second ki hai. Chhoti si trim karke bhejo.", {
-        sec: Math.round(duration),
+    const maxSec = state.profile?.verified === true ? 30 : STORY_LIMITS.videoSeconds;
+    if (duration > maxSec + 0.25) {
+      throw new Error(t("Story video max {max} second ki ho sakti hai — ye {sec} second ki hai. Chhoti si trim karke bhejo.", {
+        max: maxSec, sec: Math.round(duration),
       }));
     }
   }
@@ -350,7 +354,7 @@ export function openStoryComposer() {
         audience: vis === "private" ? [state.user.uid] : audience(),
         viewers: [],
         createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(Date.now() + DAY_MS),
+        expiresAt: Timestamp.fromMillis(Date.now() + (state.profile?.verified === true ? 2 * DAY_MS : DAY_MS)),
       });
       close();
       toast(t("Story lag gayi! 24 ghante me khud hat jayegi."));
@@ -809,6 +813,9 @@ const defaultPostDownload = () =>
 // aam user ke liye ye pakki rok hai aur backend halka rehta hai.
 export const POST_LIMIT_WEEK = 10;
 export const VIDEO_POST_LIMIT_WEEK = 3;
+// Blue tick: double limit (20 post, 6 video) — v2.0.0 feature.
+export const postLimits = () => state.profile?.verified === true
+  ? { posts: 20, videos: 6 } : { posts: POST_LIMIT_WEEK, videos: VIDEO_POST_LIMIT_WEEK };
 const WEEK_MS = 7 * DAY_MS;
 
 // Pichhle 7 din ki apni posts (server se taaza ginti).
@@ -825,18 +832,19 @@ export async function myPostsThisWeek() {
 // saath kab phir post kar sakte ho (sabse purani post 7 din purani
 // hote hi jagah khulegi).
 export function postLimitCheck(weekPosts, isVideo) {
-  if (weekPosts.length >= POST_LIMIT_WEEK) {
+  const lim = postLimits();
+  if (weekPosts.length >= lim.posts) {
     const freeAt = toMillis(weekPosts[0].createdAt) + WEEK_MS;
     return { ok: false, message: t(
       "Is hafte ki {count} posts puri ho gayi hain. Agli post {when} ke baad kar sakte ho.",
-      { count: POST_LIMIT_WEEK, when: fmtExactDateTime(freeAt) }) };
+      { count: lim.posts, when: fmtExactDateTime(freeAt) }) };
   }
   const videos = weekPosts.filter((p) => p.mediaType === "video");
-  if (isVideo && videos.length >= VIDEO_POST_LIMIT_WEEK) {
+  if (isVideo && videos.length >= lim.videos) {
     const freeAt = toMillis(videos[0].createdAt) + WEEK_MS;
     return { ok: false, message: t(
       "Is hafte ki {count} video posts puri ho gayi hain. Agli video post {when} ke baad kar sakte ho — photo/text post abhi bhi kar sakte ho.",
-      { count: VIDEO_POST_LIMIT_WEEK, when: fmtExactDateTime(freeAt) }) };
+      { count: lim.videos, when: fmtExactDateTime(freeAt) }) };
   }
   return { ok: true };
 }
@@ -925,8 +933,8 @@ export function bindFeedComposer(root) {
       const videos = week.filter((p) => p.mediaType === "video").length;
       limitNote.textContent = t(
         "Is hafte {left}/{total} post bache hain (video {vleft}/{vtotal} bache).",
-        { left: Math.max(0, POST_LIMIT_WEEK - week.length), total: POST_LIMIT_WEEK,
-          vleft: Math.max(0, VIDEO_POST_LIMIT_WEEK - videos), vtotal: VIDEO_POST_LIMIT_WEEK });
+        { left: Math.max(0, postLimits().posts - week.length), total: postLimits().posts,
+          vleft: Math.max(0, postLimits().videos - videos), vtotal: postLimits().videos });
     }).catch(() => { limitNote.textContent = ""; });
   }
   composerVisibility = defaultPostVisibility();
@@ -1049,11 +1057,6 @@ function postHTML(post) {
     : post.mediaType === "video" && post.mediaUrl
       ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
       : "";
-  const downloadBtn = canDownloadPost(post)
-    ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}"
-         target="_blank" rel="noopener" download>${icon("download")}
-         ${t("Original download karo")}${post.fileSize ? ` (${esc(fmtSize(post.fileSize))})` : ""}</a>`
-    : "";
   return `
   <article class="post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
     <div class="post-head">
@@ -1063,18 +1066,18 @@ function postHTML(post) {
         <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
           · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
-      ${mine ? `<button class="icon-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>` : ""}
-      ${!mine ? `<button class="icon-btn" data-post-report="${esc(post.id)}" aria-label="${esc(t("Post report karo"))}">${icon("flag")}</button>` : ""}
+      <button class="icon-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>
     </div>
+    ${(post.adminPinned || post.featured) ? `<div class="post-pin-tag">${icon("pin")} ${post.adminPinned ? t("Admin ne pin ki hai") : t("Featured post")}</div>` : ""}
     ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : ""}
     ${media}
-    ${downloadBtn}
     <div class="post-actions">
       <button data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}">
         ${icon("heart")} ${post.hideCounts && !mine ? "" : ((post.likes || []).length || "")} ${t("Pasand")}</button>
       <button data-post-comments="${esc(post.id)}">
         ${icon("comment")} ${post.hideCounts && !mine ? "" : (post.commentCount || "")} ${t("Comment")}</button>
       <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Share")}</button>
+      <button data-post-save="${esc(post.id)}" class="${(state.profile?.savedPosts || []).includes(post.id) ? "liked" : ""}">${icon("bookmark")} ${t("Save")}</button>
     </div>
     <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
   </article>`;
@@ -1087,7 +1090,9 @@ export function feedHTML() {
   if (!state.posts.length) {
     return `<div class="empty"><b>${t("Feed khaali hai.")}</b><br>${t("Pehli post aap karo, ya doston ko YARI par bulao taaki unki posts yahan dikhein.")}<br><button class="btn btn-ghost btn-sm" data-qa="friends" style="margin-top:12px">${t("Dost dhundho")}</button></div>`;
   }
-  return state.posts.map(postHTML).join("");
+  const sorted = [...state.posts].sort((a, b) =>
+    ((b.adminPinned ? 2 : b.featured ? 1 : 0) - (a.adminPinned ? 2 : a.featured ? 1 : 0)));
+  return sorted.map(postHTML).join("");
 }
 
 const commentUnsubs = new Map();
@@ -1135,8 +1140,16 @@ export function openPostFromNotification(postId, openComments = false) {
 // nayi posts ka default (Settings) bhi ban jati hai — sheet me saaf
 // likha hai.
 function openPostMenu(post) {
+  const mine = post.authorId === state.user.uid;
+  const verified = state.profile?.verified === true;
+  const saved = (state.profile?.savedPosts || []).includes(post.id);
   const { root, close } = openModal(`
     <div class="modal-title">${icon("dots")} ${t("Post options")}</div>
+    ${canDownloadPost(post) ? `<a class="setting-row" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}" target="_blank" rel="noopener" download>${icon("download")}
+      <span class="grow"><b>${t("Original download karo")}</b>${post.fileSize ? `<br><span class="muted small">${esc(fmtSize(post.fileSize))}</span>` : ""}</span></a>` : ""}
+    <button class="setting-row" data-pm-save>${icon("bookmark")}
+      <span class="grow"><b>${saved ? t("Save hataya") : t("Post save karo")}</b></span></button>
+    ${mine ? `
     <button class="setting-row" data-pm-edit>${icon("edit")}
       <span class="grow"><b>${t("Post edit karo")}</b></span></button>
     <button class="setting-row" data-pm-vis>${icon("eye")}
@@ -1148,31 +1161,64 @@ function openPostMenu(post) {
     <button class="setting-row" data-pm-counts>${icon("eye")}
       <span class="grow"><b>${t("Like/comment count sabko dikhe?")}</b><br>
       <span class="muted small">${esc(t("Abhi: {name}", { name: post.hideCounts ? t("Chhupao") : t("Public") }))}</span></span></button>
+    ${verified ? `<button class="setting-row" data-pm-feature>${icon("star")}
+      <span class="grow"><b>${post.featured ? t("Featured hataya") : t("Featured post banao")}</b><br>
+      <span class="muted small">${t("Blue tick feature — feed me upar dikhegi")}</span></span></button>
+    <button class="setting-row" data-pm-pin-profile>${icon("pin")}
+      <span class="grow"><b>${state.profile?.pinnedPostId === post.id ? t("Profile pin hataya") : t("Profile par pin karo")}</b></span></button>` : ""}
     <button class="setting-row" data-pm-delete style="color:var(--danger)">${icon("trash")}
-      <span class="grow"><b>${t("Post delete karo")}</b></span></button>
+      <span class="grow"><b>${t("Post delete karo")}</b></span></button>` : `
+    <button class="setting-row" data-pm-report style="color:var(--danger)">${icon("flag")}
+      <span class="grow"><b>${t("Post report karo")}</b></span></button>`}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
-  $("[data-pm-counts]", root).onclick = async () => {
+  const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
+  on("[data-pm-save]", async () => { close(); await toggleSavePost(post); });
+  on("[data-pm-report]", () => { close(); openReportModal({
+    targetType: "post", targetId: post.id, targetAuthorId: post.authorId,
+    preview: post.text || `${post.mediaType} post` }); });
+  on("[data-pm-counts]", async () => {
     try {
       const next = !post.hideCounts;
       await updateDoc(doc(db, "posts", post.id), { hideCounts: next });
-      post.hideCounts = next;
-      close();
-      toast(t("Setting save ho gayi."));
-      state.refresh();
+      post.hideCounts = next; close(); toast(t("Setting save ho gayi.")); state.refresh();
     } catch (err) { toast(friendlyError(err), true); }
-  };
-  $("[data-pm-download]", root).onclick = () => { close(); openPostDownloadSheet(post); };
-  $("[data-pm-edit]", root).onclick = () => { close(); openPostEditSheet(post); };
-  $("[data-pm-vis]", root).onclick = () => { close(); openPostVisibilitySheet(post); };
-  $("[data-pm-delete]", root).onclick = async () => {
+  });
+  on("[data-pm-feature]", async () => {
+    try {
+      await updateDoc(doc(db, "posts", post.id), { featured: !post.featured });
+      post.featured = !post.featured; close(); toast(t("Setting save ho gayi.")); state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  });
+  on("[data-pm-pin-profile]", async () => {
+    try {
+      const next = state.profile?.pinnedPostId === post.id ? "" : post.id;
+      await updateDoc(doc(db, "users", state.user.uid), { pinnedPostId: next });
+      if (state.profile) state.profile.pinnedPostId = next;
+      close(); toast(t("Setting save ho gayi.")); state.refresh();
+    } catch (err) { toast(friendlyError(err), true); }
+  });
+  on("[data-pm-download]", () => { close(); openPostDownloadSheet(post); });
+  on("[data-pm-edit]", () => { close(); openPostEditSheet(post); });
+  on("[data-pm-vis]", () => { close(); openPostVisibilitySheet(post); });
+  on("[data-pm-delete]", async () => {
     if (!(await confirmModal(t("Post delete karo?"), t("Ye post doston ko bhi nahi dikhegi."), t("Delete karo")))) return;
     try {
       await deleteDoc(doc(db, "posts", post.id));
-      close();
-      toast(t("Post delete ho gayi."));
-      state.refresh();
+      close(); toast(t("Post delete ho gayi.")); state.refresh();
     } catch (err) { toast(friendlyError(err), true); }
-  };
+  });
+}
+
+export async function toggleSavePost(post) {
+  const cur = state.profile?.savedPosts || [];
+  const next = cur.includes(post.id)
+    ? cur.filter((id) => id !== post.id) : [post.id, ...cur].slice(0, 200);
+  try {
+    await savePrivateState(state.user.uid, { savedPosts: next });
+    if (state.profile) state.profile.savedPosts = next;
+    toast(next.includes(post.id) ? t("Post save ho gayi.") : t("Save hat gaya."));
+    state.refresh();
+  } catch (err) { toast(friendlyError(err), true); }
 }
 
 function openPostEditSheet(post) {
@@ -1328,6 +1374,10 @@ export function bindFeed(root) {
     if (post) openSharePost(post);
   });
   $$("[data-post-comments]", root).forEach((b) => b.onclick = () => toggleComments(b.dataset.postComments, root));
+  $$("[data-post-save]", root).forEach((b) => b.onclick = () => {
+    const post = state.posts.find((p) => p.id === b.dataset.postSave);
+    if (post) toggleSavePost(post);
+  });
 }
 
 function openSharePost(post) {

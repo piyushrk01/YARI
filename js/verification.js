@@ -13,8 +13,9 @@
 // admin ki pehchan kahin leak nahi hoti.
 
 import {
-  db, doc, getDoc, setDoc, serverTimestamp,
+  db, doc, getDoc, setDoc, updateDoc, serverTimestamp,
 } from "./firebase-init.js";
+import { getSettings, updateSettings } from "./settings.js";
 import {
   state, $, esc, toast, openModal, friendlyError, icon, toMillis,
   verifiedBadge, bindAutoGrow,
@@ -61,9 +62,44 @@ export async function openVerificationModal() {
   const paint = async () => {
     if (!body.isConnected) return;
     if (already) {
+      const accent = getSettings().appearance?.accentColor || "#7c3aed";
       body.innerHTML = `
         <div class="form-ok">${esc(p.name)}${verifiedBadge(p)}<br>
-        ${t("Aapke account par blue tick laga hai. Ye naam ke saath har jagah dikhta hai — profile, chats, feed aur search me.")}</div>`;
+        ${t("Aapke account par blue tick laga hai. Ye naam ke saath har jagah dikhta hai — profile, chats, feed aur search me.")}</div>
+        <div class="section-title">${t("Blue tick ke extra features")}</div>
+        <ul class="muted small" style="line-height:1.7;margin:0 0 14px;padding-left:18px">
+          <li>${t("Upar YARI ki jagah apna naam")}</li>
+          <li>${t("Chat wallpaper brightness slider (chat ke three-dot me)")}</li>
+          <li>${t("Hafte me 20 post, 6 video (double limit)")}</li>
+          <li>${t("Story video 30 second, story 48 ghante")}</li>
+          <li>${t("5 devices par login")}</li>
+          <li>${t("Royal Gold exclusive theme")}</li>
+          <li>${t("Profile par post pin + feed me Featured post")}</li>
+          <li>${t("Apna accent rang aur tick ka rang")}</li>
+        </ul>
+        <div class="field"><label>${t("Header me dikhne wala naam")}</label>
+          <input class="input" data-header-name maxlength="24" value="${esc(p.headerName || "")}" placeholder="YARI" />
+          <div class="hint">${t("Khaali chhodo to YARI dikhega.")}</div></div>
+        <div class="row" style="gap:14px">
+          <div class="field grow"><label>${t("Tick ka rang")}</label>
+            <input class="input" type="color" data-badge-color value="${/^#[0-9a-f]{6}$/i.test(p.badgeColor || "") ? p.badgeColor : "#1d9bf0"}" /></div>
+          <div class="field grow"><label>${t("Accent rang")}</label>
+            <input class="input" type="color" data-accent-color value="${esc(accent)}" /></div>
+        </div>
+        <button class="btn btn-primary btn-block" data-verified-save>${t("Save karo")}</button>`;
+      $("[data-verified-save]", body).onclick = async (e) => {
+        e.target.disabled = true;
+        try {
+          const headerName = $("[data-header-name]", body).value.trim().slice(0, 24);
+          const badgeColor = $("[data-badge-color]", body).value;
+          await updateDoc(doc(db, "users", state.user.uid), { headerName, badgeColor });
+          await updateSettings(state.user.uid, {
+            appearance: { accentColor: $("[data-accent-color]", body).value } });
+          if (state.profile) { state.profile.headerName = headerName; state.profile.badgeColor = badgeColor; }
+          toast(t("Setting save ho gayi."));
+          close(); state.refresh();
+        } catch (err) { toast(friendlyError(err), true); e.target.disabled = false; }
+      };
       return;
     }
     const req = await myVerificationRequest();

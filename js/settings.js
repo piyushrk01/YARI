@@ -72,6 +72,7 @@ export const DEFAULT_SETTINGS = {
   appearance: {
     wallpaper: "none", wallpaperUrl: "", font: "simple", fontSize: 1,
     glassAlpha: GLASS_ALPHA_DEFAULT,
+    wallpaperBrightness: 100, accentColor: "",
   },
   updatedAt: 0,
 };
@@ -110,6 +111,8 @@ function mergeSettings(base, patch) {
   out.appearance.fontSize = normalizeFontSize(out.appearance.fontSize);
   out.appearance.wallpaperUrl = String(out.appearance.wallpaperUrl || "");
   out.appearance.glassAlpha = normalizeGlassAlpha(out.appearance.glassAlpha);
+  out.appearance.wallpaperBrightness = Math.min(150, Math.max(40, Number(out.appearance.wallpaperBrightness) || 100));
+  out.appearance.accentColor = /^#[0-9a-f]{6}$/i.test(out.appearance.accentColor || "") ? out.appearance.accentColor : "";
   out.language = normalizeLanguage(out.language);
   out.theme = normalizeTheme(out.theme);
   out.updatedAt = Number(out.updatedAt) || 0;
