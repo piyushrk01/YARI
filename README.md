@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.4.1
+- **Current version:** 2.5.0
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1108,3 +1108,17 @@ ask the repository owner.
 - Reaction emoji taps now apply immediately with an optimistic chip.
 - Removed the large in-chat "Download original" button; download stays in the long-press menu, with a small icon on photo/video.
 - Larger header wordmark and a cleaner recording pill.
+
+## Version 2.5.0 notes
+
+- Error handling: raw SDK/browser errors no longer leak to the UI;
+  repeated/offline error popups are deduplicated; unhandled
+  promise rejections fixed across chat, feed, auth and updates.
+- Speed: non-English dictionaries are no longer precached (the
+  chosen one is cached on first use); profile/settings and other
+  non-first-screen modules lazy-load with idle prefetch; refresh
+  serves the cached shell immediately.
+- Chat polish: double-tap to react, smoother scroll with
+  auto-loading older messages, typing/seen refinements, voice
+  seek, grouped bubbles with theme-correct tails, media time
+  overlay, floating composer pill.

@@ -428,3 +428,10 @@ To add true Firebase Cloud Messaging push later:
 ## v2.4.1 notes
 
 - UI-only fixes (bubble contrast, reaction tap, download button, header size, recording bar). No rules change.
+
+## v2.5.0 notes
+
+- Error messages shown to users are mapped to friendly text; raw
+  SDK/browser error strings are not displayed. No rules change.
+- The admin module is never cached by the service worker and is
+  always fetched from the network.

@@ -22,14 +22,41 @@
   <link rel="preconnect" href="https://api.cloudinary.com" crossorigin />
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="dns-prefetch" href="https://identitytoolkit.googleapis.com" />
   <link rel="preload" as="image" href="icons/logo-mark.svg" />
+  <!-- Pacifico sirf brand naam ke liye; display=swap hai, isliye
+       font aane tak fallback dikhta hai, text rukta nahi. -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pacifico&display=swap" />
+  <!-- Pehli screen (login/Home/Chats) ka eager module graph:
+       browser inhe HTML padhte hi parallel laana shuru kar de,
+       import chain ke serial intezaar ke bina. Lazy module
+       (profile.js, admin.js, non-English dictionary) jaan-boojh
+       kar yahan NAHI hain — preload karne se lazy-load ka
+       fayda hi khatm ho jayega. i18n-en default language hai,
+       isliye preload hai; dusri language chuni ho to uski
+       dictionary app.js laata hai (SW runtime cache se). -->
   <link rel="modulepreload" href="js/app.js" />
   <link rel="modulepreload" href="js/main.js" />
   <link rel="modulepreload" href="js/core.js" />
   <link rel="modulepreload" href="js/i18n.js" />
+  <link rel="modulepreload" href="js/i18n-en.js" />
+  <link rel="modulepreload" href="js/auth.js" />
+  <link rel="modulepreload" href="js/chat.js" />
+  <link rel="modulepreload" href="js/social.js" />
+  <link rel="modulepreload" href="js/friends.js" />
+  <link rel="modulepreload" href="js/notifications.js" />
+  <link rel="modulepreload" href="js/appearance.js" />
+  <link rel="modulepreload" href="js/settings.js" />
+  <link rel="modulepreload" href="js/history.js" />
+  <link rel="modulepreload" href="js/devices.js" />
+  <link rel="modulepreload" href="js/media.js" />
+  <link rel="modulepreload" href="js/install.js" />
   <link rel="modulepreload" href="js/firebase-init.js" />
+  <link rel="modulepreload" href="js/firebase-config.js" />
+  <link rel="modulepreload" href="js/private-state.js" />
+  <link rel="modulepreload" href="js/safety.js" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js" crossorigin />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js" crossorigin />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js" crossorigin />

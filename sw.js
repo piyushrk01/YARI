@@ -1,7 +1,12 @@
 // YARI service worker — local-first cache:
 //   1) App shell (HTML/CSS/JS/icons) — offline bhi app khule.
+//      Refresh par cached shell turant milta hai (cache-first,
+//      network ka intezaar nahi); naya version sirf update
+//      banner ke Refresh se aata hai (neeche atomic update note).
 //   2) Firebase SDK ki public JS files (gstatic) — offline app boot ho.
 //   3) Dekhi hui photos (images) — dobara bina internet ke dikhein.
+//   4) Chuni hui non-English dictionary (runtime cache) —
+//      pehli baar network, uske baad offline/fast.
 // Kabhi cache NAHI hota:
 //   - Login/auth tokens aur Firebase API responses (private data ki
 //     zimmedari Firestore ke device cache ki hai, service worker ki nahi)
@@ -15,12 +20,24 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v37";
+const SHELL_CACHE = "yari-shell-v38";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
 const MEDIA_CACHE = "yari-media-v2";
-const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE];
+// Non-English dictionaries (hi/mai/bho/ru, kul ~643KB) shell
+// precache me NAHI hain (v2.5.0 speed): zyada-tar user English
+// (default) ya Hinglish (dictionary hi nahi) par hain, unke
+// phone par ye download hi kyun hon. Jo language chuni jaye,
+// uski dictionary pehli baar network se aakar is versioned
+// runtime cache me pad jati hai; dusri baar cache-first
+// (offline/fast) milti hai aur peeche-peeche taaza copy se
+// badal bhi jati hai, taaki naye anuvaad atke na rahein.
+// Dictionary purani/nayi shell se mix ho jaye to bhi surakshit
+// hai: na mile key par Hinglish text khud dikhta hai (i18n.js).
+// Format kabhi badle to is cache ka version badhao.
+const DICT_CACHE = "yari-i18n-v1";
+const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE, DICT_CACHE];
 const MEDIA_MAX_ENTRIES = 300; // isse zyada photos par sabse purani hat ti hai
 
 const SHELL = [
@@ -49,11 +66,10 @@ const SHELL = [
   // Normal user ke phone par admin code download hi nahi hota.
   "./js/private-state.js",
   "./js/i18n.js",
+  // Sirf English dictionary shell me hai (default language —
+  // pehla load bina intezaar sahi language me). hi/mai/bho/ru
+  // upar wale DICT_CACHE runtime cache se aati hain.
   "./js/i18n-en.js",
-  "./js/i18n-hi.js",
-  "./js/i18n-mai.js",
-  "./js/i18n-bho.js",
-  "./js/i18n-ru.js",
   "./js/settings.js",
   "./js/devices.js",
   "./js/install.js",
@@ -223,6 +239,38 @@ self.addEventListener("fetch", (event) => {
   // version.json kabhi cache mat karo — update check hamesha
   // taaza file se ho.
   if (url.pathname.endsWith("/version.json")) return;
+
+  // admin.js kabhi kisi cache me NAHI: shell me hai hi nahi, aur
+  // yahan saaf mana hai taaki aage koi runtime-cache niyam use
+  // galti se pakad na le. Hamesha seedha network se aayega.
+  if (url.pathname.endsWith("/js/admin.js")) return;
+
+  // Non-English dictionary: runtime cache-first. Cache me ho to
+  // turant wahi do (offline bhi chalegi) aur peeche network se
+  // taaza copy laakar cache badal do (agli baar nayi milegi).
+  // Cache me na ho to network se laakar cache me daal do.
+  // Dono fail (pehli baar + offline) to fetch error jayega —
+  // i18n.js use pakad kar Hinglish fallback dikhata hai, app
+  // rukti nahi.
+  if (/\/js\/i18n-(hi|mai|bho|ru)\.js$/.test(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(DICT_CACHE);
+      const cached = await cache.match(request, { ignoreSearch: true });
+      const refresh = fetch(request, { cache: "no-cache" })
+        .then(async (res) => {
+          if (res.ok) await cache.put(request, res.clone());
+          return res;
+        });
+      if (cached) {
+        // Taaza copy ka intezaar page ko nahi karana; lekin SW
+        // ko zinda rakho taaki cache sach me badal jaye.
+        event.waitUntil(refresh.catch(() => {}));
+        return cached;
+      }
+      return refresh;
+    })());
+    return;
+  }
 
   // #45 Atomic update: shell SIRF is version ke cache se chalta
   // hai. Pehle background revalidate har file ko alag-alag network
