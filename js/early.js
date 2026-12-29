@@ -29,11 +29,11 @@
         if (THEMES.indexOf(t) < 0) t = "amoled";
         document.documentElement.dataset.theme = t;
         var lang = localStorage.getItem("yari-language");
-        if (["en", "hi", "hinglish"].indexOf(lang) < 0) {
+        if (["en", "hi", "hinglish", "mai", "bho", "ru"].indexOf(lang) < 0) {
           try { lang = (JSON.parse(localStorage.getItem("yari-settings") || "{}") || {}).language; } catch (e2) {}
         }
-        if (["en", "hi", "hinglish"].indexOf(lang) < 0) lang = "en";
-        document.documentElement.lang = lang === "hi" ? "hi" : lang === "hinglish" ? "hi-Latn" : "en";
+        if (["en", "hi", "hinglish", "mai", "bho", "ru"].indexOf(lang) < 0) lang = "en";
+        document.documentElement.lang = lang === "hinglish" ? "hi-Latn" : lang;
         document.documentElement.dataset.lang = lang;
         // Saved wallpaper + font bhi pehle hi lagao (flash na aaye).
         var appearance = {};
@@ -88,7 +88,7 @@
 document.addEventListener("DOMContentLoaded", function () {
   // Splash tagline saved language me (default English).
       (function () {
-        var tags = { en: "For friends, with friends", hi: "दोस्तों के लिए, दोस्तों के साथ", hinglish: "Doston ke liye, doston ke saath" };
+        var tags = { en: "For friends, with friends", hi: "दोस्तों के लिए, दोस्तों के साथ", hinglish: "Doston ke liye, doston ke saath", mai: "दोस्तक लेल, दोस्तक संग", bho: "दोस्त खातिर, दोस्त के साथे", ru: "Для друзей, вместе с друзьями" };
         var el = document.getElementById("splash-tag");
         if (el) el.textContent = tags[document.documentElement.dataset.lang] || tags.en;
       })();

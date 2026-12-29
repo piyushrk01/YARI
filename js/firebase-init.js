@@ -70,8 +70,7 @@ export const db = created.instance;
 // Settings me user ko sach batane ke liye: device cache ON hai ya nahi.
 export const offlineCacheOn = created.persistent;
 // Media (photo/video/voice/file) Firebase Storage par NAHI jata —
-// free Spark plan par Storage ke liye Blaze chahiye. Media Cloudinary
-// par original quality me jata hai (js/media.js).
+// media Cloudinary par original quality me jata hai (js/media.js).
 
 export {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut,

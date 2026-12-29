@@ -7,7 +7,7 @@
 //    Firestore session doc hat jata hai taaki slot free ho jaye.
 //  - Session: users/{uid}/devices/{deviceId} — label (browser/OS),
 //    firstSeen, lastSeen (login par + har ~10 minute heartbeat,
-//    sirf jab app dikh raha ho — free plan friendly).
+//    sirf jab app dikh raha ho — halka).
 //  - Login par: admin ho to bina limit; ye device pehle se ho to
 //    allow; active devices (30 din ke andar lastSeen) 3 se kam hon
 //    to register karke allow; warna entry block — dusri device ko

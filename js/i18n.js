@@ -1,4 +1,5 @@
-// YARI — language system (English default, Hindi, Hinglish).
+// YARI — language system (English default, Hindi, Hinglish,
+// Maithili, Bhojpuri, Russian — kul 6 language).
 //
 // Kaise kaam karta hai:
 //  - Code me har user-visible string Hinglish me likhi hai aur t("...")
@@ -15,6 +16,9 @@ export const LANGUAGES = [
   { id: "en", label: "English", native: "English", locale: "en-IN", htmlLang: "en" },
   { id: "hi", label: "Hindi", native: "हिन्दी", locale: "hi-IN", htmlLang: "hi" },
   { id: "hinglish", label: "Hinglish", native: "Hinglish", locale: "en-IN", htmlLang: "hi-Latn" },
+  { id: "mai", label: "Maithili", native: "मैथिली", locale: "mai-IN", htmlLang: "mai" },
+  { id: "bho", label: "Bhojpuri", native: "भोजपुरी", locale: "bho-IN", htmlLang: "bho" },
+  { id: "ru", label: "Russian", native: "Русский", locale: "ru-RU", htmlLang: "ru" },
 ];
 
 const IDS = new Set(LANGUAGES.map((l) => l.id));
@@ -44,13 +48,13 @@ export function languageLocale() {
 // chahiye hi nahi (key khud text hai). Load hone tak t() Hinglish
 // key deta hai — splash par kuch galat nahi dikhta, app start par
 // loadLanguage() await hota hai.
-const DICTS = { en: null, hi: null };
+const DICTS = { en: null, hi: null, mai: null, bho: null, ru: null };
 const dictLoading = {};
 export function loadLanguage(id = current) {
   const lang = normalizeLanguage(id);
   if (lang === "hinglish" || DICTS[lang]) return Promise.resolve();
   if (!dictLoading[lang]) {
-    dictLoading[lang] = import(lang === "en" ? "./i18n-en.js" : "./i18n-hi.js")
+    dictLoading[lang] = import(`./i18n-${lang}.js`)
       .then((m) => { DICTS[lang] = m.default; })
       .catch(() => { dictLoading[lang] = null; });
   }
@@ -80,8 +84,7 @@ export function applyLanguage(id) {
 // na mile to key khud (taaki UI kabhi khaali na dikhe).
 export function t(key, params) {
   let text = key;
-  if (current === "en") text = DICTS.en?.[key] || key;
-  else if (current === "hi") text = DICTS.hi?.[key] || key;
+  if (current !== "hinglish") text = DICTS[current]?.[key] || key;
   if (params) {
     for (const [name, value] of Object.entries(params)) {
       text = text.replaceAll(`{${name}}`, String(value ?? ""));
