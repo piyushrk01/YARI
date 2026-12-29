@@ -22,7 +22,7 @@
 //
 // profile.privacy ek chhota public mirror hai — sirf wahi 3 fields
 // jo dusre users ko chahiye (profileVisibility / showLastSeen /
-// discoverable). Baaki settings (language, theme, story/post
+// discoverable / mentionPolicy). Baaki settings (language, theme, story/post
 // download pasand, notifications…) sirf private state me rehti hain.
 
 import { db, doc, updateDoc, deleteField } from "./firebase-init.js";
@@ -54,6 +54,12 @@ export const DEFAULT_SETTINGS = {
     // sakta hai — "friends" (default), "public", "none" (sirf khud;
     // admin Admin Panel se download karta hai, normal UI me nahi).
     postDownload: "friends",
+    // mentionPolicy: mujhe @mention kaun kar sakta hai —
+    // "everyone" (default, sab logged-in), "friends" (sirf
+    // dost), "none" (koi nahi). Ye public mirror me bhi jata
+    // hai taaki mention karne wale ko pehle se pata ho aur
+    // rules bhi enforce kar saken.
+    mentionPolicy: "everyone",
   },
   notifications: { messages: true, social: true, sound: true, vibration: true },
   chat: {
@@ -89,6 +95,8 @@ export const normalizeStoryDownload = (v) =>
   ["public", "none"].includes(v) ? v : "friends";
 // Post download ki choice bhi wahi 3 values rakhti hai.
 export const normalizePostDownload = normalizeStoryDownload;
+export const normalizeMentionPolicy = (v) =>
+  ["friends", "none"].includes(v) ? v : "everyone";
 // Chat retention ke allowed din (min 24 ghante = 1 din, max 15 din).
 export const RETENTION_DAYS = [1, 3, 7, 15];
 export const normalizeRetentionDays = (v) =>
@@ -102,6 +110,7 @@ function mergeSettings(base, patch) {
   out.privacy.storyVisibility = normalizeStoryVisibility(out.privacy.storyVisibility);
   out.privacy.storyDownload = normalizeStoryDownload(out.privacy.storyDownload);
   out.privacy.postDownload = normalizePostDownload(out.privacy.postDownload);
+  out.privacy.mentionPolicy = normalizeMentionPolicy(out.privacy.mentionPolicy);
   out.notifications = { ...base.notifications, ...(patch?.notifications || {}) };
   out.notifications.sound = out.notifications.sound !== false;
   out.notifications.vibration = out.notifications.vibration !== false;
@@ -233,11 +242,12 @@ export function initSettings() {
   return paintSettings(current);
 }
 
-// Dusre users ko sirf ye 3 privacy fields chahiye — mirror utna hi.
+// Dusre users ko sirf ye 4 privacy fields chahiye — mirror utna hi.
 export const publicPrivacyMirror = (privacy) => ({
   profileVisibility: privacy?.profileVisibility === "public" ? "public" : "private",
   showLastSeen: privacy?.showLastSeen !== false,
   discoverable: privacy?.discoverable !== false,
+  mentionPolicy: normalizeMentionPolicy(privacy?.mentionPolicy),
 });
 
 async function writeProfile(uid, rawSettings) {
@@ -255,7 +265,7 @@ async function writeProfile(uid, rawSettings) {
   // Asli settings SIRF private state me. Private write fail ho to
   // purana legacy raasta (poori settings public profile doc me)
   // band hai — wahan se koi bhi signed-in user language/theme/
-  // profileDetails padh sakta tha. Public doc me sirf 3-field
+  // profileDetails padh sakta tha. Public doc me sirf 4-field
   // privacy mirror jata hai (wo dusro ko chahiye hi hai), aur
   // private fail ki khabar upar jaati hai taaki UI warning de.
   const ok = await savePrivateState(uid, { settings });

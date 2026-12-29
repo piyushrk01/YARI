@@ -337,6 +337,7 @@ export async function pickGalleryPhoto({ aspect, round, outW, title,
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "image/*";
+    input.className = "hidden";
     input.onchange = () => resolve(input.files?.[0] || null);
     // Gallery band karke wapas aana bhi cancel hai — promise atke nahi.
     input.oncancel = () => resolve(null);

@@ -26,6 +26,9 @@ import {
   getSettings, updateSettings, normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
 import { openWallpaperPicker } from "./appearance.js";
+import {
+  bindMentionInput, resolveMentions, notifyMentions, richTextHTML,
+} from "./mentions.js";
 
 // ---------- Chhote helpers (v2.6 chat fix batch) ----------
 // Core icon set me paperclip/smiley/copy nahi hai (core.js is batch
@@ -384,10 +387,12 @@ async function sendMessageNow(conv, {
   // jayenge ya koi nahi. Pehle message jaakar update fail hota to
   // chat list purana preview/unread dikhati aur retry par duplicate
   // message ban jata tha. Notify batch ke BAAD hai (neeche).
+  const mentions = type === "system" ? []
+    : resolveMentions([text, poll?.question || ""].join(" "), conv.members || []);
   const msgRef = doc(collection(db, "conversations", conv.id, "messages"));
   const batch = writeBatch(db);
   batch.set(msgRef, {
-    senderId: me, text, type, sysKey, sysParams: sysParams || {},
+    senderId: me, text, type, sysKey, sysParams: sysParams || {}, mentions,
     mediaUrl, fileName, fileSize,
     mediaPublicId, mediaResourceType, mediaFormat, duration,
     viewOnce: !!viewOnce, viewedBy: [], poll, forwarded: !!forwarded,
@@ -438,7 +443,8 @@ async function sendMessageNow(conv, {
   await batch.commit();
 
   for (const member of conv.members) {
-    if (member === me || muted.has(member) || isBlockedUid(member)) continue;
+    if (member === me || muted.has(member) || isBlockedUid(member)
+        || mentions.includes(member)) continue;
     if (isOnline(state.users.get(member))) continue;
     const title = conv.type === "group"
       ? `${conv.name} me naya message`
@@ -447,6 +453,9 @@ async function sendMessageNow(conv, {
     // to user retry karke duplicate bhej dega.
     try { await notify(member, "message", title, preview, conv.id); } catch (_) {}
   }
+  await notifyMentions(
+    mentions.filter((uid) => !isBlockedUid(uid)),
+    "chat", [conv.id, msgRef.id], text || preview);
   return msgRef.id;
 }
 
@@ -684,6 +693,18 @@ export function renderGroups(el) {
   $("[data-join-group]", el).onclick = () => openJoinGroup();
 }
 
+function bindFilePickerNames(root) {
+  $$(".file-picker-input", root).forEach((input) => {
+    input.addEventListener("change", () => {
+      const picker = input.closest(".file-picker");
+      const name = picker?.querySelector("[data-file-picker-name]");
+      if (name) name.textContent = input.files?.[0]?.name
+        || t("Koi photo choose nahi hui");
+      picker?.classList.toggle("has-file", !!input.files?.[0]);
+    });
+  });
+}
+
 export function openCreateGroup() {
   const friendProfiles = [...state.friends]
     .map((uid) => state.users.get(uid)).filter(Boolean);
@@ -699,8 +720,13 @@ export function openCreateGroup() {
       <input class="input" data-g-name maxlength="60" placeholder="${esc(t("Jaise: Apni Gang"))}" /></div>
     <div class="field"><label>${esc(t("Description (optional)"))}</label>
       <input class="input" data-g-desc maxlength="160" placeholder="${esc(t("Group kis liye hai?"))}" /></div>
-    <div class="field"><label>${esc(t("Group photo (optional)"))}</label>
-      <input class="input" type="file" accept="image/*" data-g-photo /></div>
+    <div class="field"><span class="field-label">${esc(t("Group photo (optional)"))}</span>
+      <label class="file-picker">
+        <input class="file-picker-input" type="file" accept="image/*" data-g-photo />
+        <span class="file-picker-icon">${icon("image")}</span>
+        <span class="file-picker-text"><b>${esc(t("Photo choose karo"))}</b>
+        <span class="muted small" data-file-picker-name>${esc(t("Koi photo choose nahi hui"))}</span></span>
+      </label></div>
     <div class="field"><label>${esc(t("Dost choose karo"))} (<span data-g-count>0</span> ${esc(t("selected"))})</label>
       <input class="input" data-g-search type="search" placeholder="${esc(t("Dost search karo…"))}" style="margin-bottom:8px" />
       <div data-g-members>
@@ -714,6 +740,7 @@ export function openCreateGroup() {
     <div data-g-error></div>
     <button class="btn btn-primary btn-block" data-g-create>${esc(t("Group banao"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
+  bindFilePickerNames(root);
 
   $$("[data-member]", root).forEach((btn) => {
     btn.onclick = () => {
@@ -1042,6 +1069,7 @@ function drawRoomShell() {
   $("[data-emoji]", el).onclick = () => toggleEmojiPanel();
 
   const input = $("[data-input]", el);
+  bindMentionInput(input, { allowedUids: () => currentConv()?.members || [] });
   const autoGrow = () => fitAutoGrow(input, 168);
   const syncSendMic = () => {
     const hasText = !!input.value.trim() || !!room.editingId;
@@ -1580,7 +1608,7 @@ function pollHTML(m) {
   const counts = options.map((_, i) =>
     Object.values(votes).filter((v) => v === i).length);
   return `<div class="poll-box">
-    <div class="poll-q">${icon("poll")} ${esc(poll.question || t("Poll"))}</div>
+    <div class="poll-q">${icon("poll")} ${richTextHTML(poll.question || t("Poll"), m.mentions)}</div>
     ${options.map((opt, i) => {
       const pct = total ? Math.round((counts[i] / total) * 100) : 0;
       return `<button class="poll-option ${myVote === i ? "voted" : ""}"
@@ -1608,26 +1636,8 @@ function senderHue(uid) {
 // kabhi HTML/attribute tod nahi sakta. Sirf http(s):// aur www.
 // wale link bante hain (javascript: waghera kabhi nahi), aur har
 // link rel="noopener noreferrer" ke saath naye tab me khulta hai.
-export function linkifyText(text) {
-  return esc(text).replace(
-    /(?:https?:\/\/|www\.)(?:(?!&(?:quot|lt|gt|#39);)[^\s])+/g,
-    (raw) => {
-      // Sentence ke aakhir wala viram link ka hissa nahi hai.
-      let url = raw;
-      let tail = "";
-      while (url && /[.,!?;:\]]$/.test(url)) {
-        tail = url.at(-1) + tail;
-        url = url.slice(0, -1);
-      }
-      // Band bracket tabhi kaato jab khula bracket link me na ho.
-      while (url.endsWith(")") && !url.includes("(")) {
-        tail = ")" + tail;
-        url = url.slice(0, -1);
-      }
-      if (!url || url === "www.") return raw;
-      const href = url.startsWith("www.") ? `https://${url}` : url;
-      return `<a class="msg-link" href="${href}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline;word-break:break-all">${url}</a>${tail}`;
-    });
+export function linkifyText(text, mentions = null) {
+  return richTextHTML(text, mentions);
 }
 
 // Voice note: asli waveform data server par nahi hai, isliye bars
@@ -1967,7 +1977,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     // button ke andar button/link galat (nested interactive) hai.
     // Tap se actions phir bhi khulte hain, keyboard ke liye neeche
     // alag "Message options" button hai.
-    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${highlightSearch(linkifyText(m.text))}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
+    body = `<div class="bubble${hasMedia ? " has-media" : ""}" data-bubble="${esc(m.id)}">${senderHTML}${fwd}${quote}${media}${m.text ? `<span class="msg-text">${highlightSearch(linkifyText(m.text, m.mentions))}</span>` : ""}${downloadBtn}${star}${metaHTML}</div>`;
   }
   const reactionEntries = m.deletedEveryone ? [] : Object.entries(m.reactions || {});
   const reactionGroups = new Map();
@@ -2930,8 +2940,13 @@ async function handleSend() {
   }
   try {
     if (editingId) {
+      const mentions = resolveMentions(text, conv.members || []);
+      const before = new Set(editingMsg?.mentions || []);
       await updateDoc(doc(db, "conversations", convId, "messages", editingId),
-        { text, edited: true });
+        { text, edited: true, mentions, editedAt: serverTimestamp() });
+      await notifyMentions(
+        mentions.filter((uid) => !before.has(uid) && !isBlockedUid(uid)),
+        "chat", [convId, editingId], text);
       if (editingMsg) {
         await cleanupMessageRefs(conv, editingMsg, { newText: text });
       }
@@ -3085,6 +3100,9 @@ function confirmAndSendFiles(files, bound = {}) {
     <button class="btn btn-primary btn-block" data-send-files style="margin-top:10px">${esc(t("Original quality me bhejo"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`,
     { onClose: () => previewUrls.forEach((u) => URL.revokeObjectURL(u)) });
+  bindMentionInput($("[data-caption]", root), {
+    allowedUids: () => conv.members || [],
+  });
   $("[data-send-files]", root).onclick = async (e) => {
     const caption = $("[data-caption]", root).value.trim();
     if (caption.length > MSG_TEXT_MAX) {
@@ -3422,6 +3440,9 @@ export function openPollComposer() {
     <div data-poll-error></div>
     <button class="btn btn-primary btn-block" data-poll-send style="margin-top:12px">${esc(t("Poll bhejo"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
+  bindMentionInput($("[data-poll-q]", root), {
+    allowedUids: () => currentConv()?.members || [],
+  });
   $("[data-poll-add]", root).onclick = () => {
     const holder = $("[data-poll-options]", root);
     const n = holder.querySelectorAll("[data-poll-opt]").length + 1;
@@ -3512,7 +3533,7 @@ async function openViewOnce(messageId) {
       <div class="viewer-body">
         <img src="${esc(previewUrl(m.mediaUrl, 1080))}" alt="${esc(t("Photo"))}" />
       </div>
-      ${m.text ? `<div class="story-caption">${esc(m.text)}</div>` : ""}
+      ${m.text ? `<div class="story-caption">${richTextHTML(m.text, m.mentions)}</div>` : ""}
     </div>`;
   const closeViewOnce = registerModalLayer(() => {
     root.innerHTML = "";
@@ -4188,11 +4209,17 @@ function openEditGroup(conv) {
       <input class="input" data-e-name maxlength="60" value="${esc(conv.name)}" /></div>
     <div class="field"><label>${esc(t("Description"))}</label>
       <input class="input" data-e-desc maxlength="160" value="${esc(conv.description || "")}" /></div>
-    <div class="field"><label>${esc(t("Nayi group photo (optional)"))}</label>
-      <input class="input" type="file" accept="image/*" data-e-photo /></div>
+    <div class="field"><span class="field-label">${esc(t("Nayi group photo (optional)"))}</span>
+      <label class="file-picker">
+        <input class="file-picker-input" type="file" accept="image/*" data-e-photo />
+        <span class="file-picker-icon">${icon("image")}</span>
+        <span class="file-picker-text"><b>${esc(t("Photo choose karo"))}</b>
+        <span class="muted small" data-file-picker-name>${esc(t("Koi photo choose nahi hui"))}</span></span>
+      </label></div>
     <div data-e-error></div>
     <button class="btn btn-primary btn-block" data-e-save>${esc(t("Save karo"))}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${esc(t("Cancel"))}</button>`);
+  bindFilePickerNames(root);
   $("[data-e-save]", root).onclick = async (e) => {
     const name = $("[data-e-name]", root).value.trim();
     if (!name) { $("[data-e-error]", root).innerHTML = `<div class="form-error">${esc(t("Naam khaali nahi ho sakta."))}</div>`; return; }

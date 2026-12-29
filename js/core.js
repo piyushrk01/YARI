@@ -95,6 +95,7 @@ export function normalizePost(p) {
   return {
     ...p,
     audience: asArray(p.audience),
+    mentions: asArray(p.mentions),
     likes: asArray(p.likes),
     commentCount: Number(p.commentCount) || 0,
     visibility: p.visibility || "friends",
@@ -116,6 +117,7 @@ export function normalizeStory(s) {
   return {
     ...s,
     audience: asArray(s.audience),
+    mentions: asArray(s.mentions),
     viewers: asArray(s.viewers),
     visibility: s.visibility || "friends",
     download: s.download || "friends",
@@ -130,6 +132,7 @@ export function normalizeMessage(m) {
     ...m,
     text: m.text || "",
     type: m.type || "text",
+    mentions: asArray(m.mentions),
     reactions: asObject(m.reactions),
     readBy: asArray(m.readBy),
     deletedFor: asArray(m.deletedFor),
@@ -681,7 +684,7 @@ const notifyThrottle = new Map();
 // In-app notification banata hai (dusre user ke liye).
 export async function notify(toUid, type, title, body, refId = "") {
   if (!toUid || toUid === state.user?.uid) return;
-  if (type === "like" || type === "friend_request") {
+  if (type === "like" || type === "friend_request" || type === "mention") {
     const key = `${type}:${toUid}:${refId}`;
     const now = Date.now();
     if (now - (notifyThrottle.get(key) || 0) < 10 * 60 * 1000) return;

@@ -38,6 +38,7 @@ import {
   getSettings, updateSettings, onSettingsSyncFailed,
   flushSettingsSync, settingsSyncFailed,
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
+  normalizeMentionPolicy,
   normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
 import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter, markPasswordStrong, addEmailToProfile, changeEmail, isValidEmail, emailVerificationState, sendVerificationEmail, renderAccountSecuritySection, buildSearchGrams } from "./auth.js";
@@ -49,6 +50,7 @@ import {
   feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
   postCountFromServer, openSavedPosts,
 } from "./social.js";
+import { mentionPolicyLabel } from "./mentions.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 import { openVerificationModal } from "./verification.js";
 import {
@@ -602,6 +604,38 @@ function openPostDownloadPicker() {
   });
 }
 
+// Mention privacy: mujhe @mention kaun kar sakta hai — sab log /
+// sirf dost / koi nahi. Choice public mirror me jati hai, isliye
+// dusro ko suggestions me hi nahi dikhega aur rules bhi rokega.
+function openMentionPolicyPicker() {
+  const current = normalizeMentionPolicy(getSettings().privacy?.mentionPolicy);
+  const options = [
+    { id: "everyone", icon: "globe", label: t("Sab log"), desc: t("Har logged-in user aapko @mention kar sakta hai.") },
+    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost aapko @mention kar sakte hain.") },
+    { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("Koi aapko @mention nahi kar sakta. Mention notification bhi nahi aayegi.") },
+  ];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("users")} ${t("Mujhe kaun mention kar sakta hai?")}</div>
+    ${options.map((o) => `
+      <button class="setting-row" data-mention-policy-pick="${o.id}" aria-pressed="${o.id === current}">
+        ${icon(o.icon)}
+        <span class="grow"><b>${esc(o.label)}</b><br><span class="muted small">${esc(o.desc)}</span></span>
+        ${o.id === current ? `<span class="theme-check">✓ ${t("Abhi ye hai")}</span>` : ""}
+      </button>`).join("")}
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  $$("[data-mention-policy-pick]", root).forEach((b) => b.onclick = async () => {
+    const value = b.dataset.mentionPolicyPick;
+    if (value === current) { close(); return; }
+    b.disabled = true;
+    try {
+      await updateSettings(state.user?.uid, { privacy: { mentionPolicy: value } });
+      close();
+      state.refresh();
+      toast(t("Setting save ho gayi."));
+    } catch (err) { toast(friendlyError(err), true); b.disabled = false; }
+  });
+}
+
 let myPostsCache = { uid: "", at: 0, posts: [] };
 
 export function renderProfile(el) {
@@ -868,6 +902,8 @@ export function renderSettings(el) {
         <span class="grow"><b>${t("Story kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: storyDownloadLabel(normalizeStoryDownload(settings.privacy?.storyDownload)) }))}</span></span></button>
       <button class="setting-row" data-post-download>${icon("download")}
         <span class="grow"><b>${t("Post kaun download kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: postDownloadLabel(normalizePostDownload(settings.privacy?.postDownload)) }))}</span></span></button>
+      <button class="setting-row" data-mention-policy>${icon("users")}
+        <span class="grow"><b>${t("Mujhe kaun mention kar sakta hai?")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: mentionPolicyLabel(normalizeMentionPolicy(settings.privacy?.mentionPolicy)) }))}</span></span></button>
       ${switchRowHTML("eye", t("Last seen dikhao"),
         t("Band karne par doston ko online/last seen nahi dikhega"),
         "privacy.showLastSeen", settings.privacy.showLastSeen)}
@@ -1018,6 +1054,7 @@ export function renderSettings(el) {
   $("[data-story-visibility]", el).onclick = () => openStoryPrivacyPicker("visibility");
   $("[data-story-download]", el).onclick = () => openStoryPrivacyPicker("download");
   $("[data-post-download]", el).onclick = () => openPostDownloadPicker();
+  $("[data-mention-policy]", el).onclick = () => openMentionPolicyPicker();
   // Saare switches ek hi raaste se: updateSettings device + account
   // me save karta hai. Toast nahi — switch ka badalna hi jawab hai,
   // aur refresh nahi karte taaki scroll ki jagah na khoye.

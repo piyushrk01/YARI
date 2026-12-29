@@ -29,6 +29,9 @@ import {
 import { openUserProfile } from "./friends.js";
 import { savePrivateState, privateStateRef } from "./private-state.js";
 import { t } from "./i18n.js";
+import {
+  bindMentionInput, resolveMentions, notifyMentions, richTextHTML,
+} from "./mentions.js";
 
 const blockedIds = () => new Set(state.profile?.blocked || []);
 // Nayi post/story ki audience me block kiye log kabhi nahi.
@@ -309,10 +312,10 @@ export function openStoryComposer() {
     <div class="field"><label for="s-text">${t("Text story")}</label>
       <textarea class="input" id="s-text" data-s-text maxlength="200" placeholder="${esc(t("Kya chal raha hai?"))}"></textarea></div>
     <div class="field"><span class="field-label">${t("Ya photo/video choose karo")}</span>
-      <label class="story-file-picker" data-s-picker>
-        <input class="story-file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp" data-s-file />
-        <span class="story-file-picker-icon">${icon("image")}</span>
-        <span class="story-file-picker-text">
+      <label class="file-picker story-file-picker" data-s-picker>
+        <input class="file-picker-input story-file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp" data-s-file />
+        <span class="file-picker-icon story-file-picker-icon">${icon("image")}</span>
+        <span class="file-picker-text story-file-picker-text">
           <b data-s-picker-title>${t("Photo/video choose karo")}</b>
           <span class="muted small" data-s-picker-name>${esc(t("Photo max 15 MB. Video max 15 second aur 100 MB se kam."))}</span>
         </span>
@@ -334,6 +337,10 @@ export function openStoryComposer() {
   const textEl = $("[data-s-text]", root);
   const capEl = $("[data-s-caption]", root);
   const previewEl = $("[data-s-preview]", root);
+  const storyAllowed = () => vis === "private" ? [state.user.uid]
+    : vis === "public" ? null : audience();
+  bindMentionInput(textEl, { allowedUids: storyAllowed });
+  bindMentionInput(capEl, { allowedUids: storyAllowed });
   let previewUrl = "";
   let posting = false;
   const hasContent = () => !!(textEl.value.trim()
@@ -426,10 +433,14 @@ export function openStoryComposer() {
         : (text || caption)).slice(0, 500);
       // Story + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek story; rlStoryAt usi batch me chahiye).
+      const mentions = resolveMentions(storyText,
+        vis === "private" ? [state.user.uid]
+          : vis === "public" ? null : audience());
+      const storyRef = doc(collection(db, "stories"));
       const storyBatch = writeBatch(db);
-      storyBatch.set(doc(collection(db, "stories")), {
+      storyBatch.set(storyRef, {
         authorId: state.user.uid,
-        text: storyText,
+        text: storyText, mentions,
         mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
@@ -443,6 +454,7 @@ export function openStoryComposer() {
       storyBatch.set(privateStateRef(state.user.uid),
         { rlStoryAt: serverTimestamp() }, { merge: true });
       await storyBatch.commit();
+      await notifyMentions(mentions, "story", [storyRef.id], storyText);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       close();
       toast(t("Story lag gayi! {count} ghante me khud hat jayegi.", { count: expiryHours }));
@@ -507,7 +519,7 @@ function openStoryViewer(authorId) {
          </div>`
       : s.mediaType === "video"
         ? `<video class="story-video" src="${esc(videoPreviewUrl(s.mediaUrl))}" playsinline preload="auto"></video>`
-        : `<div class="story-text-big">${esc(s.text)}</div>`;
+        : `<div class="story-text-big">${richTextHTML(s.text, s.mentions)}</div>`;
     const showDownload = canDownloadStory(s);
     root.innerHTML = `
     <div class="viewer story-viewer">
@@ -528,7 +540,7 @@ function openStoryViewer(authorId) {
         </div>
       </div>
       <div class="viewer-body story-body" data-story-body>${media}</div>
-      ${s.mediaType !== "text" && s.text ? `<div class="story-caption">${esc(s.text)}</div>` : ""}
+      ${s.mediaType !== "text" && s.text ? `<div class="story-caption">${richTextHTML(s.text, s.mentions)}</div>` : ""}
       <div class="story-foot">
         <button class="btn btn-ghost story-nav-btn" data-story-prev ${index === 0 ? "disabled" : ""} aria-label="${esc(t("Pichli"))}">‹</button>
         ${mine
@@ -667,6 +679,7 @@ function openStoryViewer(authorId) {
       return false;
     };
     body.addEventListener("pointerdown", (e) => {
+      if (e.target.closest?.("a, button")) return;
       if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
       downX = e.clientX; downY = e.clientY; downAt = performance.now();
       clearTimeout(holdTimer);
@@ -678,6 +691,7 @@ function openStoryViewer(authorId) {
       }, 250);
     }, sig);
     body.addEventListener("pointerup", (e) => {
+      if (e.target.closest?.("a, button")) return;
       if (!e.isPrimary) return;
       const wasHolding = endHold();
       if (wasHolding) return;
@@ -866,6 +880,8 @@ function openStoryViewer(authorId) {
     const newBtn = $("[data-story-new]", root);
     if (newBtn) newBtn.onclick = () => { closeViewer(); openStoryComposer(); };
     const replyInput = $("[data-story-reply]", root);
+    if (replyInput) bindMentionInput(replyInput,
+      { allowedUids: () => [authorId, state.user.uid] });
     if (replyInput) {
       replyInput.addEventListener("focus", () => { typingPaused = true; updatePlayback(); }, sig);
       replyInput.addEventListener("blur", () => { typingPaused = false; updatePlayback(); }, sig);
@@ -1278,6 +1294,9 @@ export function bindFeedComposer(root) {
   // Post draft refresh par bhi bache — likhte hi save (UID key),
   // post hone par saaf.
   const postText = $("[data-post-text]", root);
+  bindMentionInput(postText, {
+    allowedUids: () => composerVisibility === "public" ? null : audience(),
+  });
   // Box lines ke saath khud bada ho (max ~6 lines), draft bhi bache.
   bindAutoGrow(postText, 180);
   if (postText) postText.addEventListener("input", () => {
@@ -1395,8 +1414,11 @@ export function bindFeedComposer(root) {
       const first = mediaItems[0];
       // Post + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek post; rlPostAt usi batch me chahiye).
+      const mentions = resolveMentions(text,
+        composerVisibility === "public" ? null : audience());
+      const postRef = doc(collection(db, "posts"));
       const postDoc = {
-        authorId: state.user.uid, text,
+        authorId: state.user.uid, text, mentions,
         mediaUrl: first.mediaUrl, mediaType, mediaItems,
         mediaPublicId: first.mediaPublicId,
         fileName: first.fileName, fileSize: first.fileSize,
@@ -1407,12 +1429,18 @@ export function bindFeedComposer(root) {
       };
       const commitPost = async (docData) => {
         const batch = writeBatch(db);
-        batch.set(doc(collection(db, "posts")), docData);
+        batch.set(postRef, docData);
         batch.set(privateStateRef(state.user.uid),
           { rlPostAt: serverTimestamp() }, { merge: true });
         await batch.commit();
       };
       const addPromise = commitPost(postDoc);
+      let mentionNotified = false;
+      const notifyPostMentions = () => {
+        if (mentionNotified) return;
+        mentionNotified = true;
+        notifyMentions(mentions, "post", [postRef.id], text).catch(() => {});
+      };
       // Server ack slow ho to screen atki na rahe, lekin "Post ho
       // gayi" tabhi bolo jab ack aa jaye. Ack na aaya ho to sach
       // bolo ki bhej rahe hain, aur draft tab tak saaf mat karo
@@ -1425,6 +1453,7 @@ export function bindFeedComposer(root) {
       if (!acked) {
         status.textContent = t("Post bhej rahe hain — internet slow hai, thoda ruko…");
         addPromise.then(() => {
+          notifyPostMentions();
           clearPostDraft();
           toast(composerVisibility === "public"
             ? t("Post ho gayi! Sabko dikhegi.")
@@ -1437,6 +1466,7 @@ export function bindFeedComposer(root) {
           state.refresh();
         });
       } else {
+        notifyPostMentions();
         toast(composerVisibility === "public"
           ? t("Post ho gayi! Sabko dikhegi.")
           : t("Post ho gayi! Doston ko dikhegi."));
@@ -1477,7 +1507,7 @@ function commentPreviewHTML(post, mine) {
   if (!post.commentCount) return "";
   const cached = commentPreviewCache.get(post.id);
   const first = cached
-    ? `<b>${esc(userName(cached.authorId))}</b> ${esc(cached.text)}` : "";
+    ? `<b>${esc(userName(cached.authorId))}</b> ${richTextHTML(cached.text, cached.mentions)}` : "";
   const showAll = post.commentCount > 1
     ? `<button type="button" class="comment-preview-all"
         data-post-comments="${esc(post.id)}">${post.hideCounts && !mine
@@ -1501,7 +1531,8 @@ function loadCommentPreview(postId, root) {
       const comments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const first = comments.find((c) => !c.parentId) || comments[0] || null;
       commentPreviewCache.set(postId, first
-        ? { authorId: first.authorId, text: first.text || "" } : null);
+        ? { authorId: first.authorId, text: first.text || "",
+            mentions: first.mentions || [] } : null);
       for (const id of commentPreviewCache.keys()) {
         if (commentPreviewCache.size <= 300) break;
         commentPreviewCache.delete(id);
@@ -1515,7 +1546,7 @@ function loadCommentPreview(postId, root) {
         `[data-comment-preview="${CSS.escape(postId)}"] [data-preview-first]`);
       if (slot?.isConnected) {
         slot.innerHTML =
-          `<b>${esc(userName(first.authorId))}</b> ${esc(first.text || "")}`;
+          `<b>${esc(userName(first.authorId))}</b> ${richTextHTML(first.text || "", first.mentions)}`;
       }
     } catch (_) {
       commentPreviewCache.set(postId, null);
@@ -1568,7 +1599,7 @@ function postHTML(post) {
   // button me tha (bold CSS <b> par tha, lagta hi nahi tha) aur
   // pre-wrap ki wajah se newline/indent ka ajeeb gap aata tha.
   const caption = post.text
-    ? `<div class="post-caption"><button type="button" class="post-caption-author" data-author="${esc(post.authorId)}"><b>${authorName}</b></button> <span class="post-caption-text">${esc(post.text)}</span></div>`
+    ? `<div class="post-caption"><button type="button" class="post-caption-author" data-author="${esc(post.authorId)}"><b>${authorName}</b></button> <span class="post-caption-text">${richTextHTML(post.text, post.mentions)}</span></div>`
     : "";
   const actions = `
     <div class="post-actions">
@@ -1940,6 +1971,9 @@ function openPostEditSheet(post) {
     <div data-post-edit-error></div>
     <button class="btn btn-primary btn-block" data-post-edit-save>${t("Save karo")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  bindMentionInput($("[data-post-edit-text]", root), {
+    allowedUids: () => post.visibility === "public" ? null : audience(),
+  });
   $("[data-post-edit-save]", root).onclick = async (e) => {
     const text = $("[data-post-edit-text]", root).value.trim();
     if (!text && !post.mediaUrl) {
@@ -1949,8 +1983,15 @@ function openPostEditSheet(post) {
     }
     e.target.disabled = true;
     try {
-      await updateDoc(doc(db, "posts", post.id), { text, edited: true });
+      const mentions = resolveMentions(text,
+        post.visibility === "public" ? null : audience());
+      const before = new Set(post.mentions || []);
+      await updateDoc(doc(db, "posts", post.id), { text, edited: true, mentions, editedAt: serverTimestamp() });
+      await notifyMentions(
+        mentions.filter((uid) => !before.has(uid)),
+        "post", [post.id], text);
       post.text = text;
+      post.mentions = mentions;
       close();
       toast(t("Post edit ho gayi."));
       state.refresh();
@@ -2331,6 +2372,12 @@ function toggleComments(postId, root) {
       <button class="btn btn-primary btn-sm" type="submit">${t("Bhejo")}</button>
     </form>`;
   const commentInput = holder.querySelector("[data-comment-input]");
+  bindMentionInput(commentInput, {
+    allowedUids: () => {
+      const post = findKnownPost(postId);
+      return post?.visibility === "public" ? null : audience();
+    },
+  });
   bindAutoGrow(commentInput, 150);
   // Enter = bhejo, Shift+Enter = nayi line (box khud bada hoga).
   commentInput?.addEventListener("keydown", (e) => {
@@ -2377,7 +2424,7 @@ function toggleComments(postId, root) {
         <div class="bubble-c grow">
           <b>${c.authorId === state.user.uid ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
           <span class="muted small"> · ${esc(fmtAgo(c.createdAt))}</span>
-          <div>${esc(c.text)}</div>
+          <div>${richTextHTML(c.text, c.mentions)}</div>
           <div style="margin-top:4px;display:flex;gap:12px">
             ${!isReply ? `<button class="muted small comment-act" data-reply-to="${esc(c.id)}"><b>${t("Reply")}</b></button>` : ""}
             ${canDelete ? `<button class="muted small comment-act" data-comment-delete="${esc(c.id)}"><b>${t("Delete")}</b></button>` : ""}
@@ -2477,10 +2524,14 @@ function toggleComments(postId, root) {
       // rules: commentCount +1 sirf usi batch me jisme asal
       // comment bana ho, lastCommentActionId wahi comment, aur
       // rlCommentAt 3 second wala cooldown).
+      const knownPost = findKnownPost(postId);
+      const mentions = resolveMentions(text,
+        knownPost?.visibility === "public" ? null : audience());
       const commentRef = doc(collection(db, "posts", postId, "comments"));
       const batch = writeBatch(db);
       batch.set(commentRef, {
-        authorId: state.user.uid, text, parentId, createdAt: serverTimestamp(),
+        authorId: state.user.uid, text, parentId, mentions,
+        createdAt: serverTimestamp(),
       });
       batch.update(doc(db, "posts", postId), {
         commentCount: increment(1), lastCommentActionId: commentRef.id,
@@ -2499,7 +2550,7 @@ function toggleComments(postId, root) {
         // error hi dikhega.
         const retry = writeBatch(db);
         retry.set(commentRef, {
-          authorId: state.user.uid, text, parentId,
+          authorId: state.user.uid, text, parentId, mentions,
           createdAt: serverTimestamp(),
         });
         retry.set(privateStateRef(state.user.uid),
@@ -2529,6 +2580,9 @@ function toggleComments(postId, root) {
             `${state.profile.name}: ${text.slice(0, 80)}`, postId);
         } catch (_) {}
       }
+      await notifyMentions(
+        mentions.filter((uid) => uid !== notifyTo),
+        "comment", [postId, commentRef.id], text);
     } catch (err) { toast(friendlyError(err), true); }
     finally { if (submitBtn) submitBtn.disabled = false; }
   };

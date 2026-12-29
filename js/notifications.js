@@ -78,6 +78,12 @@ function localizedNotif(n) {
     case "comment":
       return { title: t("{name} ne aapki post par comment kiya", { name }),
                body: n.body || "" };
+    case "mention": {
+      const body = String(n.body || "");
+      const sep = body.indexOf(": ");
+      return { title: t("{name} ne aapko mention kiya", { name }),
+               body: sep >= 0 ? body.slice(sep + 2) : body };
+    }
     default:
       return { title: n.title, body: n.body };
   }
@@ -129,7 +135,7 @@ function groupedNotifications() {
     // thi aur row kholne par comments bhi nahi khulte the.
     const key = (n.type === "message" || n.type === "group")
       ? `chat:${n.refId || n.actorId}`
-      : (n.type === "like" || n.type === "comment")
+      : (n.type === "like" || n.type === "comment" || n.type === "mention")
         ? `${n.type}:${n.refId || n.id}`
         : n.type === "admin" ? `admin:${n.id}` // har sandesh alag row
         : `${n.type}:${n.actorId || n.id}`;
@@ -384,6 +390,13 @@ export function renderNotifications(el) {
       else state.navigate("chats");
     } else if (n.type === "friend_request" || n.type === "friend_accept") {
       state.navigate("friends");
+    } else if (n.type === "mention") {
+      const [kind, a, b] = String(n.refId || "").split(":");
+      if (kind === "chat" && a) state.openChat(a);
+      else if ((kind === "post" || kind === "comment") && a) {
+        const { openPostFromNotification } = await import("./social.js");
+        openPostFromNotification(a, kind === "comment");
+      } else state.navigate("home");
     } else if (n.type === "like" || n.type === "comment") {
       if (n.refId) {
         const { openPostFromNotification } = await import("./social.js");
