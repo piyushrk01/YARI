@@ -511,7 +511,7 @@ export function friendlyError(err) {
     "auth/invalid-credential": t("Username ya password galat hai. Dobara check karo."),
     "auth/user-not-found": t("Is username ka account nahi mila. Pehle account banao."),
     "auth/wrong-password": t("Password galat hai."),
-    "auth/weak-password": t("Password kam se kam 6 characters ka hona chahiye."),
+    "auth/weak-password": t("Password kam se kam 8 characters ka rakho, jisme letter aur number dono hon."),
     "auth/too-many-requests": t("Bahut zyada try ho gaya. Thodi der baad phir try karo."),
     "auth/network-request-failed": t("Internet connection check karo aur dobara try karo."),
     "permission-denied": t("Permission nahi mili. Shayad aap is chat/group ke member nahi ho, ya rules publish nahi hue."),
