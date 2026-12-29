@@ -576,7 +576,7 @@ function openStoryPrivacyPicker(kind) {
 function openPostDownloadPicker() {
   const current = normalizePostDownload(getSettings().privacy?.postDownload);
   const options = [
-    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo/video original download kar sakte hain.") },
+    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo original download kar sakte hain.") },
     { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Post dekhne wala koi bhi original download kar sakta hai.") },
     { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
   ];
@@ -909,7 +909,7 @@ export function renderSettings(el) {
       <button class="setting-row" data-retention-picker>${icon("timer")}
         <span class="grow"><b>${t("Messages kitne din rahenge")}</b><br><span class="muted small">${esc(t("Nayi chats ke liye default: {value} — uske baad purane messages auto-delete", { value: retentionDaysLabel(normalizeRetentionDays(settings.chat.retentionDefaultDays)) }))}</span></span></button>
       ${switchRowHTML("download", t("Photo/video auto-download"),
-        t("Aayi hui photo/video khud device me save ho jayegi. Browser kabhi-kabhi bina tap ke download rok deta hai, aur file gallery ki jagah Download folder me ja sakti hai."),
+        t("Aayi hui photo khud device me save ho jayegi. Browser kabhi-kabhi bina tap ke download rok deta hai, aur file gallery ki jagah Download folder me ja sakti hai."),
         "chat.autoDownload", settings.chat.autoDownload)}
       ${switchRowHTML("globe", t("Auto-download sirf Wi-Fi par"),
         t("Mobile data bachega — Wi-Fi na ho to auto-download nahi hoga"),
@@ -1684,7 +1684,7 @@ function openAbout() {
   openModal(`
     <div class="modal-title">${t("YARI ke baare me")}</div>
     <p style="line-height:1.65;margin-bottom:12px">
-      ${t("YARI doston ke liye social app hai — private chat, group chat, photo/video/file, feed aur 24 ghante ki stories. Profile photo sabko dikhti hai; profile Public ya Private rakhna aapke haath me hai, aur har post bhi Public ya sirf doston ke liye ho sakti hai. Ye Chrome me chalta hai, home screen par shortcut bana kar app ki tarah use kar sakte ho.")}
+      ${t("YARI doston ke liye social app hai — private chat, group chat, photo/file, feed aur 24 ghante ki stories (story me chhota video bhi). Profile photo sabko dikhti hai; profile Public ya Private rakhna aapke haath me hai, aur har post bhi Public ya sirf doston ke liye ho sakti hai. Ye Chrome me chalta hai, home screen par shortcut bana kar app ki tarah use kar sakte ho.")}
     </p>
     <div class="section-title" style="margin-top:6px">${t("Saaf-saaf seemayein")}</div>
     <ul class="setup-steps">

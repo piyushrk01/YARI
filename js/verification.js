@@ -72,8 +72,7 @@ export async function openVerificationModal() {
           <li>${t("Upar YARI ki jagah apna naam")}</li>
           <li>${t("Chat wallpaper gallery photo + brightness slider (chat ke three-dot me)")}</li>
           <li>${t("App me girti barf (snowfall) — kabhi bhi on/off")}</li>
-          <li>${t("Hafte me 20 post, 6 video (double limit)")}</li>
-          <li>${t("Story video 30 second, story 48 ghante")}</li>
+          <li>${t("Hafte me 20 post (double limit)")}</li>
           <li>${t("5 devices par login")}</li>
           <li>${t("Royal Gold exclusive theme")}</li>
           <li>${t("Profile par post pin + feed me Featured post")}</li>
@@ -193,4 +192,43 @@ export async function openVerificationModal() {
         `<div class="form-error">${esc(friendlyError(err))}</div>`;
     }
   });
+}
+
+
+// Header naam par long-press: seedha naam badalne ki setting.
+// Ye blue-tick feature hai; tick na ho to wahi modal khulega
+// jahan request bheji ja sakti hai.
+export function openHeaderNameModal() {
+  const p = state.profile;
+  if (p?.verified !== true) { openVerificationModal(); return; }
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("edit")} ${t("Header me dikhne wala naam")}</div>
+    <div class="field"><label>${t("Header me dikhne wala naam")}</label>
+      <input class="input" data-header-name-only maxlength="24"
+        value="${esc(p.headerName || "")}" placeholder="YARI" />
+      <div class="hint">${t("Khaali chhodo to YARI dikhega.")}</div></div>
+    <div data-header-name-error></div>
+    <button class="btn btn-primary btn-block" data-header-name-save>${t("Save karo")}</button>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
+  const input = $("[data-header-name-only]", root);
+  const save = async () => {
+    const btn = $("[data-header-name-save]", root);
+    btn.disabled = true;
+    try {
+      const headerName = input.value.trim().slice(0, 24);
+      await updateDoc(doc(db, "users", state.user.uid), { headerName });
+      if (state.profile) state.profile.headerName = headerName;
+      toast(t("Setting save ho gayi."));
+      close(); state.refresh();
+    } catch (err) {
+      $("[data-header-name-error]", root).innerHTML =
+        `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      btn.disabled = false;
+    }
+  };
+  $("[data-header-name-save]", root).onclick = save;
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); save(); }
+  });
+  setTimeout(() => { input.focus(); input.select(); }, 60);
 }

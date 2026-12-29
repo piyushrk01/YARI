@@ -332,6 +332,14 @@ async function sendMessageNow(conv, {
   forwarded = false, sysKey = "", sysParams = null,
 }) {
   const me = state.user.uid;
+  if (type === "video") {
+    throw new Error(t("Video sirf story me chalega. Yahan sirf photo bhejo."));
+  }
+  if (!mediaResourceType) {
+    mediaResourceType = type === "photo" ? "image"
+      : type === "voice" ? "video" : type === "file" ? "raw" : "";
+  }
+  if (type !== "voice") duration = 0;
   // Rules ki seema yahin saaf shabdon me batao — permission-denied
   // jaisi ghumti galti user ko samajh nahi aati.
   if (String(text || "").length > MSG_TEXT_MAX) {
@@ -968,7 +976,7 @@ function drawRoomShell() {
         <button class="icon-btn composer-icon composer-camera" data-camera aria-label="${esc(t("Camera se photo lo"))}" title="${esc(t("Camera se photo lo"))}">${icon("camera")}</button>
         <textarea data-input rows="1" class="auto-grow" autocomplete="off" autocapitalize="sentences" enterkeyhint="${getSettings().chat.enterToSend ? "send" : "enter"}" placeholder="${esc(t("Message…"))}" aria-label="${esc(t("Message likho…"))}">${esc(draft)}</textarea>
         <span class="composer-tools" data-composer-tools>
-          <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo, video ya file bhejo"))}" title="${esc(t("Photo, video ya file bhejo"))}">${chatIcon("attach")}</button>
+          <button class="icon-btn composer-icon" data-attach aria-label="${esc(t("Photo ya file bhejo"))}" title="${esc(t("Photo ya file bhejo"))}">${chatIcon("attach")}</button>
           <button class="icon-btn composer-icon" data-photo aria-label="${esc(t("Gallery se photo choose karo"))}" title="${esc(t("Gallery se photo choose karo"))}">${icon("image")}</button>
           <button class="icon-btn composer-icon" data-emoji aria-label="${esc(t("Emoji"))}" title="${esc(t("Emoji"))}" aria-expanded="false">${chatIcon("emoji")}</button>
         </span>
@@ -1372,7 +1380,7 @@ const autoDownloaded = new Set();
 function maybeAutoDownload(m) {
   const s = getSettings().chat;
   if (!s.autoDownload || !m.mediaUrl || m.viewOnce) return;
-  if (!["photo", "video"].includes(m.type)) return;
+  if (m.type !== "photo") return;
   if (m.senderId === state.user.uid || autoDownloaded.has(m.id)) return;
   if (s.autoDownloadWifiOnly) {
     const conn = navigator.connection;
@@ -1708,12 +1716,12 @@ function openMessageMenu(id) {
     <div class="msg-menu msg-menu-compact">
       ${m.deletedEveryone ? "" : row("reply", "reply", t("Reply"))}
       ${m.text && !m.viewOnce ? `<button type="button" class="msg-menu-row" data-menu-act="copy">${chatIcon("copy")}<span>${esc(t("Copy"))}</span></button>` : ""}
-      ${m.viewOnce || m.deletedEveryone ? "" : row("forward", "forward", t("Forward"))}
+      ${m.viewOnce || m.deletedEveryone || m.type === "video" ? "" : row("forward", "forward", t("Forward"))}
       ${m.viewOnce || m.deletedEveryone ? "" : row("star", "star", isStarred(m.id) ? t("Unstar") : t("Star"))}
       ${m.deletedEveryone || m.viewOnce ? "" : row("pin", "pinChat", t("Pin"))}
       ${row("info", "info", t("Message info"))}
       ${row("select", "check", t("Select"))}
-      ${m.mediaUrl && !m.viewOnce && !m.deletedEveryone ? row("download", "download", t("Original download")) : ""}
+      ${m.mediaUrl && !m.viewOnce && !m.deletedEveryone && m.type !== "video" ? row("download", "download", t("Original download")) : ""}
       ${mine && m.type === "text" && !m.deletedEveryone ? row("edit", "edit", t("Edit")) : ""}
       ${!mine && !m.deletedEveryone ? row("report", "flag", t("Report")) : ""}
       ${row("delete-me", "trash", t("Mere liye delete"), true)}
@@ -1918,18 +1926,14 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     const viewedOnce = (m.viewedBy || []).includes(me);
     if (m.viewOnce && m.mediaUrl && !mine && viewedOnce) {
       media = `<div class="view-once-done">${icon("eyeOff")} ${esc(t("Photo/video dekha ja chuka hai — ek baar wala tha, ab nahi khulega."))}</div>`;
+    } else if (m.type === "video" && m.mediaUrl) {
+      media = `<div class="video-blocked msg-video-blocked">${icon("video")}<b>${esc(t("Video band hai"))}</b><span>${esc(t("Video sirf story me chalta hai."))}</span></div>`;
     } else if (m.viewOnce && m.mediaUrl && !mine) {
       media = `<button class="view-once-btn" data-view-once="${esc(m.id)}">
-        ${icon("eye")} ${esc(m.type === "video"
-          ? t("Ek baar dekhne wali video — dekhne ke liye tap karo")
-          : t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>
+        ${icon("eye")} ${esc(t("Ek baar dekhne wali photo — dekhne ke liye tap karo"))}</button>
         <span class="muted small" style="display:block;margin-top:4px">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</span>`;
     } else if (m.type === "photo" && m.mediaUrl) {
-      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" decoding="async" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
-    } else if (m.type === "video" && m.mediaUrl) {
-      media = `<button type="button" class="msg-media-wrap" data-view-media="${esc(m.id)}" aria-label="${esc(t("Video"))}">
-        <video class="msg-media" src="${esc(videoPreviewUrl(m.mediaUrl, 720))}" poster="${esc(videoPosterUrl(m.mediaUrl, 480))}" playsinline preload="none" tabindex="-1"></video>
-        <span class="msg-play-badge">${icon("play")}</span></button>`;
+      media = `<img class="msg-media" src="${esc(previewUrl(m.mediaUrl, 640))}" alt="${esc(t("Photo"))}" loading="lazy" decoding="async" draggable="false" data-view-media="${esc(m.id)}" tabindex="0" role="button" aria-label="${esc(t("Photo"))}" />`;
     } else if (m.type === "voice" && m.mediaUrl) {
       media = voiceHTML(m);
     } else if (m.type === "file" && m.mediaUrl) {
@@ -1940,7 +1944,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
     }
     // Bada download button nahi — long-press menu me hai hi.
     // Photo/video par sirf chhota gol download icon.
-    const downloadBtn = m.mediaUrl && !m.viewOnce && ["photo", "video"].includes(m.type)
+    const downloadBtn = m.mediaUrl && !m.viewOnce && m.type === "photo"
       ? `<a class="media-dl-icon" href="${esc(originalDownloadUrl(m.mediaUrl, m.fileName))}"
            target="_blank" rel="noopener" download aria-label="${esc(t("Original download"))}">${icon("download")}</a>`
       : "";
@@ -1957,7 +1961,7 @@ function messageHTML(m, conv, isNew = false, group = { first: true, last: true }
       : "";
     const fwd = m.forwarded ? `<span class="forwarded-label">${icon("forward")} ${esc(t("Forward kiya gaya"))}</span>` : "";
     const star = isStarred(m.id) ? `<span class="star-mark">${icon("star")}</span>` : "";
-    const hasMedia = ["photo", "video"].includes(m.type) && !!m.mediaUrl && !m.viewOnce;
+    const hasMedia = ["photo", "video"].includes(m.type) && !!m.mediaUrl;
     // Bubble khud button NAHI hai: uske andar poll option, link,
     // audio controls, quote jaise interactive hisse hote hain —
     // button ke andar button/link galat (nested interactive) hai.
@@ -2314,6 +2318,17 @@ function bindMessageGestures(holder) {
 
   holder.addEventListener("click", (e) => {
     if (!room) return;
+    // Long-press/context-menu ke baad ungli uthne par browser ek
+    // click bhi bhejta hai. Pehle ye click media handler tak
+    // pahunch jata tha, isliye reaction menu ke saath photo bhi
+    // khul jati thi. Suppress check sabse pehle hai.
+    const pressedBubble = e.target.closest("[data-bubble]");
+    if (pressedBubble && room.suppressTap?.id === pressedBubble.dataset.bubble
+        && Date.now() - room.suppressTap.at < 900) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const retry = e.target.closest("[data-retry-messages]");
     if (retry) { room.restartMessages?.(); return; }
     if (e.target.closest("[data-empty-attach]")) { openAttachMenu(); return; }
@@ -2572,7 +2587,7 @@ function renderMessages() {
         ? `<b>${esc(t("Search pura nahi ho paya."))}</b><br>${esc(t("Internet check karke dobara likho — ye 'koi message nahi mila' nahi hai."))}`
         : q ? `<b>${esc(t("Is search me koi message nahi mila."))}</b><br>${esc(t("Kuch aur shabd try karo."))}`
         : blockedDm ? `<b>${esc(t("Aapne is user ko block kiya hua hai."))}</b><br>${esc(t("Message bhejne ke liye pehle unblock karo."))}`
-        : `<b>${esc(t("Baatchit shuru karo!"))}</b><br>${esc(t("Neeche pehla message, photo ya video bhejo."))}<br><button class="btn btn-primary" data-empty-attach>${icon("plus")} ${esc(t("Photo, video ya file bhejo"))}</button>`}
+        : `<b>${esc(t("Baatchit shuru karo!"))}</b><br>${esc(t("Neeche pehla message ya photo bhejo."))}<br><button class="btn btn-primary" data-empty-attach>${icon("plus")} ${esc(t("Photo ya file bhejo"))}</button>`}
     </div>` });
   }
   reconcileKeyed(holder, items);
@@ -2983,16 +2998,15 @@ function openAttachMenu(presetAccept = "") {
     <div class="attach-grid">
       <button class="btn btn-ghost attach-tile" data-camera-pick>${icon("camera")} ${esc(t("Camera se photo lo"))}</button>
       <button class="btn btn-ghost attach-tile" data-pick="image/*" data-multiple="1">${icon("image")} ${esc(t("Photo"))}</button>
-      <button class="btn btn-ghost attach-tile" data-pick="video/*" data-multiple="1">${icon("video")} ${esc(t("Video"))}</button>
       <button class="btn btn-ghost attach-tile" data-pick="*" data-multiple="1">${icon("file")} ${esc(t("Document"))}</button>
       <button class="btn btn-ghost attach-tile" data-poll>${icon("poll")} ${esc(t("Poll"))}</button>
       <button class="btn btn-ghost attach-tile" data-voice>${icon("mic")} ${esc(t("Voice"))}</button>
     </div>
     ${isMediaConfigured ? `
     <p class="muted small" style="margin-top:14px;line-height:1.55">
-      ${esc(t("Photo/video original quality me jayega — koi compression nahi."))}
+      ${esc(t("Photo original quality me jayega — koi compression nahi."))}
       ${esc(t('Saamne wale ko preview ke saath "Original download karo" ka link milega.'))}
-      ${esc(t("Limit: photo 25 MB, video 100 MB, document 25 MB."))}
+      ${esc(t("Limit: ek baar me max 3 photo, har photo 25 MB, document 25 MB. Video band hai."))}
     </p>` : `<div class="form-error" style="margin-top:14px">${esc(t(MEDIA_PENDING_MSG))}</div>`}
     <input type="file" data-file-input class="hidden" />`);
   const input = $("[data-file-input]", root);
@@ -3029,9 +3043,15 @@ function confirmAndSendFiles(files, bound = {}) {
   // wali naam ke saath bata kar chhod do.
   const valid = [];
   const rejected = [];
+  let photoCount = 0;
   for (const f of files) {
-    try { valid.push({ file: f, kind: validateFile(f) }); }
-    catch (err) { rejected.push(`${truncateFileName(f.name, 60)}: ${friendlyError(err)}`); }
+    try {
+      const kind = validateFile(f);
+      if (kind === "photo" && ++photoCount > 3) {
+        throw new Error(t("Ek baar me zyada se zyada 3 photo choose karo."));
+      }
+      valid.push({ file: f, kind });
+    } catch (err) { rejected.push(`${truncateFileName(f.name, 60)}: ${friendlyError(err)}`); }
   }
   if (!valid.length) {
     toast(rejected[0] || t("Koi file choose nahi hui."), true);
@@ -3047,10 +3067,9 @@ function confirmAndSendFiles(files, bound = {}) {
     const url = URL.createObjectURL(file);
     previewUrls.push(url);
     if (kind === "photo") return `<img src="${url}" alt="" />`;
-    if (kind === "video") return `<video src="${url}" controls playsinline></video>`;
     return `<div class="file-chip" style="background:var(--surface-2)">${icon("file")}<span>${esc(truncateFileName(file.name, 80))}<br><span class="small muted">${esc(fmtSize(file.size))}</span></span></div>`;
   }).join("");
-  const canViewOnce = valid.length === 1 && ["photo", "video"].includes(valid[0].kind);
+  const canViewOnce = valid.length === 1 && valid[0].kind === "photo";
   const { root, close } = openModal(`
     <div class="modal-title">${esc(valid.length > 1 ? t("{count} files bhejo", { count: valid.length }) : t("Bhejne se pehle dekho"))}</div>
     <div class="muted small" style="margin-bottom:8px">${esc(t("{name} ko jayega", { name: convTitle(conv) }))}</div>
@@ -3092,7 +3111,7 @@ async function uploadAndSend(valid, caption, viewOnce = false, bound = {}) {
   const replyTo = bound.replyTo || null;
   const holderFor = () => (room?.convId === convId
     ? $("[data-upload]", $("#chat-room")) : null);
-  const thumb = valid.find((v) => v.kind === "photo" || v.kind === "video");
+  const thumb = valid.find((v) => v.kind === "photo");
   const thumbUrl = thumb ? URL.createObjectURL(thumb.file) : "";
   const totalBytes = valid.reduce((sum, v) => sum + v.file.size, 0) || 1;
   const loaded = valid.map(() => 0);
@@ -3120,9 +3139,7 @@ async function uploadAndSend(valid, caption, viewOnce = false, bound = {}) {
       return;
     }
     holder.innerHTML = `<div class="upload-bar upload-bar-cancellable" data-upload-bar>
-      ${thumbUrl ? (thumb.kind === "photo"
-        ? `<img src="${thumbUrl}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px" />`
-        : `<video src="${thumbUrl}" muted playsinline preload="metadata" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px"></video>`) : ""}
+      ${thumbUrl ? `<img src="${thumbUrl}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:10px;float:left;margin-right:10px" />` : ""}
       <span data-upload-label>${esc(labelText)} — ${pct}%</span>
       <button type="button" class="btn btn-ghost btn-sm" data-upload-cancel>${esc(t("Cancel"))}</button>
       <div class="progress"><div data-progress style="width:${pct}%"></div></div></div>`;
@@ -3462,6 +3479,7 @@ async function openViewOnce(messageId) {
   const conv = currentConv();
   const m = findRoomMessage(messageId);
   if (!conv || !m || viewOnceOpening.has(messageId)) return;
+  if (m.type === "video") { toast(t("Video band hai"), true); return; }
   if ((m.viewedBy || []).includes(state.user.uid)) {
     toast(t("Photo/video dekha ja chuka hai — ek baar wala tha, ab nahi khulega."), true);
     return;
@@ -3487,14 +3505,12 @@ async function openViewOnce(messageId) {
     <div class="viewer view-once-viewer">
       <div class="viewer-head">
         <button class="icon-btn" data-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
-        <div class="grow"><b>${esc(m.type === "video" ? t("Ek baar wala video") : t("Ek baar wala photo"))}</b>
+        <div class="grow"><b>${esc(t("Ek baar wala photo"))}</b>
           <div class="small" style="opacity:.8">${esc(t("Band karte hi ye dobara nahi khulega"))}</div>
           <div class="small" style="opacity:.8">${esc(t("Sach ye hai: screenshot ya screen recording roki nahi ja sakti. View once sirf app me dobara khulna rokta hai."))}</div></div>
       </div>
       <div class="viewer-body">
-        ${m.type === "video"
-          ? `<video src="${esc(m.mediaUrl)}" controls autoplay playsinline></video>`
-          : `<img src="${esc(previewUrl(m.mediaUrl, 1080))}" alt="${esc(t("Photo"))}" />`}
+        <img src="${esc(previewUrl(m.mediaUrl, 1080))}" alt="${esc(t("Photo"))}" />
       </div>
       ${m.text ? `<div class="story-caption">${esc(m.text)}</div>` : ""}
     </div>`;
@@ -3514,21 +3530,10 @@ function preloadViewOnceMedia(m) {
     };
     const timer = setTimeout(fail, 25000);
     const done = () => { clearTimeout(timer); resolve(); };
-    if (m.type === "video") {
-      const video = document.createElement("video");
-      video.preload = "auto";
-      video.muted = true;
-      video.playsInline = true;
-      video.oncanplay = done;
-      video.onerror = fail;
-      video.src = m.mediaUrl;
-      video.load();
-    } else {
-      const img = new Image();
-      img.onload = done;
-      img.onerror = fail;
-      img.src = previewUrl(m.mediaUrl, 1080);
-    }
+    const img = new Image();
+    img.onload = done;
+    img.onerror = fail;
+    img.src = previewUrl(m.mediaUrl, 1080);
   });
 }
 
@@ -3536,7 +3541,7 @@ function preloadViewOnceMedia(m) {
 
 export function openForwardPicker(message, extraMessages = []) {
   const allMsgs = [message, ...extraMessages]
-    .filter((m) => m && !m.viewOnce && !m.deletedEveryone);
+    .filter((m) => m && !m.viewOnce && !m.deletedEveryone && m.type !== "video");
   if (!allMsgs.length) {
     toast(t("Ek baar wala media forward nahi ho sakta."), true);
     return;

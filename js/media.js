@@ -36,8 +36,8 @@ export const LIMITS = {
 // photo/video chhota rakha hai. Video story max 10 second.
 export const STORY_LIMITS = {
   photo: 15 * 1024 * 1024,
-  video: 25 * 1024 * 1024,
-  videoSeconds: 10,
+  video: 100 * 1024 * 1024, // 100 MB se kam (strict)
+  videoSeconds: 15,
 };
 
 export function mediaKind(file) {
@@ -84,8 +84,18 @@ export function truncateMediaFileName(name, max = 200) {
   return raw.slice(0, Math.max(1, max - ext.length)) + ext;
 }
 
-export function validateFile(file, kindHint) {
-  const kind = kindHint || mediaKind(file);
+export function validateFile(file, kindHint, opts = {}) {
+  // v2.7.0 owner rule: video sirf story me allowed hai
+  // (max 15 second, 100 MB se kam). Post/chat/profile me band.
+  // Voice recording (audio) isse alag hai.
+  const detected = mediaKind(file);
+  const looksVideo = kindHint === "video" || detected === "video"
+    || (/\.(mp4|mov|webm|3gp|mkv|avi)$/i.test(file?.name || "")
+        && kindHint !== "voice");
+  if (looksVideo && !opts.allowStoryVideo) {
+    throw new Error(t("Video sirf story me chalega. Yahan sirf photo bhejo."));
+  }
+  const kind = kindHint || detected;
   const allow = ALLOWED[kind] || ALLOWED.file;
   const mime = String(file?.type || "").toLowerCase();
   // Voice recording ka naam aksar bina extension ka hota hai aur
@@ -95,13 +105,13 @@ export function validateFile(file, kindHint) {
   const mimeOk = mime !== "" && allow.mimes.includes(mime);
   const extOk = allow.exts.includes(fileExt(file));
   if (!mimeOk && !extOk) {
-    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+    throw new Error(t("Ye file type allowed nahi hai. Photo, voice ya document bhejo."));
   }
   if (mime && !mimeOk && kind !== "file") {
-    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+    throw new Error(t("Ye file type allowed nahi hai. Photo, voice ya document bhejo."));
   }
   const limit = LIMITS[kind] || LIMITS.file;
-  if (file.size > limit) {
+  if (kind === "video" ? file.size >= limit : file.size > limit) {
     const label = { photo: t("Photo"), video: t("Video"), file: t("File"), voice: t("Voice message") }[kind];
     const tip = kind === "video"
       ? t("Chhota video bhejo — original quality jaati hai.")
@@ -134,7 +144,7 @@ async function sniffFileSignature(file, kind) {
   const hex = [...head].map((b) => b.toString(16).padStart(2, "0")).join("");
   const ascii = String.fromCharCode(...head);
   const bad = () => {
-    throw new Error(t("Ye file type allowed nahi hai. Photo, video, voice ya document bhejo."));
+    throw new Error(t("Ye file type allowed nahi hai. Photo, voice ya document bhejo."));
   };
   // Executable / script har haal me band (MZ, ELF, shebang, HTML).
   if (hex.startsWith("4d5a") || hex.startsWith("7f454c46")
@@ -214,8 +224,8 @@ function checkUploadRate(file) {
 // Return: { url, publicId, resourceType, format, bytes, fileName,
 //           width, height, duration }
 export async function uploadMedia(file,
-    { kind, folder = "yari", onProgress, signal } = {}) {
-  const k = validateFile(file, kind);
+    { kind, folder = "yari", onProgress, signal, allowStoryVideo = false } = {}) {
+  const k = validateFile(file, kind, { allowStoryVideo });
   if (!isMediaConfigured) throw new Error(MEDIA_PENDING_MSG);
   await sniffFileSignature(file, k);
   checkUploadRate(file);

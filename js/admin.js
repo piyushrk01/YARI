@@ -110,15 +110,32 @@ async function ensureAdminUnlock(el) {
   if (adminUnlockedUid) lockAdminPanel(); // idle timeout ho gaya
   const user = auth.currentUser;
   if (!user) return false;
-  const providers = (user.providerData || []).map((x) => x.providerId);
-  const hasPassword = providers.includes("password");
+  const providers = user.providerData || [];
+  const providerIds = providers.map((x) => x.providerId);
+  const hasPassword = providerIds.includes("password");
+  const hasGoogle = providerIds.includes("google.com");
+  // Username account ka password credential synthetic
+  // username@yari.local par hota hai, jabki user.email asli
+  // linked email ho sakta hai. Sirf user.email se re-auth karne
+  // par sahi password bhi fail ho jata tha aur panel khulta hi
+  // nahi tha. Isliye providerData ke saare password email —
+  // synthetic pehle, phir asli — ek-ek karke try hote hain.
+  const passwordEmails = providers
+    .filter((x) => x.providerId === "password" && x.email)
+    .map((x) => x.email);
+  const synthetic = passwordEmails
+    .find((e) => e.toLowerCase().endsWith("@yari.local"));
+  const real = passwordEmails
+    .find((e) => !e.toLowerCase().endsWith("@yari.local"));
+  const emailCandidates = [...new Set(
+    [synthetic, real, user.email].filter(Boolean))];
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel lock")}</div>
     <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par app band hone tak dobara nahi maangega.")}</p>
     ${hasPassword ? `<div class="field"><label>${t("Password")}</label>
       <input class="input" type="password" data-admin-pass autocomplete="current-password" /></div>
-      <button class="btn btn-primary btn-block" data-admin-unlock>${t("Panel kholo")}</button>`
-    : `<button class="btn btn-primary btn-block" data-admin-google>${t("Google se confirm karo")}</button>`}
+      <button class="btn btn-primary btn-block" data-admin-unlock>${t("Panel kholo")}</button>` : ""}
+    ${hasGoogle ? `<button class="btn ${hasPassword ? "btn-ghost" : "btn-primary"} btn-block" data-admin-google style="margin-top:10px">${t("Google se confirm karo")}</button>` : ""}
     <div data-admin-lock-error style="margin-top:10px"></div>`;
   const err = (m) => { $("[data-admin-lock-error]", el).innerHTML =
     `<div class="form-error">${esc(m)}</div>`; };
@@ -129,20 +146,46 @@ async function ensureAdminUnlock(el) {
     renderAdmin(el);
   };
   const btn = $("[data-admin-unlock]", el);
-  if (btn) btn.onclick = async () => {
+  const unlockWithPassword = async () => {
+    if (!btn || btn.disabled) return;
+    const password = $("[data-admin-pass]", el).value;
+    if (!password) { err(friendlyError({ code: "auth/missing-password" })); return; }
     btn.disabled = true;
-    try {
-      const cred = EmailAuthProvider.credential(user.email,
-        $("[data-admin-pass]", el).value);
-      await reauthenticateWithCredential(user, cred);
-      done();
-    } catch (e) { err(friendlyError(e)); btn.disabled = false; }
+    let lastErr = null;
+    try { await user.reload(); } catch (_) { /* providerData taaza */ }
+    for (const email of emailCandidates) {
+      try {
+        await reauthenticateWithCredential(user,
+          EmailAuthProvider.credential(email, password));
+        done();
+        return;
+      } catch (e) {
+        lastErr = e;
+        // Galat password har candidate par fail hoga; network/
+        // rate-limit par baaki candidate try karna bekaar hai.
+        if (!["auth/invalid-credential", "auth/wrong-password",
+              "auth/user-mismatch", "auth/invalid-login-credentials"]
+              .includes(e?.code)) break;
+      }
+    }
+    err(friendlyError(lastErr));
+    btn.disabled = false;
   };
+  if (btn) btn.onclick = unlockWithPassword;
+  const passInput = $("[data-admin-pass]", el);
+  if (passInput) {
+    passInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); unlockWithPassword(); }
+    });
+    setTimeout(() => passInput.focus(), 60);
+  }
   const gbtn = $("[data-admin-google]", el);
   if (gbtn) gbtn.onclick = async () => {
     gbtn.disabled = true;
     try {
-      await reauthenticateWithPopup(user, new GoogleAuthProvider());
+      const provider = new GoogleAuthProvider();
+      if (user.email) provider.setCustomParameters({ login_hint: user.email });
+      await reauthenticateWithPopup(user, provider);
       done();
     } catch (e) { err(friendlyError(e)); gbtn.disabled = false; }
   };

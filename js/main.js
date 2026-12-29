@@ -449,10 +449,20 @@ function restoreRoute() {
   } else if (view === "user") {
     view = "friends"; // uid ke bina user page nahi khulta
   }
-  const joinCode = new URLSearchParams(location.search).get("join");
+  const params = new URLSearchParams(location.search);
+  const joinCode = params.get("join");
+  const sharedPostId = params.get("post");
   const banned = state.profile?.banned && !state.isAdmin;
   const openRest = async () => {
-    if (joinCode || banned) return; // invite link / restricted: sirf tab
+    if (banned) return; // restricted: sirf tab
+    // Share/copy link (?post=ID): login ke baad wahi post khule.
+    // Friends-only post ka link permission nahi deta — rules
+    // jise padhne dein, use hi post dikhegi.
+    if (sharedPostId && !joinCode) {
+      openPostFromNotification(sharedPostId);
+      return;
+    }
+    if (joinCode) return; // invite link: sirf tab
     if (route.chatId) {
       const ok = await openChatRoom(route.chatId, { restore: true });
       if (!ok) {
@@ -1679,18 +1689,63 @@ function openGlobalSearch() {
   });
 }
 
+let contextGuardOn = false;
+function guardBrowserContextMenu() {
+  if (contextGuardOn) return;
+  contextGuardOn = true;
+  const editable = (e) => e.target.closest?.(
+    "input, textarea, [contenteditable='true'], [data-allow-select]");
+  // Long-press par Chrome ka Copy/Search menu app ke upar na
+  // aaye. Likhnay wale box me selection/copy hamesha allowed hai.
+  document.addEventListener("contextmenu", (e) => {
+    if (!editable(e)) e.preventDefault();
+  }, true);
+  document.addEventListener("selectstart", (e) => {
+    if (!editable(e)) e.preventDefault();
+  }, true);
+}
+
 function buildShell() {
+  guardBrowserContextMenu();
   shellBuilt = true;
   $("#app-header").innerHTML = `
     <button type="button" class="brand brand-btn" data-header-logo aria-label="YARI"><span class="brand-word">YARI</span></button>
-    <button class="header-search" data-header-search>${icon("search")}<span data-header-search-label></span></button>
+    <span class="header-spacer" aria-hidden="true"></span>
+    <button type="button" class="icon-btn" data-header-search>${icon("search")}</button>
     <button class="icon-btn hidden" data-header-admin>${icon("shield")}</button>
     <button class="icon-btn" data-header-settings>${icon("settings")}</button>
     <button class="icon-btn" data-header-notifs>
       ${icon("bell")}<span class="badge" data-notif-badge hidden></span>
     </button>
     <button class="icon-btn" data-header-profile></button>`;
-  $("[data-header-logo]").onclick = (e) => logoRefresh(e.currentTarget);
+  const brandBtn = $("[data-header-logo]");
+  let brandTimer = null;
+  let brandLongPressedAt = 0;
+  const cancelBrandLongPress = () => {
+    if (brandTimer) clearTimeout(brandTimer);
+    brandTimer = null;
+  };
+  brandBtn.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    cancelBrandLongPress();
+    brandTimer = setTimeout(() => {
+      brandLongPressedAt = Date.now();
+      navigator.vibrate?.(12);
+      import("./verification.js")
+        .then((m) => m.openHeaderNameModal())
+        .catch((err) => toast(friendlyError(err), true));
+    }, 550);
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((ev) =>
+    brandBtn.addEventListener(ev, cancelBrandLongPress));
+  brandBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+  brandBtn.onclick = (e) => {
+    if (Date.now() - brandLongPressedAt < 900) {
+      e.preventDefault();
+      return;
+    }
+    logoRefresh(e.currentTarget);
+  };
   $("[data-header-search]").onclick = () => openGlobalSearch();
   // Gear = Settings page (saari settings wahan). Shield = Admin
   // Panel, sirf admin ke apne screen par dikhta hai — dusre user
@@ -1745,10 +1800,6 @@ function renderShell() {
   };
   setLabel("[data-header-logo]", t("Refresh karo"));
   setLabel("[data-header-search]", t("Search karo"));
-  const searchLabel = document.querySelector("[data-header-search-label]");
-  if (searchLabel && searchLabel.textContent !== t("Search karo")) {
-    searchLabel.textContent = t("Search karo");
-  }
   setLabel("[data-header-admin]", t("Admin Panel"));
   setLabel("[data-header-settings]", t("Settings"));
   setLabel("[data-header-notifs]", t("Notifications"));
@@ -1770,7 +1821,7 @@ function renderShell() {
     if (brandWord.textContent !== headerName) brandWord.textContent = headerName;
     const len = headerName.length;
     brandWord.style.fontSize = len <= 6 ? ""
-      : `calc(${len <= 10 ? 22 : len <= 14 ? 19 : 16}px * var(--font-scale, 1))`;
+      : `calc(${len <= 10 ? 25 : len <= 14 ? 21 : 18}px * var(--font-scale, 1))`;
   }
   // Blue tick snowfall: sirf verified + setting ON ho tabhi.
   syncSnowfall(state.profile.verified === true

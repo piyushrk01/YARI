@@ -69,8 +69,29 @@ export function normalizeConversation(c) {
       ? Number(c.retentionDays) : 7,
   };
 }
+export function postPhotos(p) {
+  p = asObject(p);
+  const items = asArray(p.mediaItems)
+    .filter((x) => x && typeof x === "object" && x.mediaUrl)
+    .slice(0, 3)
+    .map((x) => ({
+      mediaUrl: x.mediaUrl || "",
+      mediaPublicId: x.mediaPublicId || "",
+      fileName: x.fileName || "",
+      fileSize: Number(x.fileSize) || 0,
+    }));
+  if (items.length) return items;
+  // Purani single-photo post.
+  return p.mediaType === "photo" && p.mediaUrl ? [{
+    mediaUrl: p.mediaUrl,
+    mediaPublicId: p.mediaPublicId || "",
+    fileName: p.fileName || "",
+    fileSize: Number(p.fileSize) || 0,
+  }] : [];
+}
 export function normalizePost(p) {
   p = asObject(p);
+  const mediaItems = postPhotos(p);
   return {
     ...p,
     audience: asArray(p.audience),
@@ -81,7 +102,8 @@ export function normalizePost(p) {
     // Purani post me field nahi = count public (dikhna).
     hideCounts: p.hideCounts === true,
     text: p.text || "",
-    mediaUrl: p.mediaUrl || "",
+    mediaUrl: mediaItems[0]?.mediaUrl || p.mediaUrl || "",
+    mediaItems,
     // Video lambai (second) — purani post me na ho to 0, UI
     // tab metadata se naap kar dikhayega, "0:00" jhooth nahi.
     duration: Number(p.duration) || 0,
@@ -542,8 +564,10 @@ export function confirmModal(title, body, confirmLabel) {
 // karta hai, wahan har media par original link hai.
 // Ye app-level rok hai: direct Cloudinary link jiske paas ho wo
 // file khol sakta hai (README me saaf likha hai).
-export function canDownloadMedia(item) {
+export function canDownloadMedia(item, opts = {}) {
   if (!item?.mediaUrl) return false;
+  if ((item.mediaType === "video" || item.type === "video")
+      && !opts.allowStoryVideo) return false;
   const me = state.user?.uid;
   if (item.authorId === me) return true;
   const dl = ["public", "none"].includes(item.download) ? item.download : "friends";
@@ -561,15 +585,16 @@ export function canDownloadMedia(item) {
 export function openMediaViewer(url, type, title = "", fileName = "", opts = {}) {
   const root = $("#modal-root");
   const isVideo = type === "video";
+  // Purana video bhi app me play nahi hoga (v2.7.0).
   const media = isVideo
-    ? `<video src="${esc(url)}" controls autoplay playsinline></video>`
+    ? `<div class="video-blocked">${icon("video")}<b>${esc(t("Video band hai"))}</b><span>${esc(t("Video sirf story me chalta hai."))}</span></div>`
     : `<img src="${esc(url)}" alt="${esc(title)}" draggable="false" />`;
   root.innerHTML = `
     <div class="viewer" role="dialog" aria-modal="true" aria-label="${esc(title || t(isVideo ? "Video" : "Photo"))}">
       <div class="viewer-head">
         <button class="icon-btn viewer-close" data-close aria-label="${esc(t("Band karo"))}">${icon("close")}</button>
         <div class="grow ellipsis"><b>${esc(title)}</b></div>
-        ${opts.allowDownload === false ? "" : `<a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${esc(t("Original download karo"))}</a>`}
+        ${isVideo || opts.allowDownload === false ? "" : `<a class="btn btn-primary btn-sm" href="${esc(originalDownloadUrl(url, fileName))}" target="_blank" rel="noopener" download>${esc(t("Original download karo"))}</a>`}
       </div>
       <div class="viewer-body${isVideo ? "" : " viewer-zoom"}">${media}</div>
     </div>`;

@@ -8,9 +8,9 @@ import {
   state, $, $$, esc, avatarHTML, isOnline, fmtAgo, pairId, toast, notify,
   confirmModal, friendlyError, icon, canViewFullProfile,
   isPublicProfile, isPublicPost, openMediaViewer, canDownloadMedia,
-  openReportModal, shareYari, nameHTML, toMillis,
+  openReportModal, shareYari, nameHTML, toMillis, postPhotos,
 } from "./core.js";
-import { previewUrl, videoPosterUrl, videoPreviewUrl, originalDownloadUrl } from "./media.js";
+import { previewUrl, originalDownloadUrl } from "./media.js";
 import { ensureDM } from "./chat.js";
 import { goBack } from "./history.js";
 import { savePrivateState, privateStateRef } from "./private-state.js";
@@ -359,10 +359,11 @@ export function renderUserProfile(el, uid) {
       <div class="profile-post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
         <div class="muted small">${esc(fmtAgo(post.createdAt))} · ${isPublicPost(post) ? t("Public") : t("Sirf dost")}</div>
         ${post.text ? `<div style="line-height:1.55;margin-top:4px">${esc(post.text)}</div>` : ""}
-        ${post.mediaType === "photo" && post.mediaUrl
-          ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-profile-post-media="${esc(post.id)}" style="cursor:pointer" />`
+        ${postPhotos(post).length
+          ? `<div class="post-photo-grid count-${postPhotos(post).length}">${postPhotos(post).map((photo, i) =>
+              `<img class="post-media" src="${esc(previewUrl(photo.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" draggable="false" data-profile-post-media="${esc(post.id)}" data-profile-photo-index="${i}" style="cursor:pointer" />`).join("")}</div>`
           : post.mediaType === "video" && post.mediaUrl
-            ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
+            ? `<div class="video-blocked post-video-blocked">${icon("video")}<b>${esc(t("Video band hai"))}</b><span>${esc(t("Video sirf story me chalta hai."))}</span></div>`
             : ""}
         ${post.mediaUrl && canDownloadMedia(post)
           ? `<a class="orig-download" href="${esc(originalDownloadUrl(post.mediaUrl, post.fileName))}" target="_blank" rel="noopener" download>${icon("download")} ${t("Original download karo")}</a>` : ""}
@@ -434,7 +435,8 @@ export function renderUserProfile(el, uid) {
   $$("[data-profile-post-media]", root).forEach((img) => {
     img.onclick = () => {
       const post = theirPosts.find((x) => x.id === img.dataset.profilePostMedia);
-      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: p.name }), post.fileName, { allowDownload: canDownloadMedia(post) });
+      const photo = post ? postPhotos(post)[Number(img.dataset.profilePhotoIndex || 0)] : null;
+      if (post && photo) openMediaViewer(photo.mediaUrl, "photo", t("{name} ki post", { name: p.name }), photo.fileName, { allowDownload: canDownloadMedia(post) });
     };
   });
   // Like/comment/share handlers feed wale hi hain. Loaded post

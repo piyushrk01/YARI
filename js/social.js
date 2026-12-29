@@ -11,7 +11,7 @@ import {
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
   icon, toMillis, openReportModal, fmtSize, fmtDuration, isPublicPost, registerModalLayer,
   canDownloadMedia, nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
-  normalizePost,
+  normalizePost, postPhotos,
 } from "./core.js";
 import {
   getSettings, updateSettings,
@@ -55,7 +55,7 @@ const audienceStillValid = (item) => {
 const DAY_MS = 24 * 3600 * 1000;
 const STORY_IMAGE_MS = 7000;
 const STORY_TEXT_MS = 5000;
-const STORY_VIDEO_MAX_MS = 30 * 1000; // blue tick story 30s tak (v2.0.0)
+const STORY_VIDEO_MAX_MS = 15 * 1000; // sabke liye story video max 15s
 
 // Story kab khatm hogi: expiresAt field se, purani stories me
 // createdAt + 24 ghante. Dono na hon (server time abhi aaya nahi)
@@ -95,7 +95,7 @@ export function canViewStory(s) {
 // (README me saaf likha hai) — isliye "koi bhi nahi" ka matlab hai
 // app me download ka raasta nahi dikhega.
 export function canDownloadStory(s) {
-  return canDownloadMedia(s);
+  return canDownloadMedia(s, { allowStoryVideo: true });
 }
 
 // Post ki photo/video original download kaun kar sakta hai (doc ka
@@ -265,30 +265,28 @@ function probeVideoSeconds(file) {
 // video max 10 second (lambi video reject — trim ka jhootha
 // vaada nahi, saaf message ki chhoti trim karke bhejo).
 async function checkStoryFile(file) {
-  const kind = mediaKind(file);
-  if (kind === "file" || kind === "voice") {
+  const kind = validateFile(file, undefined, { allowStoryVideo: true });
+  if (!["photo", "video"].includes(kind)) {
     throw new Error(t("Story me sirf photo ya video chalega."));
   }
   const limit = STORY_LIMITS[kind];
-  if (file.size > limit) {
+  if (kind === "video" ? file.size >= limit : file.size > limit) {
     throw new Error(t("Story ke liye {label} max {limit} ki ho sakti hai, ye {size} ki hai.", {
-      label: kind === "photo" ? t("Photo") : t("Video"),
+      label: t(kind === "video" ? "Video" : "Photo"),
       limit: fmtSize(limit), size: fmtSize(file.size),
     }));
   }
   let duration = 0;
   if (kind === "video") {
     duration = await probeVideoSeconds(file);
-    const maxSec = state.profile?.verified === true ? 30 : STORY_LIMITS.videoSeconds;
-    if (duration > maxSec + 0.25) {
-      throw new Error(t("Story video max {max} second ki ho sakti hai — ye {sec} second ki hai. Chhoti si trim karke bhejo.", {
-        max: maxSec, sec: Math.round(duration),
+    if (duration > STORY_LIMITS.videoSeconds + 0.05) {
+      throw new Error(t("Story video zyada se zyada 15 second ka ho sakta hai. Ye {seconds} second ka hai — chhota trim karke bhejo.", {
+        seconds: Math.ceil(duration),
       }));
     }
   }
   return { kind, duration };
 }
-
 export function storyVisibilityLabel(vis) {
   return vis === "public" ? t("Koi bhi (public)")
     : vis === "private" ? t("Sirf main (private)") : t("Sirf dost");
@@ -303,22 +301,20 @@ export function openStoryComposer() {
   const privacy = getSettings().privacy || {};
   const vis = normalizeStoryVisibility(privacy.storyVisibility);
   const dl = normalizeStoryDownload(privacy.storyDownload);
-  // Expiry/lambai blue tick par alag hai — label bhi wahi sach
-  // bole jo asal me lagega (24/48 ghante, 10/30 second).
-  const verified = state.profile?.verified === true;
-  const expiryHours = verified ? 48 : 24;
-  const videoMaxSec = verified ? 30 : STORY_LIMITS.videoSeconds;
+  // Sabke liye story 24 ghante; video max 15 second.
+  const expiryHours = 24;
+  
   const { root, close } = openModal(`
     <div class="modal-title">${t("Story lagao")} <span class="muted small">(${esc(t("{count} ghante rahegi", { count: expiryHours }))})</span></div>
     <div class="field"><label for="s-text">${t("Text story")}</label>
       <textarea class="input" id="s-text" data-s-text maxlength="200" placeholder="${esc(t("Kya chal raha hai?"))}"></textarea></div>
-    <div class="field"><span class="field-label">${t("Ya photo / video choose karo")}</span>
+    <div class="field"><span class="field-label">${t("Ya photo/video choose karo")}</span>
       <label class="story-file-picker" data-s-picker>
-        <input class="story-file-input" type="file" accept="image/*,video/*" data-s-file />
+        <input class="story-file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,video/3gpp" data-s-file />
         <span class="story-file-picker-icon">${icon("image")}</span>
         <span class="story-file-picker-text">
-          <b data-s-picker-title>${t("Photo / video choose karo")}</b>
-          <span class="muted small" data-s-picker-name>${esc(t("Photo max 15 MB, video max {sec} second (25 MB).", { sec: videoMaxSec }))}</span>
+          <b data-s-picker-title>${t("Photo/video choose karo")}</b>
+          <span class="muted small" data-s-picker-name>${esc(t("Photo max 15 MB. Video max 15 second aur 100 MB se kam."))}</span>
         </span>
       </label>
       <div class="story-file-preview hidden" data-s-preview></div>
@@ -348,7 +344,7 @@ export function openStoryComposer() {
     previewEl.innerHTML = "";
     previewEl.classList.add("hidden");
     $("[data-s-picker-name]", root).textContent =
-      t("Photo max 15 MB, video max {sec} second (25 MB).", { sec: videoMaxSec });
+      t("Photo max 15 MB. Video max 15 second aur 100 MB se kam.");
     $("[data-s-picker]", root).classList.remove("has-file");
   };
   textEl.addEventListener("input", syncPostBtn);
@@ -382,7 +378,7 @@ export function openStoryComposer() {
     const isVideo = mediaKind(file) === "video";
     previewEl.innerHTML = `
       ${isVideo
-        ? `<video class="story-file-preview-media" src="${previewUrl}" controls playsinline></video>`
+        ? `<video class="story-file-preview-media" src="${previewUrl}" controls muted playsinline preload="metadata"></video>`
         : `<img class="story-file-preview-media" src="${previewUrl}" alt="${esc(t("Preview"))}" />`}
       <button type="button" class="story-file-remove" data-s-remove
         aria-label="${esc(t("Hatao"))}">×</button>`;
@@ -415,9 +411,13 @@ export function openStoryComposer() {
         const checked = await checkStoryFile(file);
         mediaType = checked.kind;
         duration = checked.duration;
-        up = await uploadMedia(file, { kind: mediaType, folder: "yari/stories" });
+        up = await uploadMedia(file, { kind: mediaType, folder: "yari/stories", allowStoryVideo: true });
         mediaUrl = up.url;
         if (!duration && up.duration) duration = up.duration;
+        if (mediaType === "video"
+            && (!duration || duration > STORY_LIMITS.videoSeconds + 0.05)) {
+          throw new Error(t("Story video zyada se zyada 15 second ka ho sakta hai."));
+        }
       }
       // Caption aur text dono hon to dono jayenge (nayi line se
       // jude) — ek chup-chaap drop nahi hoga. Rules text max 500.
@@ -438,7 +438,7 @@ export function openStoryComposer() {
         audience: vis === "private" ? [state.user.uid] : audience(),
         viewers: [],
         createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(Date.now() + (verified ? 2 * DAY_MS : DAY_MS)),
+        expiresAt: Timestamp.fromMillis(Date.now() + DAY_MS),
       });
       storyBatch.set(privateStateRef(state.user.uid),
         { rlStoryAt: serverTimestamp() }, { merge: true });
@@ -506,7 +506,7 @@ function openStoryViewer(authorId) {
            <img class="story-main" src="${esc(storyPhotoUrl(s))}" alt="${esc(t("Story"))}" draggable="false" fetchpriority="high" decoding="async" />
          </div>`
       : s.mediaType === "video"
-        ? `<video src="${esc(videoPreviewUrl(s.mediaUrl, 720))}" poster="${esc(videoPosterUrl(s.mediaUrl))}" autoplay playsinline preload="auto" disablepictureinpicture></video>`
+        ? `<video class="story-video" src="${esc(videoPreviewUrl(s.mediaUrl))}" playsinline preload="auto"></video>`
         : `<div class="story-text-big">${esc(s.text)}</div>`;
     const showDownload = canDownloadStory(s);
     root.innerHTML = `
@@ -521,7 +521,7 @@ function openStoryViewer(authorId) {
           <span class="ellipsis">${esc(fmtAgo(s.createdAt))}${mine ? ` · ${esc(t("{count} views", { count: (s.viewers || []).length }))}` : ""}</span>
         </div>
         <div class="story-head-actions">
-          ${s.mediaType === "video" ? `<button class="icon-btn" data-story-mute aria-label="${esc(t("Awaaz on/off karo"))}" aria-pressed="false">${icon("volume")}</button>` : ""}
+          ${s.mediaType === "video" ? `<button class="icon-btn" data-story-mute aria-label="${esc(t("Awaaz on/off"))}" aria-pressed="false">${icon("volume")}</button>` : ""}
           ${showDownload ? `<a class="icon-btn" href="${esc(originalDownloadUrl(s.mediaUrl, s.fileName))}" target="_blank" rel="noopener" download aria-label="${esc(t("Original download"))}" title="${esc(t("Original download"))}">${icon("download")}</a>` : ""}
           <button class="icon-btn" data-story-menu aria-label="${esc(t("Story options"))}" aria-haspopup="true">${icon("dots")}</button>
           <button class="icon-btn" data-story-close aria-label="${esc(t("Band karo"))}">${icon("back")}</button>
@@ -540,7 +540,7 @@ function openStoryViewer(authorId) {
     </div>`;
 
     // ---- Timer engine: photo 7s, text 5s, video apni lambai
-    // (max 10s). Long-press = hold (timer + video dono rukte
+    // (max 15s). Long-press = hold (timer + video dono rukte
     // hain), chhodne par resume. Menu/sheet khula ho, reply type
     // ho raha ho ya app background me ho to bhi rukta hai.
     const viewerEl = root.querySelector(".story-viewer");
@@ -554,9 +554,7 @@ function openStoryViewer(authorId) {
     }
     const bar = root.querySelector(`[data-bar="${index}"]`);
     const video = body.querySelector("video");
-    let durationMs = s.mediaType === "video"
-      ? Math.min(STORY_VIDEO_MAX_MS, s.duration > 0 ? s.duration * 1000 : STORY_VIDEO_MAX_MS)
-      : s.mediaType === "photo" ? STORY_IMAGE_MS : STORY_TEXT_MS;
+    let durationMs = s.mediaType === "photo" ? STORY_IMAGE_MS : STORY_TEXT_MS;
     let elapsed = 0;
     let last = performance.now();
     let raf = 0;
@@ -596,7 +594,7 @@ function openStoryViewer(authorId) {
       if (!isPaused()) {
         if (video) {
           // Video ka apna time hi sach hai (buffering par timer
-          // bhi rukta hai). 10 second se aage kabhi nahi.
+          // bhi rukta hai). 15 second se aage kabhi nahi.
           if (!video.paused && video.readyState >= 2) {
             elapsed = Math.min(video.currentTime * 1000, STORY_VIDEO_MAX_MS);
           }
@@ -900,8 +898,8 @@ function openStoryViewer(authorId) {
 
 // ---------- Feed ----------
 
-let composerFile = null;
-let composerPreviewUrl = ""; // ek hi ObjectURL, kaam khatm par revoke
+let composerFiles = []; // post me 1-3 photo (v2.7.0)
+let composerPreviewUrls = []; // har photo ka ObjectURL, kaam khatm par revoke
 // Is post ki visibility: default user ki profile privacy choice se
 // aata hai (profile public -> post public, private -> sirf dost).
 // Composer me har post ke liye alag se badal sakte ho.
@@ -934,11 +932,9 @@ function resetComposerOptions() {
   composerHideCounts = false;
 }
 function clearComposerFile() {
-  composerFile = null;
-  if (composerPreviewUrl) {
-    URL.revokeObjectURL(composerPreviewUrl);
-    composerPreviewUrl = "";
-  }
+  composerFiles = [];
+  composerPreviewUrls.forEach((u) => URL.revokeObjectURL(u));
+  composerPreviewUrls = [];
 }
 function ensureComposerForUser() {
   const uid = state.user?.uid || null;
@@ -977,10 +973,10 @@ function clearPostDraft() {
 // query enforce nahi ho sakta (README me saaf likha hai), lekin
 // aam user ke liye ye pakki rok hai aur backend halka rehta hai.
 export const POST_LIMIT_WEEK = 10;
-export const VIDEO_POST_LIMIT_WEEK = 3;
-// Blue tick: double limit (20 post, 6 video) — v2.0.0 feature.
+export const VIDEO_POST_LIMIT_WEEK = 0;
+// Blue tick: double post limit (20 post) — v2.0.0 feature.
 export const postLimits = () => state.profile?.verified === true
-  ? { posts: 20, videos: 6 } : { posts: POST_LIMIT_WEEK, videos: VIDEO_POST_LIMIT_WEEK };
+  ? { posts: 20, videos: 0 } : { posts: POST_LIMIT_WEEK, videos: 0 };
 const WEEK_MS = 7 * DAY_MS;
 
 // Pichhle 7 din ki apni posts (server se taaza ginti).
@@ -1185,20 +1181,13 @@ export async function visiblePostsByAuthor(uid, max = 50) {
 // Limit check: { ok } ya { ok:false, message } exact date/time ke
 // saath kab phir post kar sakte ho (sabse purani post 7 din purani
 // hote hi jagah khulegi).
-export function postLimitCheck(weekPosts, isVideo) {
+export function postLimitCheck(weekPosts) {
   const lim = postLimits();
   if (weekPosts.length >= lim.posts) {
     const freeAt = toMillis(weekPosts[0].createdAt) + WEEK_MS;
     return { ok: false, message: t(
       "Is hafte ki {count} posts puri ho gayi hain. Agli post {when} ke baad kar sakte ho.",
       { count: lim.posts, when: fmtExactDateTime(freeAt) }) };
-  }
-  const videos = weekPosts.filter((p) => p.mediaType === "video");
-  if (isVideo && videos.length >= lim.videos) {
-    const freeAt = toMillis(videos[0].createdAt) + WEEK_MS;
-    return { ok: false, message: t(
-      "Is hafte ki {count} video posts puri ho gayi hain. Agli video post {when} ke baad kar sakte ho — photo/text post abhi bhi kar sakte ho.",
-      { count: lim.videos, when: fmtExactDateTime(freeAt) }) };
   }
   return { ok: true };
 }
@@ -1216,10 +1205,8 @@ export function feedComposerHTML() {
     </div>
     <div data-post-preview></div>
     <div class="composer-actions">
-      <label class="btn btn-ghost btn-sm" style="cursor:pointer">${icon("image")} ${t("Photo")}
-        <input type="file" accept="image/*" data-post-file class="hidden" /></label>
-      <label class="btn btn-ghost btn-sm" style="cursor:pointer">${icon("video")} ${t("Video")}
-        <input type="file" accept="video/*" data-post-file class="hidden" /></label>
+      <label class="btn btn-ghost btn-sm" style="cursor:pointer">${icon("image")} <span data-post-photo-label>${t("Photos choose karo (1–3)")}</span>
+        <input type="file" accept="image/jpeg,image/png,image/gif,image/webp" multiple data-post-file class="hidden" /></label>
       <span class="grow"></span>
       <span class="muted small" data-post-status aria-live="polite"></span>
       <button class="btn btn-primary btn-sm" data-post-submit>${t("Post karo")}</button>
@@ -1232,7 +1219,7 @@ export function feedComposerHTML() {
     </div>
     <p class="muted small" style="margin-top:8px" data-post-vis-note>${composerVisibility === "public"
       ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
-      : t("Post sirf aapke doston ko dikhegi.")}${isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : ""}</p>
+      : t("Post sirf aapke doston ko dikhegi.")}${isMediaConfigured ? " " + t("Photo original quality me jayega. Video band hai.") : ""}</p>
     <div class="muted small" style="margin-top:12px;font-weight:750">${icon("download")} ${t("Post kaun download kar sakta hai?")}</div>
     <div class="visibility-picker" role="group" aria-label="${esc(t("Post kaun download kar sakta hai?"))}">
       ${[["friends", "users", t("Sirf dost")], ["public", "globe", t("Koi bhi")], ["none", "block", t("Koi bhi nahi")]].map(([id, ic, label]) => `
@@ -1252,25 +1239,29 @@ export function feedComposerHTML() {
 
 function paintComposerPreview(root) {
   const preview = $("[data-post-preview]", root);
-  if (!preview || !composerFile) return;
-  // Ek hi ObjectURL reuse karo (#48): pehle har re-render par
-  // naya URL banta tha aur purana kabhi revoke nahi hota tha —
-  // badi video file memory me atki rehti thi. Revoke file
-  // hatne/post hone/user badalne par clearComposerFile karta hai.
-  if (!composerPreviewUrl) composerPreviewUrl = URL.createObjectURL(composerFile);
-  const url = composerPreviewUrl;
-  preview.innerHTML = `
-    <div class="media-preview">
-      ${mediaKind(composerFile) === "video"
-        ? `<video src="${url}" controls playsinline></video>`
-        : `<img src="${url}" alt="${esc(t("Preview"))}" />`}
-      <button class="media-remove" data-post-remove aria-label="${esc(t("Hatao"))}">×</button>
-    </div>`;
-  $("[data-post-remove]", preview).onclick = () => {
-    clearComposerFile();
-    preview.innerHTML = "";
-    $$("[data-post-file]", root).forEach((i) => { i.value = ""; });
-  };
+  const label = $("[data-post-photo-label]", root);
+  if (label) label.textContent = composerFiles.length
+    ? t("{count}/3 photo choose hue", { count: composerFiles.length })
+    : t("Photos choose karo (1–3)");
+  if (!preview) return;
+  if (!composerFiles.length) { preview.innerHTML = ""; return; }
+  while (composerPreviewUrls.length < composerFiles.length) {
+    composerPreviewUrls.push(URL.createObjectURL(
+      composerFiles[composerPreviewUrls.length]));
+  }
+  preview.innerHTML = `<div class="composer-photo-grid count-${composerFiles.length}">${
+    composerFiles.map((file, i) => `
+      <div class="media-preview">
+        <img src="${composerPreviewUrls[i]}" alt="${esc(t("Preview"))}" />
+        <button type="button" class="media-remove" data-post-remove="${i}" aria-label="${esc(t("Hatao"))}">×</button>
+      </div>`).join("")}</div>`;
+  $$("[data-post-remove]", preview).forEach((b) => b.onclick = () => {
+    const i = Number(b.dataset.postRemove);
+    composerFiles.splice(i, 1);
+    const [url] = composerPreviewUrls.splice(i, 1);
+    if (url) URL.revokeObjectURL(url);
+    paintComposerPreview(root);
+  });
 }
 
 export function bindFeedComposer(root) {
@@ -1278,7 +1269,7 @@ export function bindFeedComposer(root) {
   // composerFile yahan saaf NAHI karte: snapshot re-render par
   // choose ki hui photo/video ka preview dobara ban jaye, warna
   // user ko lagega file gayab ho gayi (atka-screen fix ka hissa).
-  if (composerFile) paintComposerPreview(root);
+  paintComposerPreview(root);
   // Options panel khula tha to re-render ke baad bhi khula rahe.
   const optionsEl = $("[data-composer-options]", root);
   if (optionsEl) optionsEl.addEventListener("toggle", () => {
@@ -1299,11 +1290,9 @@ export function bindFeedComposer(root) {
     Promise.all([myPostsThisWeek(), postCountFromServer()])
       .then(([week, total]) => {
         if (!limitNote.isConnected) return;
-        const videos = week.filter((p) => p.mediaType === "video").length;
         limitNote.textContent = t(
-          "Is hafte {left}/{total} post bache hain (video {vleft}/{vtotal} bache).",
-          { left: Math.max(0, postLimits().posts - week.length), total: postLimits().posts,
-            vleft: Math.max(0, postLimits().videos - videos), vtotal: postLimits().videos })
+          "Is hafte {left}/{total} post bache hain.",
+          { left: Math.max(0, postLimits().posts - week.length), total: postLimits().posts })
           + (total !== null ? ` · ${t("Posts")}: ${total}` : "");
       }).catch(() => { limitNote.textContent = ""; });
   }
@@ -1338,16 +1327,28 @@ export function bindFeedComposer(root) {
     if (note) note.textContent = (composerVisibility === "public"
       ? t("Ye post YARI ke sab logged-in users ko dikhegi.")
       : t("Post sirf aapke doston ko dikhegi."))
-      + (isMediaConfigured ? " " + t("Photo/video original quality me jayega.") : "");
+      + (isMediaConfigured ? " " + t("Photo original quality me jayega. Video band hai.") : "");
   });
   $$("[data-post-file]", root).forEach((input) => {
     input.onchange = () => {
-      const file = input.files[0];
-      if (!file) return;
-      try { validateFile(file); } catch (err) { toast(friendlyError(err), true); return; }
-      clearComposerFile(); // purani file ka ObjectURL revoke (#48)
-      composerFile = file;
-      paintComposerPreview(root);
+      const files = [...input.files];
+      input.value = "";
+      if (!files.length) return;
+      let added = 0;
+      for (const file of files) {
+        if (composerFiles.length >= 3) {
+          toast(t("Ek baar me zyada se zyada 3 photo choose karo."), true);
+          break;
+        }
+        try {
+          if (validateFile(file) !== "photo") {
+            throw new Error(t("Post me sirf photo chalega. Video band hai."));
+          }
+        } catch (err) { toast(friendlyError(err), true); continue; }
+        composerFiles.push(file);
+        added++;
+      }
+      if (added) paintComposerPreview(root);
     };
   });
   const submit = $("[data-post-submit]", root);
@@ -1355,43 +1356,54 @@ export function bindFeedComposer(root) {
   submit.onclick = async () => {
     const text = $("[data-post-text]", root).value.trim();
     const status = $("[data-post-status]", root);
-    if (!text && !composerFile) { toast(t("Kuch likho ya photo/video choose karo."), true); return; }
+    if (!composerFiles.length) {
+      toast(t("Post ke liye kam se kam 1 photo choose karo. Zyada se zyada 3 photo."), true);
+      return;
+    }
     submit.disabled = true;
     try {
       // Hafta limit pehle check karo — upload se pehle, taaki
       // limit puri ho to media upload hi na ho.
-      const isVideo = !!composerFile && mediaKind(composerFile) === "video";
-      const check = postLimitCheck(await myPostsThisWeek(true), isVideo);
+      const check = postLimitCheck(await myPostsThisWeek(true));
       if (!check.ok) {
         toast(friendlyError(check.message), true);
         submit.disabled = false;
         return;
       }
-      let mediaUrl = "", mediaType = "text", up = null, duration = 0;
-      if (composerFile) {
-        mediaType = validateFile(composerFile);
-        // Video lambai pehle naapo taaki doc me save ho aur feed
-        // me sahi duration dikhe (0:00 wala jhooth nahi).
-        if (mediaType === "video") duration = await probeVideoSeconds(composerFile);
+      const mediaType = "photo";
+      const uploads = [];
+      for (let i = 0; i < composerFiles.length; i++) {
+        const file = composerFiles[i];
+        if (validateFile(file) !== "photo") {
+          throw new Error(t("Post me sirf photo chalega. Video band hai."));
+        }
         status.textContent = t("Original upload ho raha hai… {pct}%", { pct: 0 });
-        up = await uploadMedia(composerFile, {
-          kind: mediaType, folder: "yari/posts",
-          onProgress: (pct) => { status.textContent = t("Original upload ho raha hai… {pct}%", { pct }); },
-        });
-        mediaUrl = up.url;
-        if (!duration && up.duration) duration = up.duration;
+        uploads.push(await uploadMedia(file, {
+          kind: "photo", folder: "yari/posts",
+          onProgress: (pct) => {
+            const overall = Math.round(((i + pct / 100) / composerFiles.length) * 100);
+            status.textContent = t("Original upload ho raha hai… {pct}%", { pct: overall });
+          },
+        }));
       }
+      const mediaItems = uploads.map((up) => ({
+        mediaUrl: up.url,
+        mediaPublicId: up.publicId || "",
+        fileName: up.fileName || "",
+        fileSize: up.bytes || 0,
+      }));
+      const first = mediaItems[0];
       // Post + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek post; rlPostAt usi batch me chahiye).
       const postDoc = {
-        authorId: state.user.uid, text, mediaUrl, mediaType,
-        mediaPublicId: up?.publicId || "",
-        fileName: up?.fileName || "", fileSize: up?.bytes || 0,
+        authorId: state.user.uid, text,
+        mediaUrl: first.mediaUrl, mediaType, mediaItems,
+        mediaPublicId: first.mediaPublicId,
+        fileName: first.fileName, fileSize: first.fileSize,
         audience: audience(), visibility: composerVisibility,
         download: composerDownload, hideCounts: composerHideCounts,
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
-        ...(duration > 0 ? { duration: Math.round(duration * 10) / 10 } : {}),
       };
       const commitPost = async (docData) => {
         const batch = writeBatch(db);
@@ -1400,17 +1412,7 @@ export function bindFeedComposer(root) {
           { rlPostAt: serverTimestamp() }, { merge: true });
         await batch.commit();
       };
-      let addPromise = commitPost(postDoc);
-      // Purane rules duration field rok dein to post na ruke:
-      // bina duration ke ek baar phir try (batch atomic hai,
-      // pehla fail hua to kuch save nahi hua).
-      if (duration > 0) {
-        addPromise = addPromise.catch(async (err) => {
-          if (err?.code !== "permission-denied") throw err;
-          const { duration: _drop, ...withoutDuration } = postDoc;
-          await commitPost(withoutDuration);
-        });
-      }
+      const addPromise = commitPost(postDoc);
       // Server ack slow ho to screen atki na rahe, lekin "Post ho
       // gayi" tabhi bolo jab ack aa jaye. Ack na aaya ho to sach
       // bolo ki bhej rahe hain, aur draft tab tak saaf mat karo
@@ -1545,11 +1547,12 @@ function postHTML(post) {
   const showCounts = !(post.hideCounts && !mine);
   const authorName = mine
     ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author);
-  const durationLabel = fmtDuration(post.duration);
-  const mediaInner = post.mediaType === "photo" && post.mediaUrl
-    ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" />`
+  const photos = postPhotos(post);
+  const mediaInner = photos.length
+    ? `<div class="post-photo-grid count-${photos.length}">${photos.map((photo, i) =>
+        `<img class="post-media" src="${esc(previewUrl(photo.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" draggable="false" data-post-media="${esc(post.id)}" data-post-photo-index="${i}" />`).join("")}</div>`
     : post.mediaType === "video" && post.mediaUrl
-      ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata" data-post-video="${esc(post.id)}"></video>`
+      ? `<div class="video-blocked post-video-blocked">${icon("video")}<b>${esc(t("Video band hai"))}</b><span>${esc(t("Video sirf story me chalta hai."))}</span></div>`
       : "";
   // Double-tap par dil (.like-heart-pop, bindFeed .show class
   // lagata hai) media ke upar aata hai. Video par duration badge:
@@ -1558,7 +1561,6 @@ function postHTML(post) {
   const media = mediaInner
     ? `<div class="post-media-wrap" data-post-media-wrap="${esc(post.id)}">
         ${mediaInner}
-        ${post.mediaType === "video" ? `<span class="post-video-duration" data-video-duration="${esc(post.id)}">${esc(durationLabel)}</span>` : ""}
         <span class="like-heart-pop" aria-hidden="true">${icon("heart")}</span>
       </div>`
     : "";
@@ -1898,11 +1900,9 @@ export function openSavedPosts() {
           <button class="btn btn-ghost btn-sm" data-saved-remove="${esc(post.id)}">${t("Hatao")}</button></div>`;
       }
       const author = state.users.get(post.authorId);
-      const thumb = post.mediaType === "photo" && post.mediaUrl
-        ? `<img class="avatar sm saved-post-thumb" src="${esc(previewUrl(post.mediaUrl, 160))}" alt="" loading="lazy" />`
-        : post.mediaType === "video" && post.mediaUrl
-          ? `<img class="avatar sm saved-post-thumb" src="${esc(videoPosterUrl(post.mediaUrl))}" alt="" loading="lazy" />`
-          : avatarHTML(author, "sm");
+      const thumb = postPhotos(post)[0]
+        ? `<img class="avatar sm saved-post-thumb" src="${esc(previewUrl(postPhotos(post)[0].mediaUrl, 160))}" alt="" loading="lazy" />`
+        : avatarHTML(author, "sm");
       return `<div class="list-row saved-post-row">
         <button type="button" class="grow saved-post-open" data-saved-open="${esc(post.id)}"
           style="display:flex;gap:10px;align-items:center;text-align:left;background:none;border:0;color:inherit;min-width:0">
@@ -2001,7 +2001,7 @@ function openPostVisibilitySheet(post) {
 function openPostDownloadSheet(post) {
   const current = postDownloadOf(post);
   const options = [
-    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo/video original download kar sakte hain.") },
+    { id: "friends", icon: "users", label: t("Sirf dost"), desc: t("Sirf aapke dost is post ki photo original download kar sakte hain.") },
     { id: "public", icon: "globe", label: t("Koi bhi"), desc: t("Post dekhne wala koi bhi original download kar sakta hai.") },
     { id: "none", icon: "block", label: t("Koi bhi nahi"), desc: t("App me kisi ko is post ka download button nahi dikhega. Aap khud hamesha download kar sakte ho.") },
   ];
@@ -2072,9 +2072,12 @@ export function bindFeed(root) {
     };
     let tapTimer = null;
     wrap.addEventListener("click", (e) => {
-      if (e.target.closest("video")) return;
       const post = findKnownPost(postId);
-      if (!post || post.mediaType !== "photo") return;
+      const photos = post ? postPhotos(post) : [];
+      if (!post || !photos.length) return;
+      const index = Number(e.target.closest("[data-post-photo-index]")
+        ?.dataset.postPhotoIndex || 0);
+      const photo = photos[index] || photos[0];
       if (tapTimer) {
         clearTimeout(tapTimer);
         tapTimer = null;
@@ -2083,27 +2086,12 @@ export function bindFeed(root) {
       }
       tapTimer = setTimeout(() => {
         tapTimer = null;
-        openMediaViewer(post.mediaUrl, "photo",
+        openMediaViewer(photo.mediaUrl, "photo",
           t("{name} ki post", { name: userName(post.authorId) }),
-          post.fileName, { allowDownload: canDownloadPost(post) });
+          photo.fileName, { allowDownload: canDownloadPost(post) });
       }, 300);
     });
-    wrap.addEventListener("dblclick", (e) => {
-      if (e.target.closest("video")) doubleTapLike();
-    });
-  });
-  // Video duration badge: doc me na ho (purani post) to metadata
-  // aate hi asal lambai bhar do.
-  $$("[data-post-video]", root).forEach((video) => {
-    const badge = root.querySelector(
-      `[data-video-duration="${CSS.escape(video.dataset.postVideo)}"]`);
-    if (!badge || badge.textContent.trim()) return;
-    const fill = () => {
-      const label = fmtDuration(video.duration);
-      if (label) badge.textContent = label;
-    };
-    if (video.readyState >= 1) fill();
-    else video.addEventListener("loadedmetadata", fill, { once: true });
+    wrap.addEventListener("dblclick", () => doubleTapLike());
   });
   // Comment preview ka pehla comment (cache me na ho to fetch).
   $$("[data-comment-preview]", root).forEach((el) =>
@@ -2154,25 +2142,40 @@ export function bindFeed(root) {
 }
 
 function openSharePost(post) {
-  // Friends-only post sirf unhi doston ko share hogi jo uski
-  // audience me hain (ya author hai) — warna share karke private
-  // post aise bande tak pahunch jati thi jise dikhni hi nahi thi.
-  // Block kiye dost bhi list me nahi.
+  const url = `${location.origin}${location.pathname}?post=${encodeURIComponent(post.id)}`;
+  const publicPost = isPublicPost(post);
+  // Friends-only post ka caption/photo bahar share text me nahi
+  // jayega. Link khulne par bhi rules permission check karenge.
+  const shareText = publicPost
+    ? (post.text || t("YARI par ye post dekho."))
+    : t("YARI par ye post dekho.");
   const canReceive = (uid) => !blockedIds().has(uid)
-    && (isPublicPost(post)
-      || uid === post.authorId || (post.audience || []).includes(uid));
+    && (publicPost || uid === post.authorId
+      || (post.audience || []).includes(uid));
   const friendProfiles = [...state.friends]
     .filter(canReceive)
     .map((uid) => state.users.get(uid)).filter(Boolean);
-  if (!friendProfiles.length) {
-    toast(isPublicPost(post)
-      ? t("Share karne ke liye pehle dost banao.")
-      : t("Ye sirf-doston wali post hai — ye sirf unhi doston ko share ho sakti hai jinhe ye post dikhti hai."), true);
-    return;
-  }
+  const enc = encodeURIComponent;
+  const platforms = [
+    ["WhatsApp", `https://wa.me/?text=${enc(`${shareText}\n${url}`)}`],
+    ["Telegram", `https://t.me/share/url?url=${enc(url)}&text=${enc(shareText)}`],
+    ["Facebook", `https://www.facebook.com/sharer/sharer.php?u=${enc(url)}`],
+    ["X", `https://twitter.com/intent/tweet?text=${enc(shareText)}&url=${enc(url)}`],
+  ];
   const { root, close } = openModal(`
-    <div class="modal-title">${t("Kis dost ko bhejun?")}</div>
-    ${isPublicPost(post) ? "" : `<p class="muted small" style="line-height:1.55;margin-bottom:10px">${t("Ye sirf-doston wali post hai, isliye sirf wahi dost dikh rahe hain jinhe ye post dikhti hai.")}</p>`}
+    <div class="modal-title">${icon("share")} ${t("Share")}</div>
+    <div class="share-actions">
+      <button type="button" class="btn btn-primary btn-block" data-share-native>${icon("share")} ${t("Dusre apps me share karo")}</button>
+      <button type="button" class="btn btn-ghost btn-block" data-share-copy>${icon("link")} ${t("Link copy karo")}</button>
+      <div class="share-platforms">
+        ${platforms.map(([name, href]) =>
+          `<a class="btn btn-ghost btn-sm" href="${esc(href)}" target="_blank" rel="noopener">${esc(name)}</a>`).join("")}
+      </div>
+      <input class="input" data-share-link readonly value="${esc(url)}" aria-label="${esc(t("Link copy karo"))}" />
+    </div>
+    ${publicPost ? "" : `<p class="muted small" style="line-height:1.55;margin:12px 0">${t("Ye sirf-doston wali post hai. Link sirf wahi khol payega jise ye post dikhti hai.")}</p>`}
+    <div class="section-title" style="margin-top:16px">${t("Kis dost ko bhejun?")}</div>
+    ${friendProfiles.length ? `
     <input class="input" data-share-search type="search" placeholder="${esc(t("Dost search karo…"))}" style="margin-bottom:10px" />
     <div class="list">
       ${friendProfiles.map((p) => `
@@ -2181,9 +2184,37 @@ function openSharePost(post) {
           <span class="grow"><b>${nameHTML(p)}</b><br><span class="muted small">@${esc(p.username)}</span></span>
           <span class="muted">${t("Bhejo")}</span>
         </button>`).join("")}
-    </div>
+    </div>` : `<p class="muted small">${publicPost
+      ? t("Share karne ke liye pehle dost banao.")
+      : t("Ye sirf-doston wali post hai — ye sirf unhi doston ko share ho sakti hai jinhe ye post dikhti hai.")}</p>`}
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Cancel")}</button>`);
-  $("[data-share-search]", root).oninput = (e) => {
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(t("Post link copy ho gaya."));
+    } catch (_) {
+      const input = $("[data-share-link]", root);
+      input?.focus();
+      input?.select();
+      toast(t("Copy nahi hua — link upar se khud copy kar lo."), true);
+    }
+  };
+  $("[data-share-copy]", root).onclick = copyLink;
+  $("[data-share-link]", root).onclick = (e) => e.currentTarget.select();
+  $("[data-share-native]", root).onclick = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "YARI", text: shareText, url });
+        close();
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+    await copyLink();
+  };
+  const search = $("[data-share-search]", root);
+  if (search) search.oninput = (e) => {
     const q = e.target.value.trim().toLowerCase();
     $$("[data-share-to]", root).forEach((b) => {
       b.classList.toggle("hidden", !!q && !b.textContent.toLowerCase().includes(q));
@@ -2195,14 +2226,20 @@ function openSharePost(post) {
       const convId = await ensureDM(b.dataset.shareTo);
       const conv = state.conversations.find((c) => c.id === convId) ||
         { id: convId, type: "dm", members: [state.user.uid, b.dataset.shareTo], mutedBy: [] };
-      const label = `Post share ki (${userName(post.authorId)}): ${post.text || ""}`.trim();
-      if (post.mediaUrl && (post.mediaType === "photo" || post.mediaType === "video")) {
-        await sendMessage(conv, {
-          text: label, type: post.mediaType, mediaUrl: post.mediaUrl,
-          mediaPublicId: post.mediaPublicId || "",
-          fileName: post.fileName || "", fileSize: post.fileSize || 0,
-        });
+      const label = `Post share ki (${userName(post.authorId)}): ${post.text || ""}\n${url}`.trim();
+      const photos = postPhotos(post);
+      if (photos.length) {
+        for (let i = 0; i < photos.length; i++) {
+          await sendMessage(conv, {
+            text: i === 0 ? label : "", type: "photo",
+            mediaUrl: photos[i].mediaUrl,
+            mediaPublicId: photos[i].mediaPublicId || "",
+            fileName: photos[i].fileName || "",
+            fileSize: photos[i].fileSize || 0,
+          });
+        }
       } else {
+        // Purani video/text post: video forward nahi hoga, sirf link.
         await sendMessage(conv, { text: label });
       }
       toast(t("Post dost ko bhej di."));
