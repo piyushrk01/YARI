@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.6.0
+- **Current version:** 2.6.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1108,6 +1108,10 @@ ask the repository owner.
 - Reaction emoji taps now apply immediately with an optimistic chip.
 - Removed the large in-chat "Download original" button; download stays in the long-press menu, with a small icon on photo/video.
 - Larger header wordmark and a cleaner recording pill.
+
+## Version 2.6.1 notes
+
+- Header and bottom-navigation icons no longer sit in circles/chips; clean plain icons stay visible in every theme, the header is compact with a search pill filling the middle, and the header name is sized to avoid clipping.
 
 ## Version 2.6.0 notes
 

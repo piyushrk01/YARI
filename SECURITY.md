@@ -429,6 +429,10 @@ To add true Firebase Cloud Messaging push later:
 
 - UI-only fixes (bubble contrast, reaction tap, download button, header size, recording bar). No rules change.
 
+## v2.6.1 notes
+
+- UI-only header/navigation cleanup. No rules change.
+
 ## v2.6.0 notes
 
 - Rules hardening: banned-account re-creation bypass closed, ghost-identity writes blocked, email reservation binding, group consent/admin-only changes, fake system/notification/report binding, maintenance write gate, append-only admin audit, collection-group admin reads.
