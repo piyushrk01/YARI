@@ -14,7 +14,7 @@ import {
   initHistory, pushHistory, resetHistory, saveRoute, readSavedRoute,
   clearRoute, setRouteUid, seedHistory, ROUTE_VIEWS,
 } from "./history.js";
-import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, needsPasswordReminder, profileHasEmail, handleRedirectResult } from "./auth.js";
+import { renderAuthScreen, renderProfileSetup, renderAddEmailScreen, renderSetPasswordScreen, userNeedsPassword, needsPasswordReminder, profileHasEmail, handleRedirectResult, buildSearchGrams } from "./auth.js";
 import { renderFriends, renderUserProfile } from "./friends.js";
 import {
   renderChats, renderGroups, openChatRoom, closeChatRoom, isChatOpen,
@@ -446,10 +446,18 @@ function paintPresence() {
 function subscribeAll(uid) {
   return new Promise((resolve, reject) => {
     let profileLoaded = false;
+    // Listener error ka toast ek session me ek code par ek hi
+    // baar. Pehle har retry par wahi popup aata tha ("Refresh
+    // the page and try again" baar-baar) — user ke liye wo
+    // khabar ek baar hi kaafi hai, baaki console me.
+    const listenerErrorToasted = new Set();
     const onError = (err) => {
       console.error(err);
-      if (!profileLoaded) reject(err);
-      else toast(friendlyError(err), true);
+      if (!profileLoaded) { reject(err); return; }
+      const code = err?.code || "unknown";
+      if (listenerErrorToasted.has(code)) return;
+      listenerErrorToasted.add(code);
+      toast(friendlyError(err), true);
     };
     // Listener error par Firestore us listener ko hamesha ke liye band
     // kar deta hai — phir friend request/message bina refresh ke
@@ -461,26 +469,46 @@ function subscribeAll(uid) {
       let unsub = null;
       let retryTimer = null;
       let retries = 0;
+      let onFallback = false;
       const start = () => {
         if (stopped) return;
         unsub = onSnapshot(q, (snap) => { retries = 0; handler(snap); }, (err) => {
+          if (stopped) return;
           // Index na bana ho (failed-precondition) aur fallback
           // query di gayi ho to usi par chale jao — ordered query
           // ko baar-baar retry karke reads/error spam nahi.
           if (err?.code === "failed-precondition" && opts.fallbackQuery
-              && q !== opts.fallbackQuery) {
+              && !onFallback) {
             console.warn("Composite index nahi hai, fallback query chalegi:", err);
+            onFallback = true;
             q = opts.fallbackQuery;
             retries = 0;
             retryTimer = setTimeout(start, 300);
             return;
           }
-          // silent listener (public posts): nayi rules publish hone se
-          // pehle permission-denied aayega — toast spam nahi, bas retry.
+          // Fallback bhi fail (jaise stories ki byCreated fallback
+          // ko bhi composite index chahiye): toast BILKUL nahi —
+          // yahi baar-baar wale popup ki jad thi. Sirf
+          // console.warn aur 5 minute baad dheere retry, taaki
+          // index ban jaye to bina refresh ke khud chal pade.
+          // Tab tak wo hissa (stories) khaali/purana dikhega,
+          // lekin app popup se nahi atkega.
+          if (onFallback) {
+            console.warn("Fallback listener bhi fail, 5 min baad retry:", err);
+            retryTimer = setTimeout(start, 5 * 60 * 1000);
+            return;
+          }
+          // silent listener (public posts/stories): nayi rules
+          // publish hone se pehle permission-denied aayega —
+          // toast spam nahi, bas retry.
           if (!opts.silent) onError(err); else console.warn(err);
-          if (stopped) return;
           retries += 1;
-          const delay = Math.min(30000, 2000 * retries);
+          // failed-precondition bina fallback ke bhi index wali
+          // baat hai — jaldi retry se theek nahi hoga, 5 min.
+          const delay = err?.code === "failed-precondition"
+              || (opts.silent && err?.code === "permission-denied")
+            ? 5 * 60 * 1000
+            : Math.min(30000, 2000 * retries);
           retryTimer = setTimeout(start, delay);
         });
       };
@@ -570,16 +598,24 @@ function subscribeAll(uid) {
           && state.user?.uid === uid) rerender();
     };
     state.ensureUsers = ensureUsers;
-    // Search par query: usernameLower prefix + naam prefix.
-    // Naam ka lowercase field nahi hai, isliye jaisa likha aur
-    // Capitalized dono try hote hain (beech ka substring server
-    // par nahi mil sakta — cache wale matches bhi mila lete hain).
-    // "Search me dikho" OFF wala sirf exact username par milega
-    // (Friends page wala hi niyam).
+    // Search par query: searchGrams (beech ka substring bhi) +
+    // usernameLower prefix + naam prefix. Grams naam+username ke
+    // bigram/trigram hain (auth.js buildSearchGrams, likhne ki
+    // har jagah wahi helper). Query ke pehle shabd ka token:
+    // 2 akshar ho to bigram, 3+ ho to pehla trigram — candidate
+    // 50 tak, asal match client par name/username includes se.
+    // Prefix queries bhi rakhi hain: purane account jinke grams
+    // abhi heal nahi hue, wo prefix se mil jayein. Naam ka
+    // lowercase field nahi hai, isliye Capitalized prefix try
+    // hota hai. "Search me dikho" OFF wala sirf exact username
+    // par milega (Friends page wala hi niyam).
     const searchUsersRemote = async (rawQuery) => {
       const q = String(rawQuery || "").trim().toLowerCase();
       if (q.length < 2) return [];
       const cap = q.charAt(0).toUpperCase() + q.slice(1);
+      const firstWord = q.split(/\s+/)[0];
+      const gramToken = firstWord.length === 2
+        ? firstWord : firstWord.slice(0, 3);
       const queries = [
         query(collection(db, "users"),
           where("usernameLower", ">=", q),
@@ -588,6 +624,10 @@ function subscribeAll(uid) {
           where("name", ">=", cap),
           where("name", "<", `${cap}\uf8ff`), limit(20)),
       ];
+      if (gramToken.length >= 2) {
+        queries.push(query(collection(db, "users"),
+          where("searchGrams", "array-contains", gramToken), limit(50)));
+      }
       const byId = new Map();
       const snaps = await Promise.allSettled(queries.map((qq) => getDocs(qq)));
       snaps.forEach((r) => {
@@ -601,15 +641,83 @@ function subscribeAll(uid) {
           byId.set(p.uid, p);
         }
       }
+      // Grams candidate chauda hota hai (token naam/username me
+      // kahin bhi ho sakta hai) — asal niyam client par: poori
+      // query naam ya username me includes ho, aur discoverable
+      // wala niyam (OFF = sirf exact username).
+      const uname = (p) =>
+        p.usernameLower || (p.username || "").toLowerCase();
       const results = [...byId.values()].filter((p) => p.uid !== uid
-        && (p.privacy?.discoverable !== false
-          || (p.usernameLower || "") === q));
+        && ((p.name || "").toLowerCase().includes(q)
+          || uname(p).includes(q))
+        && (p.privacy?.discoverable !== false || uname(p) === q));
       results.forEach((p) => upsertUser(p));
       pruneUsers();
-      return results.sort((a, b) =>
-        (a.name || "").localeCompare(b.name || "")).slice(0, 20);
+      // Exact username / prefix match pehle — grams candidate
+      // bheed me asal banda 20 ki seema se bahar na ho jaye.
+      const rank = (p) => uname(p) === q ? 0
+        : uname(p).startsWith(q) ? 1
+        : (p.name || "").toLowerCase().startsWith(q) ? 2 : 3;
+      return results.sort((a, b) => rank(a) - rank(b)
+        || (a.name || "").localeCompare(b.name || "")).slice(0, 20);
     };
     state.searchUsers = searchUsersRemote;
+    // Suggestions (Friends page): naye users pehle, 50-50 ke
+    // cursor page. Cursor pichle page ke aakhri user ka
+    // createdAt hai (where createdAt < cursor + orderBy desc) —
+    // firebase-init startAfter export nahi karta, isliye value
+    // cursor hai; ek hi createdAt wale do user hon to page ke
+    // kinare par ek chhoot sakta hai (search/cache se milega).
+    // Aaye users upsertUser se cache me — Friends list wahi se
+    // banati hai. createdAt na ho (bahut purana doc) to orderBy
+    // use suggestions me layega hi nahi.
+    const loadSuggestions = async (cursor = null) => {
+      const constraints = [orderBy("createdAt", "desc")];
+      if (cursor) constraints.push(where("createdAt", "<", cursor));
+      constraints.push(limit(50));
+      const snap = await getDocs(
+        query(collection(db, "users"), ...constraints));
+      const users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      users.forEach((profile) => upsertUser(profile));
+      pruneUsers();
+      const last = snap.docs[snap.docs.length - 1];
+      return {
+        users,
+        cursor: last?.data()?.createdAt || cursor || null,
+        hasMore: snap.docs.length === 50,
+      };
+    };
+    state.loadSuggestions = loadSuggestions;
+    // Khud ke searchGrams self-heal: purana account (grams hain
+    // hi nahi) ya naam/username badla ho to profile load par ek
+    // baar theek kar do — warna dusro ki search me khud beech ke
+    // substring se nahi miloge. Helper auth.js wala hi hai
+    // (buildSearchGrams) taaki gram banane ka tareeka har jagah
+    // ek rahe. Signature yaad rakho: har heartbeat snapshot par
+    // write nahi, naam badle to dobara heal. Fail (purani rules)
+    // ho to chup — agle login par phir koshish.
+    let gramsHealedSig = "";
+    let gramsHealAttemptAt = 0;
+    const healOwnSearchGrams = (profile) => {
+      if (!profile?.usernameLower) return;
+      const want = buildSearchGrams(profile.name, profile.usernameLower);
+      const sig = `${uid}|${want.join(",")}`;
+      if (gramsHealedSig === sig) return;
+      const have = Array.isArray(profile.searchGrams)
+        ? profile.searchGrams : [];
+      gramsHealedSig = sig;
+      if (have.length === want.length
+          && want.every((g) => have.includes(g))) return;
+      // Fail ho to har heartbeat snapshot par write ki koshish
+      // nahi — 5 minute baad hi dobara.
+      if (Date.now() - gramsHealAttemptAt < 5 * 60 * 1000) {
+        gramsHealedSig = "";
+        return;
+      }
+      gramsHealAttemptAt = Date.now();
+      updateDoc(doc(db, "users", uid), { searchGrams: want })
+        .catch(() => { gramsHealedSig = ""; });
+    };
     // Users snapshot (dost chunks / admin all) screen par lagao:
     // sirf lastSeen badla ho to poora re-render nahi, sirf dot.
     const applyUsersSnapshot = (snap, authoritativeUids = null) => {
@@ -705,6 +813,7 @@ function subscribeAll(uid) {
         emailLower: ownPrivate.emailLower || snap.data().emailLower || "",
       };
       state.users.set(uid, state.profile);
+      healOwnSearchGrams(snap.data());
       if (!profileLoaded) {
         profileLoaded = true;
         // FAST STARTUP (v1.8.0): pehle app profile snapshot aate hi
@@ -913,8 +1022,15 @@ function subscribeAll(uid) {
     // Chaar queries, merge + dedupe. Composite index chahiye:
     // stories(audience,expiresAt), stories(visibility,expiresAt)
     // (createdAt wale pehle se hain). Index na bana ho to fallback
-    // dusri seema wali query hai — bina-seema wali fallback query
-    // expired doc par atak jati, isliye wo rakhi hi nahi.
+    // dusri seema wali query hai. Bina-composite wali asal
+    // fallback (sirf audience array-contains + limit, client par
+    // expiry filter) SURAKSHIT nahi hai: query me kisi dusre ki
+    // ek bhi expired story aayi to rules poori query ko
+    // permission-denied de dete hain (rules filter nahi hote) —
+    // isliye wo rakhi hi nahi. Dono seema-query fail hon to
+    // listener chup-chaap 5 min retry par rehta hai (sub() ka
+    // fallback niyam), stories khaali dikhegi lekin baar-baar
+    // popup nahi aayega. Chaaro listener silent bhi hain.
     // Aate hi expired stories ka sweep: docs delete, list se bahar.
     let audienceStories = [];
     let publicStories = [];
@@ -950,7 +1066,7 @@ function subscribeAll(uid) {
       return [
         sub(byExpiry("audience", uid),
           fill((v) => { audienceStories = v; }),
-          { fallbackQuery: byCreated("audience", uid) }),
+          { silent: true, fallbackQuery: byCreated("audience", uid) }),
         sub(byExpiry("visibility", "public"),
           fill((v) => { publicStories = v; }),
           { silent: true, fallbackQuery: byCreated("visibility", "public") }),

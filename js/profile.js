@@ -9,7 +9,8 @@
 // rehti hai. Yahan direct updateDoc se theme/privacy nahi likhte.
 
 import {
-  auth, db, doc, updateDoc, EmailAuthProvider, reauthenticateWithCredential,
+  auth, db, doc, getDoc, setDoc, updateDoc, serverTimestamp,
+  EmailAuthProvider, reauthenticateWithCredential,
   updatePassword, GoogleAuthProvider, linkWithCredential,
   arrayUnion, arrayRemove, deleteField,
 } from "./firebase-init.js";
@@ -39,7 +40,7 @@ import {
   normalizeStoryVisibility, normalizeStoryDownload, normalizePostDownload,
   normalizeRetentionDays, RETENTION_DAYS,
 } from "./settings.js";
-import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter, markPasswordStrong, addEmailToProfile, changeEmail, isValidEmail, emailVerificationState, sendVerificationEmail, renderAccountSecuritySection } from "./auth.js";
+import { logout, usernameToEmail, validateStrongPassword, strengthMeterHTML, bindStrengthMeter, markPasswordStrong, addEmailToProfile, changeEmail, isValidEmail, emailVerificationState, sendVerificationEmail, renderAccountSecuritySection, buildSearchGrams } from "./auth.js";
 import {
   localUsageText, handleDownloadMyData, clearDeviceData, offlineCacheOn,
 } from "./local-data.js";
@@ -85,17 +86,19 @@ function setTheme(theme) {
 // hi jagah hai). Public profile par ye public doc me bhi rehti
 // hain taaki sabko dikhein; Private karte hi public doc se
 // scrub ho jati hain.
-// Seema (sach): Private profile par DOST ko bhi about/bio/cover/
-// social links ab nahi dikhenge — dost ke liye alag readable doc
-// banane ke liye firestore.rules me naya match chahiye, jo is
-// batch ke scope me nahi hai. Khud ko hamesha dikhega, Public par
-// sabko dikhega.
+// Details ki dusri copy users/{uid}/details/profile doc me bhi
+// sync hoti hai (v2.2.0) — rules use dost/admin ko padhne dete
+// hain, isliye Private profile par bhi dost ko about/bio/cover/
+// social links dikh sakte hain, lekin anjaan signed-in user ko
+// nahi. Stash hi asal copy hai; details doc uska mirror hai aur
+// har save par poora (full setDoc) dobara likha jata hai.
 export function ownProfileDetails(p = state.profile) {
   const stash = getSettings().profileDetails;
   const base = {
     about: p?.about || "", bio: p?.bio || "",
     coverURL: p?.coverURL || "", coverPublicId: p?.coverPublicId || "",
     socialLinks: normalizeSocialLinks(p?.socialLinks),
+    pronouns: p?.pronouns || "",
   };
   if (!stash || typeof stash !== "object") return base;
   return {
@@ -105,8 +108,11 @@ export function ownProfileDetails(p = state.profile) {
     coverPublicId: stash.coverPublicId ?? base.coverPublicId,
     socialLinks: Array.isArray(stash.socialLinks)
       ? normalizeSocialLinks(stash.socialLinks) : base.socialLinks,
+    pronouns: stash.pronouns ?? base.pronouns,
   };
 }
+
+const detailsDocRef = (uid) => doc(db, "users", uid, "details", "profile");
 
 async function saveProfileDetails(partial) {
   const uid = state.user.uid;
@@ -120,6 +126,16 @@ async function saveProfileDetails(partial) {
   if (settingsSyncFailed) {
     throw new Error(t("Setting is device par save hai, lekin account me sync nahi hui. Internet check karo — login par khud sync ho jayegi."));
   }
+  // Details doc mirror: stash pakka hone ke baad, public scrub
+  // se pehle. Ye fail ho to error upar jayega aur public doc
+  // waisa hi rahega — aadha save nahi hoga.
+  await setDoc(detailsDocRef(uid), {
+    about: details.about, bio: details.bio,
+    coverURL: details.coverURL, coverPublicId: details.coverPublicId,
+    socialLinks: details.socialLinks,
+    pronouns: details.pronouns ?? state.profile?.pronouns ?? "",
+    updatedAt: serverTimestamp(),
+  });
   const isPublic = getSettings().privacy?.profileVisibility === "public";
   await updateDoc(doc(db, "users", uid), isPublic
     ? {
@@ -137,8 +153,10 @@ async function saveProfileDetails(partial) {
 
 // Purane account ki migration: public doc wale details private
 // stash me le jao; Private ho to public doc scrub, Public ho aur
-// public doc khaali ho (stash se) to wapas bhar do. Ek session me
-// ek baar; fail ho to agle render par phir koshish.
+// public doc khaali ho (stash se) to wapas bhar do. Details doc
+// (users/{uid}/details/profile) missing ya stash se purana ho to
+// ek baar sync kar do. Ek session me ek baar; fail ho to agle
+// render par phir koshish.
 let detailsMigrationUid = "";
 function migrateOwnProfileDetails() {
   const p = state.profile;
@@ -149,17 +167,64 @@ function migrateOwnProfileDetails() {
   if (!stash && !hasPublic) return; // settings abhi reconcile ho sakti hai
   detailsMigrationUid = p.uid;
   const isPublic = getSettings().privacy?.profileVisibility === "public";
-  const work = !stash
-    ? saveProfileDetails({
-      about: p.about || "", bio: p.bio || "",
-      coverURL: p.coverURL || "", coverPublicId: p.coverPublicId || "",
-      socialLinks: normalizeSocialLinks(p.socialLinks),
-    })
-    : (hasPublic !== isPublic) ? saveProfileDetails({}) : null;
-  if (work) {
-    work.then(() => state.refresh())
-      .catch(() => { detailsMigrationUid = ""; });
+  const work = (async () => {
+    if (!stash) {
+      await saveProfileDetails({
+        about: p.about || "", bio: p.bio || "",
+        coverURL: p.coverURL || "", coverPublicId: p.coverPublicId || "",
+        socialLinks: normalizeSocialLinks(p.socialLinks),
+        pronouns: p.pronouns || "",
+      });
+      return true;
+    }
+    // Details doc stash se milao — missing/stale ho to sync.
+    // Read hi fail ho jaye (rules/network) to is session me
+    // chhod do — har render par retry ka loop na bane; stash
+    // asal copy hai, agla edit/session sync kar dega.
+    let snap;
+    try { snap = await getDoc(detailsDocRef(p.uid)); }
+    catch (_) { return false; }
+    const cur = snap.exists() ? snap.data() : null;
+    const want = ownProfileDetails(p);
+    const stale = !cur
+      || (cur.about || "") !== want.about
+      || (cur.bio || "") !== want.bio
+      || (cur.coverURL || "") !== want.coverURL
+      || (cur.coverPublicId || "") !== want.coverPublicId
+      || (cur.pronouns || "") !== want.pronouns
+      || JSON.stringify(normalizeSocialLinks(cur.socialLinks))
+        !== JSON.stringify(want.socialLinks);
+    if (stale || hasPublic !== isPublic) {
+      await saveProfileDetails({});
+      return true;
+    }
+    return false;
+  })();
+  work.then((changed) => { if (changed) state.refresh(); })
+    .catch(() => { detailsMigrationUid = ""; });
+}
+
+// searchGrams self-heal: purane account me grams hain hi nahi, ya
+// naam/username badalne ke baad purane pad gaye — khud ki profile
+// load par ek baar theek kar do, warna search me khud nahi
+// miloge. Signature yaad rakho taaki har render par write na ho,
+// lekin naam/username badle to dobara heal ho jaye.
+let gramsHealedSig = "";
+function healOwnSearchGrams() {
+  const p = state.profile;
+  if (!p?.uid || !p.usernameLower) return;
+  const want = buildSearchGrams(p.name, p.usernameLower);
+  const sig = `${p.uid}|${want.join(",")}`;
+  if (gramsHealedSig === sig) return;
+  const have = Array.isArray(p.searchGrams) ? p.searchGrams : [];
+  if (have.length === want.length
+      && want.every((g) => have.includes(g))) {
+    gramsHealedSig = sig;
+    return;
   }
+  gramsHealedSig = sig;
+  updateDoc(doc(db, "users", p.uid), { searchGrams: want })
+    .catch(() => { gramsHealedSig = ""; });
 }
 
 // Glass pardarshita slider (theme picker + Settings dono me).
@@ -528,6 +593,7 @@ export function renderProfile(el) {
   const settings = getSettings();
   const details = ownProfileDetails(p);
   migrateOwnProfileDetails();
+  healOwnSearchGrams();
   const myPosts = state.posts.filter((post) => post.authorId === state.user.uid);
 
   el.innerHTML = `
@@ -733,6 +799,7 @@ export function renderSettings(el) {
     : "";
 
   migrateOwnProfileDetails();
+  healOwnSearchGrams();
   const maxDevices = maxDevicesForMe();
   const authEmail = state.user?.email
     && !state.user.email.toLowerCase().endsWith("@yari.local")
@@ -1236,16 +1303,24 @@ function openEditProfile(focusBio = false, draft = null) {
     e.target.disabled = true;
     e.target.textContent = t("Save ho raha hai…");
     try {
+      const pronouns = $("[data-p-pronouns]", root).value.trim();
       await updateDoc(doc(db, "users", state.user.uid), {
         name,
-        pronouns: $("[data-p-pronouns]", root).value.trim(),
+        pronouns,
+        // Naam badla to searchGrams bhi naye naam se — warna
+        // search purane naam par atki rahegi.
+        searchGrams: buildSearchGrams(name,
+          state.profile.usernameLower
+            || (state.profile.username || "").toLowerCase()),
       });
-      // About/bio/social links private details me (Private par
-      // public doc scrub, Public par public doc me bhi).
+      // About/bio/social links/pronouns private details me
+      // (Private par public doc scrub, Public par public doc me
+      // bhi; details doc mirror har haal me sync hota hai).
       await saveProfileDetails({
         bio: $("[data-p-bio]", root).value.trim(),
         about: $("[data-p-about]", root).value.trim(),
         socialLinks: socialLinks.slice(0, MAX_SOCIAL_LINKS),
+        pronouns,
       });
       toast(t("Profile update ho gayi."));
       close();

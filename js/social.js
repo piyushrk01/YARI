@@ -11,6 +11,7 @@ import {
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
   icon, toMillis, openReportModal, fmtSize, isPublicPost, registerModalLayer,
   canDownloadMedia, nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
+  normalizePost,
 } from "./core.js";
 import {
   getSettings, updateSettings,
@@ -901,9 +902,25 @@ const WEEK_MS = 7 * DAY_MS;
 // 30 second cache: composer har re-render par query nahi marega.
 // Post karte waqt force=true — limit ka faisla taaza data par.
 let weekPostsCache = { uid: null, at: 0, posts: null };
+// Dusre user ki profile par dikhne wali posts ka cache (neeche
+// visiblePostCount / visiblePostsByAuthor). Key uid:viewer hai —
+// ginti/list dekhne wale par nirbhar hai (audience me main hoon
+// ya nahi), isliye sirf uid wali key dusre account par galat
+// ginti de sakti thi.
+const visibleCountCache = new Map(); // uid:viewer -> { at, count, promise }
+const visiblePostsCache = new Map(); // uid:viewer -> { at, posts, promise }
+// Profile se server se aayi posts jo feed page (state.posts) me
+// nahi hain. Like/share/menu handler post yahin se dhundhte hain
+// (findKnownPost) — state.posts me ghusane se purani profile
+// posts Home feed me bhi aa jati.
+const extraPostsById = new Map();
+const findKnownPost = (id) =>
+  state.posts.find((post) => post.id === id) || extraPostsById.get(id);
 export function invalidatePostCounts() {
   weekPostsCache = { uid: null, at: 0, posts: null };
   postCountCache = { uid: null, at: 0, count: null };
+  visibleCountCache.clear();
+  visiblePostsCache.clear();
 }
 export async function myPostsThisWeek(force = false) {
   const uid = state.user.uid;
@@ -961,6 +978,116 @@ export async function postCountFromServer(uid = state.user?.uid) {
   } catch (_) {
     return null;
   }
+}
+
+// Profile par asal me dikhne wali post ginti (server count).
+// Dusre user ke liye: A = uski public posts, B = jin posts ki
+// audience me main hoon (dost wali), C = dono me aane wali
+// (public + audience me main). Dikhne wali kul = A + B - C —
+// sirf public ginne se dost ko uski dost-wali posts ginti se
+// gayab dikhti thi, aur A+B se public-dost posts do baar ginti
+// thi. Khud ke liye saari apni posts (authorId count). Teeno
+// query rules-compatible hain (public ya audience me main).
+// Fail ho to null — UI loaded list wali ginti par rahega.
+// 60 second cache (uid:viewer key), chalti query dobara nahi.
+export async function visiblePostCount(uid) {
+  const viewer = state.user?.uid;
+  if (!uid || !viewer) return null;
+  const key = `${uid}:${viewer}`;
+  const hit = visibleCountCache.get(key);
+  if (hit?.promise) return hit.promise;
+  if (hit && hit.count !== null && Date.now() - hit.at < 60 * 1000) {
+    return hit.count;
+  }
+  const postsRef = collection(db, "posts");
+  const countOf = async (q) => (await getCountFromServer(q)).data().count;
+  const promise = (async () => {
+    try {
+      let count;
+      if (uid === viewer) {
+        count = await countOf(query(postsRef,
+          where("authorId", "==", uid)));
+      } else {
+        const [a, b, c] = await Promise.all([
+          countOf(query(postsRef, where("authorId", "==", uid),
+            where("visibility", "==", "public"))),
+          countOf(query(postsRef, where("authorId", "==", uid),
+            where("audience", "array-contains", viewer))),
+          countOf(query(postsRef, where("authorId", "==", uid),
+            where("visibility", "==", "public"),
+            where("audience", "array-contains", viewer))),
+        ]);
+        count = Math.max(0, a + b - c);
+      }
+      visibleCountCache.set(key, { at: Date.now(), count, promise: null });
+      return count;
+    } catch (_) {
+      visibleCountCache.delete(key);
+      return null;
+    }
+  })();
+  visibleCountCache.set(key,
+    { at: hit?.at || 0, count: hit?.count ?? null, promise });
+  return promise;
+}
+
+// Profile ki posts list server se: public wali + audience wali
+// do query, merge/dedupe, client sort (nayi pehle). orderBy
+// nahi lagaya — authorId+visibility/audience+createdAt composite
+// index na ho to query hi fail ho jati; bina order ke limit(max)
+// har query par hai, isliye max se zyada posts hon to list taaza
+// max ke aas-paas ki hai, pakki taaza max nahi (ginti upar wali
+// count query se pakki hai). Ek query fail ho to dusri ki list
+// chalegi; dono fail hon to null (UI loaded list par rahega).
+// Aayi posts extraPostsById me bhi rehti hain taaki profile par
+// like/share handler chalein (feed me nahi ghusti).
+export async function visiblePostsByAuthor(uid, max = 50) {
+  const viewer = state.user?.uid;
+  if (!uid || !viewer) return null;
+  const key = `${uid}:${viewer}`;
+  const hit = visiblePostsCache.get(key);
+  if (hit?.promise) return hit.promise;
+  if (hit?.posts && Date.now() - hit.at < 60 * 1000) return hit.posts;
+  const postsRef = collection(db, "posts");
+  const queries = uid === viewer
+    ? [query(postsRef, where("authorId", "==", uid), limit(max))]
+    : [
+      query(postsRef, where("authorId", "==", uid),
+        where("visibility", "==", "public"), limit(max)),
+      query(postsRef, where("authorId", "==", uid),
+        where("audience", "array-contains", viewer), limit(max)),
+    ];
+  const promise = (async () => {
+    const snaps = await Promise.allSettled(queries.map((q) => getDocs(q)));
+    const ok = snaps.filter((r) => r.status === "fulfilled");
+    if (!ok.length) {
+      visiblePostsCache.delete(key);
+      return null;
+    }
+    const byId = new Map();
+    ok.forEach((r) => r.value.docs.forEach((d) =>
+      byId.set(d.id, normalizePost({ id: d.id, ...d.data() }))));
+    const posts = [...byId.values()]
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+      .slice(0, max);
+    posts.forEach((post) => extraPostsById.set(post.id, post));
+    // Map bada na ho: 300 se zyada hon to sabse purani entry hatao.
+    for (const id of extraPostsById.keys()) {
+      if (extraPostsById.size <= 300) break;
+      extraPostsById.delete(id);
+    }
+    // Aadhi list (ek query fail) cache mat karo — agli baar poori
+    // koshish ho. Dono chal gayi hon tabhi 60 second cache.
+    if (ok.length === queries.length) {
+      visiblePostsCache.set(key, { at: Date.now(), posts, promise: null });
+    } else {
+      visiblePostsCache.delete(key);
+    }
+    return posts;
+  })();
+  visiblePostsCache.set(key,
+    { at: hit?.at || 0, posts: hit?.posts || null, promise });
+  return promise;
 }
 
 // Limit check: { ok } ya { ok:false, message } exact date/time ke
@@ -1210,37 +1337,130 @@ export function bindFeedComposer(root) {
   };
 }
 
+// Comment preview: pehla comment post doc me nahi hota, isliye
+// bindFeed me ek baar fetch hokar yahan cache rehta hai (session
+// bhar). Fail/null bhi cache — har render par read nahi hoga,
+// preview me sirf "saare comments dekho" rahega.
+const commentPreviewCache = new Map(); // postId -> {authorId,text} | null
+const commentPreviewInFlight = new Set();
+function commentPreviewHTML(post, mine) {
+  if (!post.commentCount) return "";
+  const cached = commentPreviewCache.get(post.id);
+  const first = cached
+    ? `<b>${esc(userName(cached.authorId))}</b> ${esc(cached.text)}` : "";
+  const showAll = post.commentCount > 1
+    ? `<button type="button" class="comment-preview-all"
+        data-post-comments="${esc(post.id)}">${post.hideCounts && !mine
+        ? t("Saare comments dekho")
+        : t("Saare {count} comments dekho", { count: post.commentCount })}</button>`
+    : "";
+  return `<div class="comment-preview" data-comment-preview="${esc(post.id)}">
+    <div class="comment-preview-first" data-preview-first>${first}</div>
+    ${showAll}
+  </div>`;
+}
+function loadCommentPreview(postId, root) {
+  if (commentPreviewCache.has(postId)
+      || commentPreviewInFlight.has(postId)) return;
+  commentPreviewInFlight.add(postId);
+  (async () => {
+    try {
+      const snap = await getDocs(query(
+        collection(db, "posts", postId, "comments"),
+        orderBy("createdAt", "asc"), limit(5)));
+      const comments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const first = comments.find((c) => !c.parentId) || comments[0] || null;
+      commentPreviewCache.set(postId, first
+        ? { authorId: first.authorId, text: first.text || "" } : null);
+      for (const id of commentPreviewCache.keys()) {
+        if (commentPreviewCache.size <= 300) break;
+        commentPreviewCache.delete(id);
+      }
+      if (!first) return;
+      if (first.authorId && !state.users.has(first.authorId)) {
+        await state.ensureUsers?.([first.authorId],
+          { rerender: false }).catch(() => {});
+      }
+      const slot = root.querySelector(
+        `[data-comment-preview="${CSS.escape(postId)}"] [data-preview-first]`);
+      if (slot?.isConnected) {
+        slot.innerHTML =
+          `<b>${esc(userName(first.authorId))}</b> ${esc(first.text || "")}`;
+      }
+    } catch (_) {
+      commentPreviewCache.set(postId, null);
+    } finally {
+      commentPreviewInFlight.delete(postId);
+    }
+  })();
+}
+
+// Feed post (Instagram/X style): header avatar+naam+time+dots,
+// media full-bleed gole kone (.post-media-wrap), action bar me
+// bade saaf icon (like/comment/share, save daahine), caption
+// naam ke saath, comment preview. Saare data-action attribute
+// purane wale hi hain — bindFeed bina badle chalta hai.
 function postHTML(post) {
   const author = state.users.get(post.authorId);
   const mine = post.authorId === state.user.uid;
   const liked = (post.likes || []).includes(state.user.uid);
-  const media = post.mediaType === "photo" && post.mediaUrl
-    ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" style="cursor:pointer" />`
+  const saved = (state.profile?.savedPosts || []).includes(post.id);
+  const showCounts = !(post.hideCounts && !mine);
+  const authorName = mine
+    ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author);
+  const mediaInner = post.mediaType === "photo" && post.mediaUrl
+    ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" />`
     : post.mediaType === "video" && post.mediaUrl
       ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
       : "";
+  // Double-tap par dil (.like-heart-pop, bindFeed .show class
+  // lagata hai) media ke upar aata hai.
+  const media = mediaInner
+    ? `<div class="post-media-wrap" data-post-media-wrap="${esc(post.id)}">
+        ${mediaInner}
+        <span class="like-heart-pop" aria-hidden="true">${icon("heart")}</span>
+      </div>`
+    : "";
+  const caption = post.text
+    ? `<div class="post-caption"><button type="button"
+        class="post-caption-author" data-author="${esc(post.authorId)}">${authorName}</button>
+        <span class="post-caption-text">${esc(post.text)}</span></div>`
+    : "";
+  const actions = `
+    <div class="post-actions">
+      <button type="button" data-post-like="${esc(post.id)}"
+        class="post-action${liked ? " liked" : ""}" aria-pressed="${liked}"
+        aria-label="${esc(t("Pasand"))}" title="${esc(t("Pasand"))}">
+        ${icon("heart")}${showCounts
+          ? `<span class="post-count" data-like-count>${(post.likes || []).length || ""}</span>` : ""}</button>
+      <button type="button" data-post-comments="${esc(post.id)}"
+        class="post-action" aria-expanded="false"
+        aria-label="${esc(t("Comment"))}" title="${esc(t("Comment"))}">
+        ${icon("comment")}${showCounts
+          ? `<span class="post-count">${post.commentCount || ""}</span>` : ""}</button>
+      <button type="button" data-post-share="${esc(post.id)}"
+        class="post-action"
+        aria-label="${esc(t("Share"))}" title="${esc(t("Share"))}">${icon("share")}</button>
+      <button type="button" data-post-save="${esc(post.id)}"
+        class="post-action post-save-btn${saved ? " liked saved" : ""}"
+        aria-pressed="${saved}"
+        aria-label="${esc(t("Save"))}" title="${esc(t("Save"))}">${icon("bookmark")}</button>
+    </div>`;
   return `
-  <article class="post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
+  <article class="post feed-post" id="post-${esc(post.id)}" data-post="${esc(post.id)}">
     <div class="post-head">
-      <button class="post-author-btn" data-author="${esc(post.authorId)}" aria-label="${esc(author?.name || t("Dost"))}">${avatarHTML(author, "sm")}</button>
-      <div class="grow">
-        <b>${mine ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
+      <button type="button" class="post-author-btn" data-author="${esc(post.authorId)}" aria-label="${esc(author?.name || t("Dost"))}">${avatarHTML(author, "sm")}</button>
+      <div class="grow post-head-meta">
+        <button type="button" class="post-author-name" data-author="${esc(post.authorId)}"><b>${authorName}</b></button>
         <div class="muted small">@${esc(author?.username || "")} · ${esc(fmtAgo(post.createdAt))}
           · <span class="vis-tag">${isPublicPost(post) ? `${icon("globe")} ${t("Public")}` : `${icon("lock")} ${t("Sirf dost")}`}</span></div>
       </div>
-      <button class="icon-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>
+      <button type="button" class="icon-btn post-menu-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>
     </div>
     ${(post.adminPinned || post.featured) ? `<div class="post-pin-tag">${icon("pin")} ${post.adminPinned ? t("Admin ne pin ki hai") : t("Featured post")}</div>` : ""}
-    ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : ""}
     ${media}
-    <div class="post-actions">
-      <button data-post-like="${esc(post.id)}" class="${liked ? "liked" : ""}" aria-pressed="${liked}">
-        ${icon("heart")} ${post.hideCounts && !mine ? "" : ((post.likes || []).length || "")} ${t("Pasand")}</button>
-      <button data-post-comments="${esc(post.id)}" aria-expanded="false">
-        ${icon("comment")} ${post.hideCounts && !mine ? "" : (post.commentCount || "")} ${t("Comment")}</button>
-      <button data-post-share="${esc(post.id)}">${icon("share")} ${t("Share")}</button>
-      <button data-post-save="${esc(post.id)}" class="${(state.profile?.savedPosts || []).includes(post.id) ? "liked" : ""}" aria-pressed="${(state.profile?.savedPosts || []).includes(post.id)}">${icon("bookmark")} ${t("Save")}</button>
-    </div>
+    ${media ? actions + caption : caption + actions}
+    ${commentPreviewHTML(post, mine)}
     <div data-comments-holder="${esc(post.id)}" class="hidden"></div>
   </article>`;
 }
@@ -1556,15 +1776,58 @@ export function bindFeed(root) {
     state.loadMoreFeed?.();
   };
   $$("[data-author]", root).forEach((b) => b.onclick = () => openUserProfile(b.dataset.author));
-  $$("[data-post-media]", root).forEach((img) => {
-    img.onclick = () => {
-      const post = state.posts.find((p) => p.id === img.dataset.postMedia);
-      if (post) openMediaViewer(post.mediaUrl, "photo", t("{name} ki post", { name: userName(post.authorId) }), post.fileName, { allowDownload: canDownloadPost(post) });
+  // Media tap: ek tap = photo badi dekho (purana kaam), double
+  // tap = dil pop + like (pehle se liked ho to unlike NAHI,
+  // Instagram jaisa). Ek tap ko 300ms rokna padta hai warna
+  // double-tap par viewer khul jata. Video par controls chalte
+  // rahein, isliye wahan sirf dblclick par dil/like hai.
+  $$("[data-post-media-wrap]", root).forEach((wrap) => {
+    const postId = wrap.dataset.postMediaWrap;
+    const popHeart = () => {
+      const heart = wrap.querySelector(".like-heart-pop");
+      if (!heart) return;
+      heart.classList.remove("show");
+      void heart.offsetWidth; // animation dobara chalane ke liye
+      heart.classList.add("show");
+      setTimeout(() => heart.classList.remove("show"), 750);
     };
+    const doubleTapLike = () => {
+      const post = findKnownPost(postId);
+      if (!post) return;
+      popHeart();
+      if (!(post.likes || []).includes(state.user.uid)) {
+        root.querySelector(
+          `[data-post-like="${CSS.escape(postId)}"]`)?.click();
+      }
+    };
+    let tapTimer = null;
+    wrap.addEventListener("click", (e) => {
+      if (e.target.closest("video")) return;
+      const post = findKnownPost(postId);
+      if (!post || post.mediaType !== "photo") return;
+      if (tapTimer) {
+        clearTimeout(tapTimer);
+        tapTimer = null;
+        doubleTapLike();
+        return;
+      }
+      tapTimer = setTimeout(() => {
+        tapTimer = null;
+        openMediaViewer(post.mediaUrl, "photo",
+          t("{name} ki post", { name: userName(post.authorId) }),
+          post.fileName, { allowDownload: canDownloadPost(post) });
+      }, 300);
+    });
+    wrap.addEventListener("dblclick", (e) => {
+      if (e.target.closest("video")) doubleTapLike();
+    });
   });
+  // Comment preview ka pehla comment (cache me na ho to fetch).
+  $$("[data-comment-preview]", root).forEach((el) =>
+    loadCommentPreview(el.dataset.commentPreview, root));
   $$("[data-post-like]", root).forEach((b) => b.onclick = async () => {
     if (b.disabled) return;
-    const post = state.posts.find((p) => p.id === b.dataset.postLike);
+    const post = findKnownPost(b.dataset.postLike);
     if (!post) return;
     const liked = (post.likes || []).includes(state.user.uid);
     b.disabled = true;
@@ -1578,6 +1841,11 @@ export function bindFeed(root) {
         : [...(post.likes || []), state.user.uid];
       b.classList.toggle("liked", !liked);
       b.setAttribute("aria-pressed", String(!liked));
+      const likeCount = b.querySelector("[data-like-count]");
+      if (likeCount) {
+        likeCount.textContent =
+          post.likes.length ? String(post.likes.length) : "";
+      }
       if (!liked) {
         try {
           await notify(post.authorId, "like", "Post pasand aayi",
@@ -1588,16 +1856,16 @@ export function bindFeed(root) {
     finally { b.disabled = false; }
   });
   $$("[data-post-menu]", root).forEach((b) => b.onclick = () => {
-    const post = state.posts.find((p) => p.id === b.dataset.postMenu);
+    const post = findKnownPost(b.dataset.postMenu);
     if (post) openPostMenu(post);
   });
   $$("[data-post-share]", root).forEach((b) => b.onclick = () => {
-    const post = state.posts.find((p) => p.id === b.dataset.postShare);
+    const post = findKnownPost(b.dataset.postShare);
     if (post) openSharePost(post);
   });
   $$("[data-post-comments]", root).forEach((b) => b.onclick = () => toggleComments(b.dataset.postComments, root));
   $$("[data-post-save]", root).forEach((b) => b.onclick = () => {
-    const post = state.posts.find((p) => p.id === b.dataset.postSave);
+    const post = findKnownPost(b.dataset.postSave);
     if (post) toggleSavePost(post);
   });
 }
@@ -1744,10 +2012,14 @@ function toggleComments(postId, root) {
     // Top-level comments aur unke replies alag karo.
     const tops = comments.filter((c) => !c.parentId);
     const repliesOf = (id) => comments.filter((c) => c.parentId === id);
+    // Preview cache bhi yahi se taaza — pehla comment delete ho
+    // jaye to feed par purana preview atka na rahe.
+    commentPreviewCache.set(postId, tops[0]
+      ? { authorId: tops[0].authorId, text: tops[0].text || "" } : null);
     // Post-author apni post ke har comment ko hata sakta hai
     // (v2.3.0 rules) — button use bhi dikhe, sirf comment wale
     // ko nahi.
-    const postAuthorId = state.posts.find((p) => p.id === postId)?.authorId;
+    const postAuthorId = findKnownPost(postId)?.authorId;
     const commentRow = (c, isReply = false) => {
       const author = state.users.get(c.authorId);
       const canDelete = c.authorId === state.user.uid
@@ -1858,7 +2130,7 @@ function toggleComments(postId, root) {
       fitAutoGrow(input, 150);
       delete input.dataset.parentId;
       input.placeholder = t("Comment likho…");
-      let authorId = state.posts.find((p) => p.id === postId)?.authorId;
+      let authorId = findKnownPost(postId)?.authorId;
       if (!authorId) {
         try {
           authorId = (await getDoc(doc(db, "posts", postId))).data()?.authorId;
