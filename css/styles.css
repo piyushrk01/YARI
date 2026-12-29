@@ -3339,3 +3339,70 @@ input, textarea, [contenteditable="true"], [data-allow-select] {
   user-select: text;
 }
 img { -webkit-user-drag: none; }
+
+/* --- v2.8: styled file picker (native Choose file kabhi nahi) --- */
+.file-picker {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  min-height: 64px; padding: 12px 14px; cursor: pointer;
+  background: var(--surface-2); color: var(--text);
+  border: 1.5px dashed var(--border); border-radius: 16px;
+  transition: border-color .18s ease, background .18s ease;
+}
+.file-picker:hover, .file-picker:focus-within {
+  border-color: var(--accent-2);
+}
+.file-picker.has-file { border-style: solid; border-color: var(--accent-2); }
+.file-picker-input {
+  position: absolute; width: 1px; height: 1px; opacity: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.file-picker-icon {
+  flex: none; display: flex; align-items: center; justify-content: center;
+  width: 42px; height: 42px; border-radius: 13px;
+  background: var(--grad-btn, var(--grad)); color: var(--on-accent, #fff);
+}
+.file-picker-icon svg { width: 22px; height: 22px; }
+.file-picker-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.file-picker-text b { font-size: 15px; }
+.file-picker-text .muted {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Purani story classes bhi isi look par — native button chhupa rahe. */
+.story-file-picker { position: relative; }
+input[type="file"].story-file-input {
+  position: absolute; width: 1px; height: 1px; opacity: 0;
+  overflow: hidden; clip: rect(0 0 0 0);
+}
+
+/* --- v2.8: @mention --- */
+.mention-link {
+  display: inline; padding: 0; margin: 0; border: 0; background: none;
+  color: var(--accent-2); font: inherit; font-weight: 750;
+  cursor: pointer; text-decoration: none;
+}
+.mention-link:hover, .mention-link:focus-visible { text-decoration: underline; }
+.rich-link { color: var(--accent-2); text-decoration: underline; word-break: break-all; }
+.bubble .mention-link, .bubble .rich-link { color: inherit; text-decoration: underline; }
+.story-caption .mention-link, .story-text-big .mention-link,
+.story-caption .rich-link, .story-text-big .rich-link { color: #fff; }
+.mention-menu {
+  position: fixed; z-index: 400; max-height: 320px; overflow-y: auto;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: var(--shadow); padding: 6px;
+}
+.mention-option {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 52px; padding: 7px 9px; text-align: left;
+  border: 0; border-radius: 11px; background: none; color: var(--text);
+  cursor: pointer; font: inherit;
+}
+.mention-option.active, .mention-option:hover { background: var(--surface-2); }
+.mention-empty { padding: 14px; color: var(--muted); font-size: 14px; }
+/* Koi bhi file input native "Choose file" bankar na dikhe —
+   har jagah styled label/button hi picker kholta hai. */
+input[type="file"] {
+  position: absolute !important; width: 1px !important; height: 1px !important;
+  opacity: 0 !important; overflow: hidden !important;
+  clip: rect(0 0 0 0) !important; white-space: nowrap !important;
+}
