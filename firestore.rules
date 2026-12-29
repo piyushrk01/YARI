@@ -165,10 +165,11 @@ service cloud.firestore {
     // hi na ho — use content se rokna purane user ko tod dega).
     function profileEmailOk() {
       return hasProfile()
-        && ((exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+        && (authEmailIsReal()
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
               && emailFormatOk(get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
                    .data.get('email', '')))
-            || emailFormatOk(myProfile().get('email', '')));
+            || emailFormatOk(myProfile().get('email', ''))));
     }
     // Naya content banane ki ijazat: profile doc asal me ho
     // (ghost identity band — sirf Auth account se post/story/
@@ -382,7 +383,8 @@ service cloud.firestore {
     // Ek content me zyada se zyada 5 mention (rules document
     // access seema ke andar rahe), duplicate nahi.
     function mentionsOk(data) {
-      return data.get('mentions', []) is list
+      return data.get('mentions', []) == []
+        || (data.get('mentions', []) is list
         && data.get('mentions', []).size() <= 5
         && data.get('mentions', []).toSet().size()
              == data.get('mentions', []).size()
@@ -390,7 +392,7 @@ service cloud.firestore {
         && mentionAtOk(data.get('mentions', []), 1)
         && mentionAtOk(data.get('mentions', []), 2)
         && mentionAtOk(data.get('mentions', []), 3)
-        && mentionAtOk(data.get('mentions', []), 4);
+        && mentionAtOk(data.get('mentions', []), 4));
     }
     // Rate-limit: content create wale batch me private state ka
     // rl*At field server time par set hona chahiye, aur pichla
@@ -441,7 +443,7 @@ service cloud.firestore {
         && data.get('chatPrefs', {}) is map
         && data.get('chatPrefs', {}).size() <= 500
         && data.get('settings', {}) is map
-        && data.get('settings', {}).size() <= 20
+        && data.get('settings', {}).size() <= 30
         // Nested settings caps: profileDetails (about/bio/cover/
         // social links ki asal copy) aur appearance.wallpaperUrl
         // me MB-bhar ka data ghusana band. Purane settings ke
@@ -450,13 +452,13 @@ service cloud.firestore {
         && strMax(data.get('settings', {}).get('language', ''), 20)
         && strMax(data.get('settings', {}).get('theme', ''), 30)
         && data.get('settings', {}).get('privacy', {}) is map
-        && data.get('settings', {}).get('privacy', {}).size() <= 10
+        && data.get('settings', {}).get('privacy', {}).size() <= 16
         && data.get('settings', {}).get('notifications', {}) is map
         && data.get('settings', {}).get('notifications', {}).size() <= 10
         && data.get('settings', {}).get('chat', {}) is map
         && data.get('settings', {}).get('chat', {}).size() <= 10
         && data.get('settings', {}).get('appearance', {}) is map
-        && data.get('settings', {}).get('appearance', {}).size() <= 12
+        && data.get('settings', {}).get('appearance', {}).size() <= 20
         && strMax(data.get('settings', {}).get('appearance', {})
              .get('wallpaperUrl', ''), 500)
         && strMax(data.get('settings', {}).get('appearance', {})
