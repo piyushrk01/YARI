@@ -3655,3 +3655,56 @@ input[type="file"] {
   white-space: normal; text-align: center; line-height: 1.35;
   justify-content: center;
 }
+
+/* ============================================================
+   v3.0.3 — popup/banner permanent compact fix
+   Koi popup poori chaudi/bada nahi; banner text hamesha
+   poori line me, buttons uske neeche. Vertical text kabhi nahi.
+   ============================================================ */
+.toast-root {
+  width: fit-content; max-width: min(calc(100vw - 32px), 360px);
+  align-items: center; gap: 6px;
+}
+.toast {
+  width: auto; max-width: 100%; min-width: 0;
+  padding: 9px 13px; border-radius: 13px;
+  font-size: calc(13px * var(--font-scale, 1)); line-height: 1.4;
+  text-align: center;
+}
+.form-error, .form-ok {
+  padding: 9px 12px; border-radius: 12px; margin-bottom: 10px;
+  font-size: calc(13.5px * var(--font-scale, 1)); line-height: 1.45;
+  overflow-wrap: break-word; word-break: normal;
+}
+.announce-banner, .install-banner, .update-banner {
+  padding: 10px 12px; border-radius: 15px; gap: 8px;
+  font-size: calc(13.5px * var(--font-scale, 1)); line-height: 1.45;
+}
+.announce-banner { margin-bottom: 12px; }
+.update-banner { width: min(calc(100vw - 28px), 420px); }
+.update-banner-text { flex: 1 1 100%; font-size: calc(13.5px * var(--font-scale, 1)); }
+.update-banner .btn { flex: 1 1 120px; min-height: 40px; padding: 7px 10px; }
+.retention-warning {
+  align-items: flex-start; gap: 8px;
+  margin: 8px 10px 0; padding: 10px 12px; border-radius: 14px;
+  font-size: calc(13px * var(--font-scale, 1)); line-height: 1.45;
+}
+.retention-warning > svg { width: 18px; height: 18px; margin-top: 1px; }
+.retention-warning .grow {
+  flex: 1 1 calc(100% - 30px); min-width: 0;
+  overflow-wrap: break-word; word-break: normal;
+}
+.retention-warning .btn {
+  flex: 1 1 132px; min-height: 40px; padding: 7px 10px;
+  font-size: calc(13px * var(--font-scale, 1)); line-height: 1.3;
+  white-space: normal; text-align: center;
+}
+.msg-load-banner .btn { flex: 0 1 auto; margin-left: auto; }
+.modal-sheet, .story-sheet {
+  padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+  border-radius: 22px 22px 0 0;
+}
+.modal-title { font-size: calc(18px * var(--font-scale, 1)); margin-bottom: 12px; }
+@media (min-width: 700px) {
+  .modal-sheet, .story-sheet { border-radius: 22px; }
+}
