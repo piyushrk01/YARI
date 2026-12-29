@@ -1574,10 +1574,13 @@ service cloud.firestore {
         // chat list query ko createdAt cutoff ke saath aana hoga,
         // warna query me expired doc aate hi poori query rukegi
         // (rules filter nahi hote).
+        // v2.9.4: member saare message padh sakta hai; expired
+        // client chhupata + sweep delete karta hai. Pehle ek
+        // expired message (dusre ka) poori query permission-denied
+        // kar deta tha — bhejne wale ko dikhta, paane wale ko
+        // kuch nahi (one-way chat). Rules query filter nahi hote.
         allow read: if isAdmin()
-          || (hasProfile() && isMember(convId)
-              && (resource.data.senderId == request.auth.uid
-                  || !messageExpired(convId, messageId, resource.data)));
+          || (hasProfile() && isMember(convId));
         allow create: if canCreate() && isMember(convId)
           && (convData(convId).get('type', '') != 'group'
               || convData(convId).get('locked', false) != true
