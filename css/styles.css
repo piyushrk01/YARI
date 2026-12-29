@@ -243,6 +243,16 @@ textarea.input { min-height: 76px; resize: vertical; line-height: 1.5; }
   min-height: 44px; padding: 6px 12px; border-radius: 11px;
   font-weight: 750; font-size: calc(13.5px * var(--font-scale, 1)); color: var(--accent-2);
 }
+/* Password strength meter: 4 hisse, score par rang badalta hai. */
+.pw-meter { display: flex; gap: 5px; margin-top: 8px; }
+.pw-meter span {
+  flex: 1; height: 5px; border-radius: 999px;
+  background: var(--border); transition: background .25s;
+}
+.pw-meter[data-score="1"] span:nth-child(-n+1) { background: #ef4444; }
+.pw-meter[data-score="2"] span:nth-child(-n+2) { background: #f59e0b; }
+.pw-meter[data-score="3"] span:nth-child(-n+3) { background: #84cc16; }
+.pw-meter[data-score="4"] span:nth-child(-n+4) { background: #22c55e; }
 .form-error, .form-ok {
   padding: 12px 15px; border-radius: 14px; line-height: 1.55;
   font-size: calc(14.5px * var(--font-scale, 1)); margin-bottom: 14px;
