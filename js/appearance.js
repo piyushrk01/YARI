@@ -16,6 +16,7 @@ import {
   setLocalImageOverride,
 } from "./core.js";
 import { t } from "./i18n.js";
+import { reportError } from "./safety.js";
 import { uploadMedia, validateFile, isMediaConfigured } from "./media.js";
 
 // ---------- Wallpapers (10 built-in + theme default + apni photo) ----------
@@ -47,7 +48,7 @@ export const FONTS = [
   { id: "rounded", nameKey: "Gol-mol friendly", family: "Nunito:wght@400;700;800",
     stack: `"Nunito", "Segoe UI", system-ui, ${DEVANAGARI}` },
   { id: "serif", nameKey: "Elegant serif", family: "Playfair+Display:wght@500;700;800",
-    stack: `"Playfair Display", Georgia, "Times New Roman", ${DEVANAGARI}` },
+    stack: `"Playfair Display", ${DEVANAGARI}, Georgia, "Times New Roman", serif` },
   { id: "handwritten", nameKey: "Haath ki likhai", family: "Caveat:wght@500;700",
     stack: `"Caveat", "Segoe Script", cursive, ${DEVANAGARI}` },
   { id: "typewriter", nameKey: "Typewriter", family: "Space+Mono:wght@400;700",
@@ -59,7 +60,7 @@ export const FONTS = [
   { id: "inter", nameKey: "Inter modern", family: "Inter:wght@400;600;700",
     stack: `"Inter", "Segoe UI", system-ui, ${DEVANAGARI}` },
   { id: "lora", nameKey: "Lora reading serif", family: "Lora:wght@400;600;700",
-    stack: `"Lora", Georgia, "Times New Roman", ${DEVANAGARI}` },
+    stack: `"Lora", ${DEVANAGARI}, Georgia, "Times New Roman", serif` },
   { id: "dancing-script", nameKey: "Dancing Script script",
     family: "Dancing+Script:wght@500;700",
     stack: `"Dancing Script", "Segoe Script", cursive, ${DEVANAGARI}` },
@@ -69,7 +70,7 @@ export const FONTS = [
     stack: `"Rubik", "Segoe UI", system-ui, ${DEVANAGARI}` },
   { id: "merriweather", nameKey: "Merriweather book serif",
     family: "Merriweather:wght@400;700;900",
-    stack: `"Merriweather", Georgia, "Times New Roman", ${DEVANAGARI}` },
+    stack: `"Merriweather", ${DEVANAGARI}, Georgia, "Times New Roman", serif` },
   { id: "pacifico", nameKey: "Pacifico display script", family: "Pacifico",
     stack: `"Pacifico", "Segoe Script", cursive, ${DEVANAGARI}` },
   { id: "quicksand", nameKey: "Quicksand soft rounded",
@@ -107,6 +108,9 @@ export function loadFont(id) {
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = `https://fonts.googleapis.com/css2?family=${font.family}&display=swap`;
+  // Font load fail (offline) ho to yaad hata do — agli baar
+  // online hone par phir koshish hogi, hamesha fallback nahi.
+  link.onerror = () => { loadedFonts.delete(font.id); link.remove(); };
   document.head.appendChild(link);
 }
 
@@ -169,7 +173,17 @@ function forgetLocalImage(key) {
 // ---------- Wallpaper apply ----------
 // appearance = settings.appearance { wallpaper, wallpaperUrl, font, fontSize }
 export async function applyAppearance(appearance = {}) {
-  applyFont(appearance.font);
+  // Settings se bina await/catch bulaya jata hai — ye kabhi
+  // throw nahi karega. Har kadam alag try me hai: ek fail ho
+  // (jaise wallpaper photo) to baaki (font/size/accent) lag
+  // jayein, aur galti safety.js ke dedupe wale raaste se
+  // ek baar dikhe, baar-baar nahi.
+  try { return await applyAppearanceInner(appearance || {}); }
+  catch (err) { reportError(err); return "none"; }
+}
+
+async function applyAppearanceInner(appearance = {}) {
+  try { applyFont(appearance.font); } catch (err) { reportError(err); }
   const bright = Math.min(150, Math.max(40, Number(appearance.wallpaperBrightness) || 100));
   document.documentElement.style.setProperty("--wallpaper-brightness", String(bright / 100));
   if (/^#[0-9a-f]{6}$/i.test(appearance.accentColor || "")) {

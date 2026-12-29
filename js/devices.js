@@ -100,9 +100,12 @@ export async function listDevices(uid) {
 export const activeDevices = (devices) => devices.filter(isActive);
 
 // Login gate. Return { allowed, isAdmin, devices, maxDevices }.
-// Rules publish hone se pehle devices collection par permission-
-// denied aa sakta hai — tab entry rokna galat hoga, allow kar do
-// (rules publish hote hi limit lagne lagegi).
+// Permission-denied par entry BAND hai (fail-open nahi): pehle
+// rules ki galti par limit chup-chaap hat jati thi aur kitni
+// bhi devices chal jati thi. Sach screen par dikhega
+// (rulesPending) aur sirf logout ka rasta rahega. Network
+// (offline) wali galti alag hai — wo main.js sambhalta hai,
+// kyunki offline me cache wali app khulni chahiye.
 export async function ensureDeviceAllowed(uid) {
   const myId = getDeviceId();
   try {
@@ -184,7 +187,8 @@ export async function ensureDeviceAllowed(uid) {
     return { allowed: false, isAdmin, devices: active, maxDevices };
   } catch (err) {
     if (err?.code === "permission-denied") {
-      return { allowed: true, isAdmin: false, devices: [], rulesPending: true };
+      return { allowed: false, isAdmin: false, devices: [],
+        maxDevices: MAX_DEVICES, rulesPending: true };
     }
     throw err;
   }
@@ -257,15 +261,19 @@ export function watchOwnDevice(uid) {
 }
 
 // Block screen: devices pehle se active hain. Sirf logout ka rasta.
-export function renderDeviceLimitScreen(devices = []) {
+export function renderDeviceLimitScreen(devices = [], gate = {}) {
   const root = $("#auth-screen");
+  const maxDevices = gate.maxDevices || MAX_DEVICES;
   root.innerHTML = `
     <div class="auth-card">
       <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
-      <div class="auth-title">${t("Device limit poori ho gayi")}</div>
-      <p class="auth-sub">${t("Ye account pehle se 3 devices par use ho raha hai. Ek account zyada se zyada 3 devices par chal sakta hai.")}</p>
+      <div class="auth-title">${gate.rulesPending
+        ? t("Device check nahi ho paya") : t("Device limit poori ho gayi")}</div>
+      <p class="auth-sub">${gate.rulesPending
+        ? t("Suraksha check is samay poora nahi ho paya, isliye entry roki gayi hai. Thodi der baad dobara login karo, ya admin se kaho.")
+        : t("Ye account pehle se {max} devices par use ho raha hai. Ek account zyada se zyada {max} devices par chal sakta hai.", { max: maxDevices })}</p>
       ${devices.length ? `<div class="card" style="text-align:left;margin-bottom:14px">
-        ${devices.slice(0, MAX_DEVICES).map((d) => `
+        ${devices.slice(0, maxDevices).map((d) => `
           <div class="setting-row"><span class="grow"><b>${esc(d.label || t("Device"))}</b></span></div>`).join("")}
       </div>` : ""}
       <p class="muted small" style="line-height:1.55;margin-bottom:16px">

@@ -25,13 +25,13 @@ export const SOCIAL_PLATFORMS = [
     glyph: '<path d="M14.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.5 1.6-1.5h1.3V4.9c-.3 0-1.1-.1-2-.1-2 0-3.4 1.2-3.4 3.5V11H9.5v3H12v7h2.5Z"/>' },
   { id: "youtube", label: "YouTube", color: "#ff0000",
     domains: ["youtube.com", "youtu.be"],
-    glyph: '<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10.2 9.3v5.4L15 12Z" fill="#fff"/>' },
+    glyph: '<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10.2 9.3v5.4L15 12Z" fill="var(--social-bg)"/>' },
   { id: "x", label: "X (Twitter)", color: "#000000",
     domains: ["x.com", "twitter.com"],
     glyph: '<path d="M4 3.5h3.7l4.1 5.6 4.8-5.6h2.6l-6.1 7.1 6.4 8.9h-3.7l-4.5-6.2-5.3 6.2H3.4l6.6-7.7Z"/>' },
   { id: "linkedin", label: "LinkedIn", color: "#0a66c2",
     domains: ["linkedin.com"],
-    glyph: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 10.2V17" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><circle cx="7" cy="6.8" r="1.3" fill="#fff"/><path d="M11 17v-6.8m0 3.4c0-1.6 1-2.6 2.4-2.6S16 12 16 13.8V17" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/>' },
+    glyph: '<path d="M6.5 10.2V17.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="6.5" cy="6.6" r="1.7"/><path d="M11 17.5v-7.3m0 3.6c0-1.7 1.1-2.8 2.6-2.8s2.9 1.1 2.9 3v4.5" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linecap="round"/>' },
   { id: "telegram", label: "Telegram", color: "#229ed9",
     domains: ["t.me", "telegram.me", "telegram.org"],
     glyph: '<path d="M21 4.5 3.6 11.2c-.8.3-.8 1.4.1 1.7l4.4 1.4 1.7 5.2c.3.8 1.3 1 1.9.3l2.4-2.3 4.4 3.2c.7.5 1.7.1 1.9-.7l2.4-13.6c.2-1-.8-1.7-1.8-1.9Z"/>' },
@@ -43,7 +43,7 @@ export const SOCIAL_PLATFORMS = [
     glyph: '<path d="M12 3.5c2.9 0 4.8 2.1 4.8 5v2.2l1.6.7c.5.2.6 1 .1 1.3l-1.2.8c.3.8 1.2 1.5 2.7 1.8.5.1.6.8.1 1-1.2.5-2.5.6-3.7.3-.6-.2-1.1-.3-1.7-.3h-1.4c-.6 0-1.1.1-1.7.3-1.2.3-2.5.2-3.7-.3-.5-.2-.4-.9.1-1 1.5-.3 2.4-1 2.7-1.8l-1.2-.8c-.5-.3-.4-1.1.1-1.3l1.6-.7V8.5c0-2.9 1.9-5 4.8-5Z"/>' },
   { id: "spotify", label: "Spotify", color: "#1db954",
     domains: ["spotify.com", "open.spotify.com"],
-    glyph: '<circle cx="12" cy="12" r="9"/><path d="M8 9.6c2.7-.8 5.6-.6 8 .7M8.3 12.4c2.2-.6 4.5-.4 6.4.7M8.6 15c1.8-.5 3.6-.3 5.1.6" stroke="#fff" stroke-width="1.7" fill="none" stroke-linecap="round"/>' },
+    glyph: '<circle cx="12" cy="12" r="9"/><path d="M8 9.6c2.7-.8 5.6-.6 8 .7M8.3 12.4c2.2-.6 4.5-.4 6.4.7M8.6 15c1.8-.5 3.6-.3 5.1.6" stroke="var(--social-bg)" stroke-width="1.7" fill="none" stroke-linecap="round"/>' },
   { id: "website", label: "Website", color: "#6b7280",
     domains: [],
     glyph: '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z" fill="none" stroke="currentColor" stroke-width="2"/>' },
@@ -62,6 +62,8 @@ export function platformIdFromName(name) {
   const aliases = {
     ig: "instagram", insta: "instagram", fb: "facebook", yt: "youtube",
     twitter: "x", x: "x", tg: "telegram", wa: "whatsapp",
+    linkedin: "linkedin", in: "linkedin", spotify: "spotify",
+    youtube: "youtube", github: "github", gh: "github",
     snap: "snapchat", web: "website", site: "website", link: "website",
   };
   if (aliases[n]) return aliases[n];
@@ -142,7 +144,11 @@ export function socialHandle(url) {
 
 export function socialIconHTML(platformId, size = 18) {
   const p = platformById(platformId);
-  return `<span class="social-icon" style="background:${p.color}" aria-hidden="true"><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" focusable="false">${p.glyph}</svg></span>`;
+  // --social-bg: glyph ke andar ke cutout (YouTube ka play
+  // triangle, Spotify ki lehrein) badge ke rang ke hote hain.
+  // Pehle wo safed the aur upar wala aakar bhi safed — poora
+  // icon khaali safed gola dikhta tha.
+  return `<span class="social-icon" style="background:${p.color};--social-bg:${p.color}" aria-hidden="true"><svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="currentColor" focusable="false">${p.glyph}</svg></span>`;
 }
 
 // Profile par social icons ki row: icon + handle, tap par naya tab.

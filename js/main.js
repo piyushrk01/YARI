@@ -43,7 +43,7 @@ import {
   initSettings, reconcileSettings, getSettings, resetSettingsForLogin,
 } from "./settings.js";
 import { openJoinGroup } from "./chat.js";
-import { logout } from "./auth.js";
+import { logout, clearFirestoreCacheAfterLogout } from "./auth.js";
 import {
   ensureDeviceAllowed, renderDeviceLimitScreen, startDeviceHeartbeat,
   stopDeviceHeartbeat, watchOwnDevice,
@@ -227,6 +227,7 @@ let addEmailPending = false; // profile hai, lekin email nahi (purana user)
 let deviceLimitPending = false; // 3 devices pehle se active, entry block
 let setPasswordPending = false; // Google user, password abhi banana hai
 let deviceLimitDevices = [];
+let deviceLimitGate = {};
 let profileSetupTimer = null;
 let ownPrivate = {};       // mera private state (blocked/starred/prefs/settings)
 let ownPrivateLoaded = false; // password reminder flash rokne ke liye
@@ -269,7 +270,7 @@ export function startApp() {
         renderShell();
         renderView(); // chat khula ho to ye khud ruk jata hai; room chat.js sambhalta hai
       } else if (deviceLimitPending) {
-        renderDeviceLimitScreen(deviceLimitDevices);
+        renderDeviceLimitScreen(deviceLimitDevices, deviceLimitGate);
       } else if (setPasswordPending && state.user) {
         showSetPassword();
       } else if (addEmailPending && state.user) {
@@ -309,6 +310,15 @@ export function startApp() {
     state.user = user;
     if (!user) {
       syncSnowfall(false); // logout par barf band
+      // Asli logout par Firestore ka device cache saaf karo —
+      // shared phone par agla user pehle ki chats offline na
+      // padh sake. Ye page reload karke login screen par laata
+      // hai (cache saaf karne ke liye Firestore band karna
+      // padta hai); pehli baar boot par (prevUid null) nahi.
+      if (prevUid) {
+        const goneUid = prevUid;
+        clearFirestoreCacheAfterLogout(goneUid).catch(() => {});
+      }
       // Asli logout (pehle user tha): yaad rakha route saaf karo,
       // login screen par kuch restore nahi hoga. Boot par pehle se
       // logout ho to route chhodo — login ke baad uid milne par
@@ -396,14 +406,15 @@ function showSetPassword() {
 }
 
 // Device limit block: 3 devices pehle se active hain (admin exempt).
-function showDeviceLimit(devices) {
+function showDeviceLimit(devices, gate = {}) {
   deviceLimitPending = true;
   deviceLimitDevices = devices || [];
+  deviceLimitGate = gate || {};
   $("#app").classList.add("hidden");
   $("#setup-screen").classList.add("hidden");
   const authScreen = $("#auth-screen");
   authScreen.classList.remove("hidden");
-  renderDeviceLimitScreen(deviceLimitDevices);
+  renderDeviceLimitScreen(deviceLimitDevices, deviceLimitGate);
 }
 
 function showApp() {
@@ -546,11 +557,28 @@ function profileSignature(p) {
 // Har snapshot par poori screen dobara banne se animations phir
 // chalti thi aur screen blink jaisi lagti thi.
 const lastDataSig = new Map();
+// Halki fingerprint: poori list ka JSON har snapshot par banana
+// (200 chats / posts) phone par mehenga tha. Sirf pehchan wale
+// hisse lo — id, samay, unread, likes/comments ki ginti, text
+// ki lambai. Inme se kuch badle tabhi screen dobara bane.
+function dataFingerprint(data) {
+  if (!Array.isArray(data)) return String(data);
+  return data.map((d) => {
+    if (!d || typeof d !== "object") return String(d);
+    const when = toMillis(d.updatedAt) || toMillis(d.createdAt)
+      || toMillis(d.lastMessageAt);
+    const unread = d.unread && typeof d.unread === "object"
+      ? Object.values(d.unread).join("/") : "";
+    return [d.id || d.uid || "", when, unread,
+      (d.likes || []).length, d.commentCount || 0,
+      (d.text || d.lastMessage || "").length,
+      d.read ? 1 : 0, d.status || "", d.banned ? 1 : 0,
+      d.frozen ? 1 : 0, d.verified ? 1 : 0,
+      (d.members || []).length].join(":");
+  }).join("|");
+}
 function dataChanged(key, data) {
-  let sig;
-  try { sig = JSON.stringify(data, (k, v) =>
-    (v && typeof v.toMillis === "function") ? v.toMillis() : v); }
-  catch (_) { return true; }
+  const sig = dataFingerprint(data);
   if (lastDataSig.get(key) === sig) return false;
   lastDataSig.set(key, sig);
   return true;
@@ -984,8 +1012,12 @@ function subscribeAll(uid) {
             reconcileSettings(uid, state.profile, ownPrivate.settings)
               .catch(() => {}),
             ensureDeviceAllowed(uid).catch((err) => {
-              console.warn("Device check nahi ho paya, entry de rahe hain:", err);
-              return { allowed: true };
+              // Offline/network galti par cache wali app khulegi
+              // (device limit ka maksad online session ginna hai);
+              // permission-denied devices.js ke andar hi band
+              // (fail-closed) ho jata hai, yahan nahi aata.
+              console.warn("Device check network se nahi ho paya:", err);
+              return { allowed: true, offline: true };
             }),
           ]);
           if (state.user?.uid !== uid) return;
@@ -993,7 +1025,7 @@ function subscribeAll(uid) {
             .then((m) => m.loadLocalProfileImages(uid))
             .then(() => rerender()).catch(() => {});
           if (!gate.allowed) {
-            showDeviceLimit(gate.devices);
+            showDeviceLimit(gate.devices, gate);
             resolve();
             return;
           }
@@ -1266,7 +1298,17 @@ function subscribeAll(uid) {
       // Dusre device se block/unblock hua ho aur DM khuli ho to
       // blocked banner + composer turant taaza karo.
       if (isChatOpen()) refreshRoomHeader();
-      rerender();
+      // Har private snapshot par poori screen dobara nahi —
+      // sirf jab dikhne wala hissa (blocked/starred/email/
+      // settings samay) asal me badla ho.
+      const privSig = [
+        (ownPrivate.blocked || []).join(","),
+        (ownPrivate.starredMessages || []).length,
+        ownPrivate.emailLower || "",
+        ownPrivate.settings?.updatedAt || 0,
+        Object.keys(ownPrivate.chatPrefs || {}).length,
+      ].join("|");
+      if (dataChanged("ownPrivate", [privSig])) rerender();
     }, { silent: true });
 
     // Main admin hoon ya nahi (admins/{uid} doc hai to haan).
@@ -1291,30 +1333,29 @@ function subscribeAll(uid) {
       const next = snap.exists() && snap.data().maintenance === true;
       if (next !== state.maintenance) { state.maintenance = next; rerender(); }
     });
-    sub(query(collection(db, "announcements"), limit(20)), (snap) => {
+    sub(query(collection(db, "announcements"),
+        orderBy("createdAt", "desc"), limit(20)), (snap) => {
       state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort(byNewest);
       if (dataChanged("announce", state.announcements)) rerender();
-    });
+    }, { silent: true,
+         fallbackQuery: query(collection(db, "announcements"), limit(20)) });
 
-    // Presence heartbeat (online / last seen). Owner ki shikayat
-    // thi: app band karne par bhi dusre ko online dikhta rehta tha
-    // (purana heartbeat 5 minute ka tha, seema 6 minute). Ab:
-    //  - App screen par ho to har 10 second me ek write
-    //    (online: true + lastSeen). Yahi ek write hai; background
-    //    me koi write nahi.
+    // Presence heartbeat (online / last seen), free-plan dost:
+    //  - App screen par ho to har 45 second me ek write
+    //    (online: true + lastSeen). Pehle 10 second tha — ek
+    //    user ke din bhar khule app se hi ~8,600 writes, free
+    //    limit (20,000/day) ka bada hissa. 45s par ~1,900.
+    //    Background me koi write nahi.
     //  - App band/background (visibilitychange hidden / pagehide)
     //    par turant online: false — dost ko usi pal offline
-    //    dikhta hai, 5 second ke andar.
-    //  - App crash/kill ho jaye aur offline write na ja paye to
-    //    18 second purana heartbeat offline maan liya jata hai
-    //    (core.js isOnline + neeche wala 5s tick screen taaza
-    //    karta hai).
-    // Isse halka koi bharosemand tarika
-    // Firestore me nahi hai (onDisconnect jaisi cheez yahan
-    // nahi hoti); isliye write sirf tab, jab app sach me screen
-    // par hai, aur "Last seen dikhao" OFF wale ke liye bilkul
-    // koi presence write nahi (usey koi dekh hi nahi sakta).
+    //    dikhta hai.
+    //  - Crash/kill par offline write na ja paye to taazgi ki
+    //    seema core.js isOnline me hai — wo 45s heartbeat se
+    //    badi honi chahiye (PRESENCE_FRESH_MS >= 120s), warna
+    //    dot beech me bujh jayega.
+    //  - "Last seen dikhao" OFF wale ke liye bilkul koi
+    //    presence write nahi.
     let lastPing = 0;
     let lastSweep = 0;
     let markedOffline = false;
@@ -1332,7 +1373,7 @@ function subscribeAll(uid) {
         if (state.stories.length !== beforeStories) rerender();
       }
       if (!showPresence()) return; // OFF = koi presence write nahi
-      if (!force && now - lastPing < 9000) return;
+      if (!force && now - lastPing < 40000) return;
       lastPing = now;
       markedOffline = false;
       updateDoc(doc(db, "users", uid),
@@ -1349,7 +1390,7 @@ function subscribeAll(uid) {
         { online: false, lastSeen: serverTimestamp() }).catch(() => {});
     };
     ping(true);
-    heartbeat = setInterval(() => ping(), 10 * 1000);
+    heartbeat = setInterval(() => ping(), 45 * 1000);
     // Dusre user ka heartbeat ruk jaye (crash/kill/network) to koi
     // naya snapshot nahi aayega — har 5 second me khud check karo
     // ki online walo ki list badli ya nahi, badli ho tabhi screen
@@ -1366,7 +1407,7 @@ function subscribeAll(uid) {
       if (isChatOpen()) refreshRoomHeader();
     };
     presenceCheck();
-    presenceTick = setInterval(presenceCheck, 5 * 1000);
+    presenceTick = setInterval(presenceCheck, 10 * 1000);
     // Phone par app background se wapas aaye ya internet wapas aaye to
     // Firestore ko turant jagao, taaki request/message bina refresh ke
     // usi pal dikh jaye (PWA background me listeners so jate hain).

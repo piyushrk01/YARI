@@ -252,12 +252,15 @@ async function writeProfile(uid, rawSettings) {
     ...(settings.privacy?.showLastSeen === false
       ? { lastSeen: deleteField(), online: deleteField() } : {}),
   };
-  // Asli settings private state me. Rules publish pending hon to
-  // savePrivateState purane profile field me likh deta hai (feature
-  // chalta rahe); migration baad me scrub kar degi.
-  const ok = await savePrivateState(uid, { settings },
-    { settings, theme: settings.theme, privacy: settings.privacy });
-  if (ok) await updateDoc(doc(db, "users", uid), mirror);
+  // Asli settings SIRF private state me. Private write fail ho to
+  // purana legacy raasta (poori settings public profile doc me)
+  // band hai — wahan se koi bhi signed-in user language/theme/
+  // profileDetails padh sakta tha. Public doc me sirf 3-field
+  // privacy mirror jata hai (wo dusro ko chahiye hi hai), aur
+  // private fail ki khabar upar jaati hai taaki UI warning de.
+  const ok = await savePrivateState(uid, { settings });
+  await updateDoc(doc(db, "users", uid), mirror);
+  if (!ok) throw new Error("settings-private-sync-failed");
 }
 
 // Ek ya zyada settings badlo: device + account dono me turant save.
@@ -286,7 +289,22 @@ let syncSeq = 0;
 let writeQueue = Promise.resolve();
 // Saari pending writes khatm hone ka intezaar (logout/test ke liye).
 export function flushSettingsSync() { return writeQueue; }
+// Clock sanity: device ki ghadi aage ho to updatedAt bhavishya me
+// chala jata tha aur wahi copy hamesha "nayi" jeet-ti rehti thi.
+// Bhavishya wala timestamp (5 min se zyada aage) bharosa layak
+// nahi — tulna me use 0 maano.
+const saneUpdatedAt = (value, now = Date.now()) => {
+  const at = Number(value) || 0;
+  return at > now + 5 * 60 * 1000 ? 0 : at;
+};
+let lastQueuedUpdatedAt = 0;
 function queueWrite(uid, settings) {
+  // Purani (stale) write nayi ko overwrite na kare.
+  if (saneUpdatedAt(settings.updatedAt)
+      < saneUpdatedAt(lastQueuedUpdatedAt)) {
+    return Promise.resolve();
+  }
+  lastQueuedUpdatedAt = settings.updatedAt;
   const run = writeQueue.then(() => writeProfile(uid, settings));
   writeQueue = run.catch(() => {});
   return run;
@@ -304,7 +322,12 @@ export async function updateSettings(uid, patch) {
     currentUid = uid;
   }
   const next = mergeSettings(base, patch);
-  next.updatedAt = Date.now();
+  // updatedAt hamesha aage badhe (ek hi ms me do change hon to
+  // dusra pehle se naya maana jaye), lekin bhavishya wali ghadi
+  // ka purana timestamp aage na ghaseete.
+  const now = Date.now();
+  const baseAt = saneUpdatedAt(base.updatedAt, now);
+  next.updatedAt = Math.max(now, baseAt ? baseAt + 1 : 0);
   applySettings(next);
   if (uid) {
     // ATKA SCREEN FIX: account write ka intezaar mat karo.
@@ -361,7 +384,8 @@ export async function reconcileSettings(uid, profile, privateSettings = null) {
     try { await writeProfile(uid, next); } catch (_) { /* ignore */ }
     return next;
   }
-  if (device && device.updatedAt > account.updatedAt) {
+  if (device && saneUpdatedAt(device.updatedAt)
+      > saneUpdatedAt(account.updatedAt)) {
     applySettings(device);
     try { await writeProfile(uid, device); } catch (_) { /* ignore */ }
     return device;

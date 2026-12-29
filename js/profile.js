@@ -33,7 +33,7 @@ import {
   GLASS_ALPHA_MIN, GLASS_ALPHA_MAX,
 } from "./themes.js";
 import { APP_VERSION, BUILD_DATE } from "./version.js";
-import { t, LANGUAGES, languageLocale } from "./i18n.js";
+import { t, LANGUAGES, languageLocale, loadLanguage, isLanguageLoaded } from "./i18n.js";
 import {
   getSettings, updateSettings, onSettingsSyncFailed,
   flushSettingsSync, settingsSyncFailed,
@@ -47,7 +47,7 @@ import {
 import { unblockUser } from "./friends.js";
 import {
   feedHTML, bindFeed, storyVisibilityLabel, storyDownloadLabel, postDownloadLabel,
-  postCountFromServer,
+  postCountFromServer, openSavedPosts,
 } from "./social.js";
 import { isAppInstalled, promptInstallOrHelp } from "./install.js";
 import { openVerificationModal } from "./verification.js";
@@ -137,16 +137,20 @@ async function saveProfileDetails(partial) {
     updatedAt: serverTimestamp(),
   });
   const isPublic = getSettings().privacy?.profileVisibility === "public";
+  // Pronouns/social links bhi details hi hain: Private par public
+  // doc se scrub, Public par wahi dikhenge. Pehle pronouns har
+  // haal me public doc me rehta tha.
   await updateDoc(doc(db, "users", uid), isPublic
     ? {
       about: details.about, bio: details.bio,
       coverURL: details.coverURL, coverPublicId: details.coverPublicId,
       socialLinks: details.socialLinks,
+      pronouns: details.pronouns || "",
     }
     : {
       about: deleteField(), bio: deleteField(),
       coverURL: deleteField(), coverPublicId: deleteField(),
-      socialLinks: deleteField(),
+      socialLinks: deleteField(), pronouns: deleteField(),
     });
   return details;
 }
@@ -163,7 +167,7 @@ function migrateOwnProfileDetails() {
   if (!p?.uid || detailsMigrationUid === p.uid) return;
   const stash = getSettings().profileDetails;
   const hasPublic = !!(p.about || p.bio || p.coverURL || p.coverPublicId
-    || normalizeSocialLinks(p.socialLinks).length);
+    || p.pronouns || normalizeSocialLinks(p.socialLinks).length);
   if (!stash && !hasPublic) return; // settings abhi reconcile ho sakti hai
   detailsMigrationUid = p.uid;
   const isPublic = getSettings().privacy?.profileVisibility === "public";
@@ -375,10 +379,22 @@ function openLanguagePicker() {
   $$("[data-language-pick]", root).forEach((b) => b.onclick = async () => {
     const language = b.dataset.languagePick;
     if (language === current) { close(); return; }
+    // Dictionary pehle load karo, phir language lagao — warna
+    // screen aadhi nayi language me, toast Hinglish me (mixing).
+    $$("[data-language-pick]", root).forEach((x) => { x.disabled = true; });
+    b.insertAdjacentHTML("beforeend",
+      ` <span class="muted small" data-language-loading>${t("Load ho raha hai…")}</span>`);
+    const loaded = await loadLanguage(language);
+    if (!loaded || !isLanguageLoaded(language)) {
+      $$("[data-language-pick]", root).forEach((x) => { x.disabled = false; });
+      root.querySelector("[data-language-loading]")?.remove();
+      toast(t("Language load nahi ho payi. Internet check karke dobara try karo."), true);
+      return;
+    }
     await updateSettings(state.user?.uid, { language });
     close();
     state.refresh();
-    // Toast nayi language me: t() ab nayi language me anuvaad karega.
+    // Toast nayi language me: dictionary aa chuki hai.
     toast(t("Language badal gayi!"));
   });
 }
@@ -599,9 +615,9 @@ export function renderProfile(el) {
   el.innerHTML = `
     <div class="profile-hero">
       <div class="cover-wrap">
-        <button type="button" class="cover" data-cover-change
+        <button type="button" class="cover${(details.coverURL || localCoverUrl(p.uid)) ? "" : " cover-placeholder"}" data-cover-change
           aria-label="${esc(t("Cover photo badlo"))}"
-          ${(details.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(details.coverURL ? previewUrl(details.coverURL, 1600) : localCoverUrl(p.uid))}')"` : ""}></button>
+          ${(details.coverURL || localCoverUrl(p.uid)) ? `style="background-image:url('${esc(details.coverURL ? previewUrl(details.coverURL, 1600) : localCoverUrl(p.uid))}')"` : ""}>${(details.coverURL || localCoverUrl(p.uid)) ? "" : `<span class="cover-placeholder-initials" aria-hidden="true">${esc((p.name || "?").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase())}</span><span class="cover-placeholder-text">${t("Cover photo lagao")}</span>`}</button>
         <button type="button" class="cover-cam" data-cover-change
           aria-label="${esc(t("Cover photo badlo"))}">${icon("camera")}</button>
       </div>
@@ -624,7 +640,7 @@ export function renderProfile(el) {
           </div>
         </div>
         <div class="profile-name">${nameHTML(p)}</div>
-        <div class="profile-username">@${esc(p.username)}${p.pronouns ? `<span class="profile-pronouns">${esc(p.pronouns)}</span>` : ""}</div>
+        <div class="profile-username">@${esc(p.username)}${details.pronouns ? `<span class="profile-pronouns">${esc(details.pronouns)}</span>` : ""}</div>
         <div class="profile-chips">
           <span class="profile-chip">${settings.privacy?.profileVisibility === "public"
             ? `${icon("globe")} ${t("Public profile")}` : `${icon("lock")} ${t("Private profile")}`}</span>
@@ -638,6 +654,7 @@ export function renderProfile(el) {
           <button class="btn btn-ghost grow" data-edit-bio>${icon("globe")} ${t("Bio + social links")}</button>
         </div>
         <button class="btn btn-ghost btn-block" data-copy-username style="margin-top:10px">${icon("share")} ${t("Mera username copy karo")} (@${esc(p.username)})</button>
+        <button class="btn btn-ghost btn-block" data-saved-posts style="margin-top:10px">${icon("bookmark")} ${t("Save ki hui posts dekho")}</button>
       </div>
     </div>
 
@@ -749,12 +766,23 @@ export function renderProfile(el) {
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   $("[data-edit-profile]", el).onclick = () => openEditProfile();
+  $("[data-saved-posts]", el).onclick = () => openSavedPosts();
   $("[data-copy-username]", el).onclick = async () => {
     const text = `@${p.username}`;
+    const shareText = t("YARI par mera username {username} hai — dost search karke request bhejo!", { username: text });
+    if (navigator.share) {
+      try { await navigator.share({ title: "YARI", text: shareText }); return; }
+      catch (err) {
+        if (err?.name === "AbortError") return; // user ne band kiya
+        // Share fail — copy wala raasta try karo.
+      }
+    }
     try {
-      if (navigator.share) await navigator.share({ title: "YARI", text: t("YARI par mera username {username} hai — dost search karke request bhejo!", { username: text }) });
-      else { await navigator.clipboard.writeText(text); toast(t("Username copy ho gaya.")); }
-    } catch (_) { /* share band karna error nahi hai */ }
+      await navigator.clipboard.writeText(text);
+      toast(t("Username copy ho gaya."));
+    } catch (_) {
+      toast(t("Copy nahi hua — aapka username {username} hai.", { username: text }), true, { force: true });
+    }
   };
   // Bio/social seedha kholo — dhundhna na pade.
   $("[data-edit-bio]", el).onclick = () => openEditProfile(true);
@@ -824,7 +852,7 @@ export function renderSettings(el) {
       ${settings.theme === "glass" ? glassSliderHTML() : ""}
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(state.profile?.verified === true ? t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }) : t("Abhi: {name} — gallery photo sirf blue tick walon ke liye", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>
-      <button class="setting-row" data-font-picker>${icon("edit")}
+      <button class="setting-row" data-font-picker>${icon("palette")}
         <span class="grow"><b>${t("Font")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 16 alag-alag font style", { name: fontName(settings.appearance?.font) }))} · ${esc(fontSizeLabel(settings.appearance?.fontSize))}</span></span></button>
     </div>
 
@@ -855,10 +883,10 @@ export function renderSettings(el) {
       ${switchRowHTML("chat", t("Message notifications"),
         t("Naya message aane par app ke andar notification dikhao"),
         "notifications.messages", settings.notifications.messages)}
-      ${switchRowHTML("bell", t("Social notifications"),
+      ${switchRowHTML("users", t("Social notifications"),
         t("Post par like/comment aur friend request par notification dikhao"),
         "notifications.social", settings.notifications.social)}
-      ${switchRowHTML("bell", t("Notification sound"),
+      ${switchRowHTML("volume", t("Notification sound"),
         t("Nayi notification par halki si awaaz"),
         "notifications.sound", settings.notifications.sound)}
       ${switchRowHTML("phone", t("Notification vibration"),
@@ -909,8 +937,8 @@ export function renderSettings(el) {
         <span class="grow"><b>${t("YARI app install karo")}</b><br><span class="muted small">${t("Ek tap me phone par app lag jayega — home screen se seedha khulega.")}</span></span></button>`}
       <button class="setting-row" data-about>${icon("info")}
         <span class="grow"><b>${t("YARI ke baare me")}</b><br><span class="muted small">${t("Features aur seemayein (limitations)")}</span></span></button>
-      <div class="setting-row">${icon("info")}
-        <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></div>
+      <button class="setting-row" data-check-update>${icon("refresh")}
+        <span class="grow"><b>${t("App version")}</b><br><span class="muted small">YARI ${APP_VERSION} · ${BUILD_DATE}</span></span></button>
       <button class="setting-row" data-logout style="color:var(--danger)">${icon("logout")}
         <span class="grow"><b>${t("Logout")}</b></span></button>
       <div data-account-security></div>
@@ -942,6 +970,11 @@ export function renderSettings(el) {
       onDeleted: () => state.refresh(),
     });
   }
+  $("[data-check-update]", el)?.addEventListener("click", async () => {
+    const { checkForUpdateNow } = await import("./update.js");
+    const r = await checkForUpdateNow();
+    if (r?.status === "latest") toast(t("App version"));
+  });
   // #43 Settings search: likhte hi rows filter hon, khaali section
   // chhup jaye. Section ke naam se search karne par uski saari
   // settings dikhti hain.
@@ -1022,9 +1055,26 @@ export function renderSettings(el) {
   const installBtn = $("[data-install]", el);
   if (installBtn) installBtn.onclick = () => promptInstallOrHelp(); // ek click = native install dialog
   $("[data-about]", el).onclick = openAbout;
-  $("[data-logout]", el).onclick = async () => {
-    try { await logout(); toast(t("Logout ho gaya. Phir milenge!")); }
-    catch (err) { toast(friendlyError(err), true); }
+  $("[data-logout]", el).onclick = async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const original = btn.innerHTML;
+    btn.innerHTML = `${icon("logout")}<span class="grow"><b>${t("Logout ho raha hai…")}</b></span>`;
+    try {
+      // Settings sync baki ho to pehle use pura hone do (max 3
+      // second) taaki aakhri setting account me pahunch jaye.
+      await Promise.race([
+        flushSettingsSync().catch(() => {}),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+      await logout();
+      toast(t("Logout ho gaya. Phir milenge!"));
+    } catch (err) {
+      toast(friendlyError(err), true);
+      btn.disabled = false;
+      btn.innerHTML = original;
+    }
   };
   $("[data-download-data]", el).onclick = (e) => handleDownloadMyData(e.currentTarget);
   $("[data-clear-device]", el).onclick = async () => {
@@ -1306,7 +1356,8 @@ function openEditProfile(focusBio = false, draft = null) {
       const pronouns = $("[data-p-pronouns]", root).value.trim();
       await updateDoc(doc(db, "users", state.user.uid), {
         name,
-        pronouns,
+        // Pronouns yahan public doc me NAHI — saveProfileDetails
+        // profile Public/Private ke hisaab se tay karega.
         // Naam badla to searchGrams bhi naye naam se — warna
         // search purane naam par atki rahegi.
         searchGrams: buildSearchGrams(name,
@@ -1407,8 +1458,13 @@ function openEmailSettings() {
     e.target.disabled = true;
     try {
       const result = await changeEmail({ email, password });
+      // Sachai: username-login wale account me sirf profile wala
+      // email badalta hai, login email/verification link nahi
+      // jata — toast bhi wahi bole.
       toast(result?.warning
-        || t("Email badal gaya! Naye email par verification link gaya hoga — use khol kar verify kar lo."));
+        || (verifyState.applicable
+          ? t("Email badal gaya! Naye email par verification link gaya hoga — use khol kar verify kar lo.")
+          : t("Profile wala email badal gaya. Login ab bhi username se hi hoga — is account par verification email nahi jata.")));
       close();
       state.refresh();
     } catch (err) {

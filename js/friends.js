@@ -24,10 +24,12 @@ export async function sendFriendRequest(toUid) {
   // Pehle se dost / request bheji hui / uski request aayi hui ho to
   // dobara setDoc mat karo — maujooda doc par setDoc "update" ban jata
   // hai aur rules use rok kar permission-denied de dete hain.
-  if (state.friends.has(toUid)) return;
-  if (state.requestsOut.some((r) => r.to === toUid)) return;
+  // Return value sach batati hai taaki caller "bhej di" ka jhooth
+  // na bole jab request pehle se thi / dosti pehle se thi.
+  if (state.friends.has(toUid)) return "already-friends";
+  if (state.requestsOut.some((r) => r.to === toUid)) return "already-sent";
   const incoming = state.requestsIn.find((r) => r.from === toUid);
-  if (incoming) { await acceptRequest(incoming); return; }
+  if (incoming) { await acceptRequest(incoming); return "accepted"; }
   // Deterministic id: ek hi jodi ki duplicate request nahi banegi, aur
   // rules friendship banane se pehle is request ka hona check kar sakte hain.
   // Rate-limit (audit #4): usi batch me private state ka
@@ -52,6 +54,15 @@ export async function sendFriendRequest(toUid) {
     await notify(toUid, "friend_request", "Nayi friend request",
       `${state.profile.name} (@${state.profile.username}) ne aapko friend request bheji hai.`);
   } catch (_) {}
+  return "sent";
+}
+
+// sendFriendRequest ke asal result par sahi toast.
+export function toastFriendRequestResult(result) {
+  if (result === "already-friends") toast(t("Aap pehle se dost ho."));
+  else if (result === "already-sent") toast(t("Friend request pehle se bheji hui hai."));
+  else if (result === "accepted") { /* acceptRequest khud toast karta hai */ }
+  else toast(t("Friend request bhej di."));
 }
 
 export async function acceptRequest(req) {
@@ -99,12 +110,22 @@ export async function removeFriend(uid) {
 }
 
 export async function blockUser(uid) {
-  // Blocked list private state me — dusre users use padh nahi sakte.
+  // Blocked list SIRF private state me — public profile doc me
+  // legacy fallback se leak nahi hogi. Save fail ho to local
+  // haalat wapas (rollback) aur error upar, jhootha success nahi.
+  const before = [...(state.profile?.blocked || [])];
   if (state.profile) {
-    state.profile.blocked = [...new Set([...(state.profile.blocked || []), uid])];
+    state.profile.blocked = [...new Set([...before, uid])];
   }
-  await savePrivateState(state.user.uid,
-    { blocked: arrayUnion(uid) }, { blocked: arrayUnion(uid) });
+  let saved = false;
+  try {
+    saved = await savePrivateState(state.user.uid,
+      { blocked: arrayUnion(uid) });
+  } catch (_) { saved = false; }
+  if (!saved) {
+    if (state.profile) state.profile.blocked = before;
+    throw new Error(t("Block save nahi ho paya. Internet check karke dobara try karo."));
+  }
   if (state.friends.has(uid)) {
     try { await deleteDoc(doc(db, "friendships", pairId(state.user.uid, uid))); } catch (_) {}
   }
@@ -118,11 +139,19 @@ export async function blockUser(uid) {
 }
 
 export async function unblockUser(uid) {
+  const before = [...(state.profile?.blocked || [])];
   if (state.profile) {
-    state.profile.blocked = (state.profile.blocked || []).filter((u) => u !== uid);
+    state.profile.blocked = before.filter((u) => u !== uid);
   }
-  await savePrivateState(state.user.uid,
-    { blocked: arrayRemove(uid) }, { blocked: arrayRemove(uid) });
+  let saved = false;
+  try {
+    saved = await savePrivateState(state.user.uid,
+      { blocked: arrayRemove(uid) });
+  } catch (_) { saved = false; }
+  if (!saved) {
+    if (state.profile) state.profile.blocked = before;
+    throw new Error(t("Unblock save nahi ho paya. Internet check karke dobara try karo."));
+  }
   toast(t("Unblock kar diya."));
 }
 
@@ -354,7 +383,7 @@ export function renderUserProfile(el, uid) {
   el.innerHTML = `
     <div class="user-profile user-profile-page">
       <button class="icon-btn page-back" data-page-back aria-label="${esc(t("Wapas"))}">${icon("back")}</button>
-      ${full ? `<div class="cover profile-cover"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}></div>` : ""}
+      ${full ? `<div class="cover profile-cover${p.coverURL ? "" : " cover-placeholder"}"${p.coverURL ? ` style="background-image:url('${esc(previewUrl(p.coverURL, 1080))}')"` : ""}>${p.coverURL ? "" : `<span class="cover-placeholder-initials" aria-hidden="true">${esc((p.name || "?").trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase())}</span>`}</div>` : ""}
       <div class="user-profile-body${full ? " has-cover" : ""}">
       <div class="profile-top">
         ${p.photoURL
@@ -451,7 +480,7 @@ export function renderUserProfile(el, uid) {
     }
   };
   const on = (act, fn) => { const b = root.querySelector(`[data-act="${act}"]`); if (b) b.onclick = () => run(fn); };
-  on("add", async () => { await sendFriendRequest(uid); toast(t("Friend request bhej di.")); });
+  on("add", async () => { toastFriendRequestResult(await sendFriendRequest(uid)); });
   on("accept", () => acceptRequest(received));
   on("reject", () => rejectRequest(received));
   on("cancel", () => cancelRequest(sent));
@@ -490,12 +519,21 @@ let suggestionsCursor = null;
 let suggestionsHasMore = true;
 let suggestionsLoading = false;
 let suggestionsRetryAt = 0;
+let suggestionsError = false;
+// Promise atka rahe to "Load ho raha hai…" hamesha ke liye na
+// atke — 12 second baad error haalat, dobara try ka raasta.
+const withTimeout = (promise, ms = 12000) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(
+    () => reject(new Error("timeout")), ms)),
+]);
 function fetchSuggestionsPage(el, mode) {
   if (suggestionsLoading || !state.loadSuggestions) return;
   suggestionsLoading = true;
+  suggestionsError = false;
   const firstLoad = !suggestionsLoadedAt;
   const cursor = mode === "next" ? suggestionsCursor : null;
-  state.loadSuggestions(cursor)
+  withTimeout(state.loadSuggestions(cursor))
     .then((page) => {
       // TTL refresh par sirf pehla page taaza hota hai — cursor
       // wahi rehta hai jahan tak user "Aur dikhao" se gaya tha,
@@ -506,7 +544,10 @@ function fetchSuggestionsPage(el, mode) {
       }
       suggestionsLoadedAt = Date.now();
     })
-    .catch(() => { suggestionsRetryAt = Date.now() + 60 * 1000; })
+    .catch(() => {
+      suggestionsError = true;
+      suggestionsRetryAt = Date.now() + 60 * 1000;
+    })
     .finally(() => {
       suggestionsLoading = false;
       // Search chal rahi ho to screen mat chhedo (focus/cursor
@@ -523,6 +564,7 @@ function fetchSuggestionsPage(el, mode) {
 let remoteResults = [];
 let remoteQuery = "";
 let remoteLoading = false;
+let remoteError = false;
 let remoteSeq = 0;
 let remoteTimer = null;
 
@@ -549,8 +591,11 @@ export function renderFriends(el) {
     return !q || !p || matches(p);
   };
   const incoming = state.requestsIn.filter((r) => !isBlocked(r.from) && reqMatches(r.from));
-  const outgoing = state.requestsOut.filter((r) => reqMatches(r.to));
-  const friends = all.filter((p) => state.friends.has(p.uid) && matches(p))
+  // Block kiya banda search/list me kahin na aaye — dost ya
+  // bheji-request wali list me bhi nahi.
+  const outgoing = state.requestsOut.filter((r) => !isBlocked(r.to) && reqMatches(r.to));
+  const friends = all.filter((p) => state.friends.has(p.uid)
+      && !isBlocked(p.uid) && matches(p))
     .sort((a, b) => (isOnline(b) - isOnline(a))
       || (a.name || "").localeCompare(b.name || ""));
   const requestedIds = new Set([
@@ -608,7 +653,7 @@ export function renderFriends(el) {
           : `<div class="list-row"><div class="grow muted">${t("Ye user delete ho chuka hai.")}</div>
              <button class="btn btn-ghost btn-sm" data-reject="${esc(r.id)}">${t("Hatao")}</button></div>`;
       }), "") : ""}
-    ${section(t("Mere dost ({count})", { count: state.friends.size }),
+    ${section(t("Mere dost ({count})", { count: friends.length }),
       friends.map((p) => userRow(p, `<button class="btn btn-primary btn-sm" data-message="${esc(p.uid)}">${t("Chat")}</button>`)),
       q ? esc(t("Is search me koi dost nahi mila.")) : `<b>${t("Abhi koi dost nahi hai.")}</b><br>${t("Neeche se doston ko search karke friend request bhejo. Doston ko YARI ka link bhejo taaki wo bhi account banayein.")}`)}
     ${outgoing.length ? section(t("Bheji hui requests"),
@@ -618,13 +663,25 @@ export function renderFriends(el) {
           : `<div class="list-row"><div class="grow muted">${t("Ye user delete ho chuka hai.")}</div>
              <button class="btn btn-ghost btn-sm" data-cancel="${esc(r.id)}">${t("Hatao")}</button></div>`;
       }), "") : ""}
-    ${section(t("Dost dhundho ({count})", { count: suggestions.length }),
+    ${section(suggestions.length > suggestionLimit
+        ? t("Dost dhundho ({shown}/{count})", { shown: suggestionLimit, count: suggestions.length })
+        : t("Dost dhundho ({count})", { count: suggestions.length }),
       suggestions.slice(0, suggestionLimit).map((p) => userRow(p, `<button class="btn btn-ghost btn-sm" data-add="${esc(p.uid)}">+ ${t("Request")}</button>`)),
       esc((q && remoteLoading) || (!q && suggestionsLoading)
         ? t("Load ho raha hai…")
-        : q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
+        : (q && remoteError) || (!q && suggestionsError)
+          ? t("Load nahi ho paya. Internet check karke dobara try karo.")
+          : q.length === 1
+            ? t("Ek aur akshar likho — phir poori YARI me search hoga. Upar sirf is device par pehle se load log dikh rahe hain.")
+            : q ? t("Is naam/username ka koi user nahi mila. Username sahi likha hai, check karo.") : t("YARI par abhi aur koi registered user nahi hai. Doston ko link bhejo!")))}
+    ${q && remoteLoading && suggestions.length
+      ? `<div class="empty search-progressive">${t("Upar is device ke results hain — server par aur dhundh rahe hain…")}</div>` : ""}
+    ${q && remoteError && suggestions.length
+      ? `<div class="empty search-error">${t("Server search nahi ho payi — upar sirf is device par load log dikh rahe hain.")}</div>` : ""}
     ${!q && suggestionsLoading && suggestions.length
       ? `<div class="empty">${t("Load ho raha hai…")}</div>` : ""}
+    ${(!q && suggestionsError) || (q && remoteError)
+      ? `<button class="btn btn-ghost btn-block" data-retry-suggestions style="margin-top:12px">${t("Dobara try karo")}</button>` : ""}
     ${suggestions.length > suggestionLimit
         || (!q && suggestionsLoadedAt && suggestionsHasMore)
       ? `<button class="btn btn-ghost btn-block" data-more-suggestions style="margin-top:12px" ${suggestionsLoading ? "disabled" : ""}>${suggestionsLoading
@@ -635,6 +692,19 @@ export function renderFriends(el) {
   `;
 
   $("[data-invite]", el).onclick = () => shareYari();
+  const retryBtn = $("[data-retry-suggestions]", el);
+  if (retryBtn) retryBtn.onclick = () => {
+    suggestionsRetryAt = 0;
+    suggestionsError = false;
+    remoteError = false;
+    if (searchText.trim().length >= 2 && state.searchUsers) {
+      const input = $("[data-search]", el);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      fetchSuggestionsPage(el, "first");
+      renderFriends(el);
+    }
+  };
   const moreBtn = $("[data-more-suggestions]", el);
   if (moreBtn) moreBtn.onclick = () => {
     // Pehle loaded list ke bache hue dikhao; wo khatm hon aur
@@ -658,6 +728,13 @@ export function renderFriends(el) {
   const applySearch = () => {
     searchText = search.value;
     const pos = search.selectionStart;
+    // Local results pehle, server baad me: loading flag render se
+    // pehle set karo taaki "server par dhundh rahe hain" note
+    // local results ke saath hi dikhe.
+    if (searchText.trim().length >= 2 && state.searchUsers) {
+      remoteLoading = true;
+      remoteError = false;
+    }
     renderFriends(el);
     const again = $("[data-search]", el);
     again.focus();
@@ -669,20 +746,25 @@ export function renderFriends(el) {
     clearTimeout(remoteTimer);
     if (q.length < 2 || !state.searchUsers) {
       remoteLoading = false;
+      remoteError = false;
       return;
     }
     const seq = ++remoteSeq;
     remoteLoading = true;
+    remoteError = false;
     remoteTimer = setTimeout(async () => {
       try {
-        const results = await state.searchUsers(q);
+        const results = await withTimeout(state.searchUsers(q));
         if (seq !== remoteSeq) return;
         remoteResults = results || [];
         remoteQuery = q;
       } catch (_) {
         if (seq !== remoteSeq) return;
+        // Error aur "0 results" alag baat hai — UI dono alag
+        // dikhayega, khaali list ko "koi nahi mila" nahi kahega.
         remoteResults = [];
         remoteQuery = q;
+        remoteError = true;
       }
       remoteLoading = false;
       if (!el.isConnected
@@ -730,7 +812,7 @@ export function renderFriends(el) {
       catch (err) { toast(friendlyError(err), true); b.disabled = false; }
     };
   });
-  bind("add", async (uid) => { await sendFriendRequest(uid); toast(t("Friend request bhej di.")); });
+  bind("add", async (uid) => { toastFriendRequestResult(await sendFriendRequest(uid)); });
   bind("accept", (id) => acceptRequest(incoming.find((r) => r.id === id)));
   bind("reject", (id) => rejectRequest(incoming.find((r) => r.id === id)));
   bind("cancel", (id) => cancelRequest(outgoing.find((r) => r.id === id)));

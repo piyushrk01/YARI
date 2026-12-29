@@ -82,6 +82,11 @@ export function normalizePost(p) {
     hideCounts: p.hideCounts === true,
     text: p.text || "",
     mediaUrl: p.mediaUrl || "",
+    // Video lambai (second) — purani post me na ho to 0, UI
+    // tab metadata se naap kar dikhayega, "0:00" jhooth nahi.
+    duration: Number(p.duration) || 0,
+    featured: p.featured === true,
+    featuredAt: p.featuredAt || null,
   };
 }
 export function normalizeStory(s) {
@@ -94,6 +99,7 @@ export function normalizeStory(s) {
     download: s.download || "friends",
     text: s.text || "",
     mediaUrl: s.mediaUrl || "",
+    duration: Number(s.duration) || 0,
   };
 }
 export function normalizeMessage(m) {
@@ -131,30 +137,57 @@ export function localCoverUrl(uid) {
   return localImageOverrides.get(uid)?.cover || "";
 }
 
+// Photo load hone tak initials peeche dikhte rahein (khaali gola
+// nahi): wrapper .avatar-has-photo ke andar .avatar-initials +
+// .avatar-photo. Photo aate hi .is-loaded lagta hai, fail ho to
+// img hat jata hai aur initials hi reh jate hain.
+function photoAvatarHTML(src, name, size = "") {
+  const ini = initials(name);
+  return `<span class="avatar ${size} avatar-has-photo" style="position:relative;overflow:hidden">`
+    + `<span class="avatar-initials" aria-hidden="true">${esc(ini)}</span>`
+    + `<img class="avatar-photo" src="${esc(src)}" alt="${esc(name || "")}" data-initials="${esc(ini)}" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%" />`
+    + `</span>`;
+}
+
 export function avatarHTML(profile, size = "") {
   if (!profile) return `<div class="avatar ${size}">?</div>`;
   const src = profile.photoURL
     ? avatarUrl(profile.photoURL, size === "lg" ? 320 : 160)
     : localImageOverrides.get(profile.uid)?.photo || "";
-  if (src) {
-    return `<img class="avatar ${size}" src="${esc(src)}" alt="${esc(profile.name || "")}" data-initials="${esc(initials(profile.name || profile.username))}" loading="lazy" />`;
-  }
+  if (src) return photoAvatarHTML(src, profile.name || profile.username, size);
   return `<div class="avatar ${size}" aria-hidden="true">${esc(initials(profile.name || profile.username))}</div>`;
 }
 
+// Group avatar: photo ho to load tak group naam ke initials,
+// na ho to wahi initials wala gola (ek akshar wala "G" nahi).
+export function groupAvatarHTML(conv, size = "") {
+  const name = conv?.name || t("Group");
+  if (conv?.photoURL) return photoAvatarHTML(conv.photoURL, name, size);
+  return `<div class="avatar ${size} group-avatar-initials" aria-hidden="true">${esc(initials(name))}</div>`;
+}
+
 // Tooti hui avatar photo (purana/deleted URL, network fail) par
-// toota icon na dikhe — usi jagah naam ke initials wala gola aa
-// jaye. Inline onerror CSP rok deta hai, isliye capture-phase
-// listener hai; ye dusri files ke img.avatar par bhi kaam karta hai.
+// toota icon na dikhe — img hat jaye, peeche wale initials dikhein.
+// Inline onerror CSP rok deta hai, isliye capture-phase listener
+// hai; dusri files ke purane img.avatar par bhi kaam karta hai.
 if (typeof document !== "undefined") {
   document.addEventListener("error", (e) => {
     const img = e.target;
-    if (!(img instanceof HTMLImageElement) || !img.classList.contains("avatar")) return;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.classList.contains("avatar-photo")) { img.remove(); return; }
+    if (!img.classList.contains("avatar")) return;
     const fallback = document.createElement("div");
     fallback.className = img.className;
     fallback.setAttribute("aria-hidden", "true");
     fallback.textContent = img.dataset.initials || initials(img.alt) || "?";
     img.replaceWith(fallback);
+  }, true);
+  document.addEventListener("load", (e) => {
+    const img = e.target;
+    if (img instanceof HTMLImageElement
+        && img.classList.contains("avatar-photo")) {
+      img.closest(".avatar-has-photo")?.classList.add("is-loaded");
+    }
   }, true);
 }
 
@@ -204,7 +237,7 @@ export const isPublicPost = (post) => post?.visibility === "public";
 // nahi hai aur unka heartbeat 5 minute ka tha — unke liye
 // purani 6 minute wali seema, warna update se pehle wo hamesha
 // offline dikhenge.
-export const PRESENCE_FRESH_MS = 18 * 1000;
+export const PRESENCE_FRESH_MS = 120 * 1000; // heartbeat 45s hai
 export function isOnline(profile) {
   if (!profile) return false;
   // Apna status khud ko hamesha dikhe — setting OFF ho tab bhi.
@@ -251,6 +284,17 @@ export function fmtAgo(ts) {
   if (diff < 3600e3) return t("{n} min pehle", { n: Math.floor(diff / 60e3) });
   if (diff < 86400e3) return t("{n} ghante pehle", { n: Math.floor(diff / 3600e3) });
   return fmtTime(ts);
+}
+
+// Video lambai "1:05" / "1:02:03" — 0/na-maloom par khaali,
+// taaki UI "0:00" ka jhooth na dikhaye.
+export function fmtDuration(seconds) {
+  const sec = Math.round(Number(seconds) || 0);
+  if (sec <= 0) return "";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
 export function fmtSize(bytes) {
@@ -604,16 +648,36 @@ export function openMediaViewer(url, type, title = "", fileName = "", opts = {})
 }
 
 let lastNotifyWarnAt = 0;
+// Like-unlike-like jaisi harkat par notification spam na ho:
+// ek hi bande ko, ek hi post par, 10 minute me ek hi "like"
+// notification (session bhar yaad). Comment par ye rok nahi —
+// har comment asal khabar hai.
+const notifyThrottle = new Map();
 // In-app notification banata hai (dusre user ke liye).
 export async function notify(toUid, type, title, body, refId = "") {
   if (!toUid || toUid === state.user?.uid) return;
+  if (type === "like" || type === "friend_request") {
+    const key = `${type}:${toUid}:${refId}`;
+    const now = Date.now();
+    if (now - (notifyThrottle.get(key) || 0) < 10 * 60 * 1000) return;
+    notifyThrottle.set(key, now);
+    if (notifyThrottle.size > 200) {
+      for (const [k, at] of notifyThrottle) {
+        if (now - at > 10 * 60 * 1000) notifyThrottle.delete(k);
+      }
+    }
+  }
   // Recipient ki notification pasand uske private state me hai —
   // bhejne wala use padh nahi sakta (aur padhna chahiye bhi nahi).
   // Notification hamesha banta hai; band type wali notifications
   // recipient ko app me dikhti hi nahi (notifications.js filter).
   try {
     await addDoc(collection(db, "notifications"), {
-      to: toUid, actorId: state.user.uid, type, title, body, refId,
+      to: toUid,
+      // Admin sandesh me actorId kabhi nahi — warna notification
+      // doc se admin ki uid leak ho jati thi (pehchan chhupi rahe).
+      actorId: type === "admin" ? "" : state.user.uid,
+      type, title, body, refId,
       read: false, createdAt: serverTimestamp(),
     });
   } catch (e) {
@@ -854,19 +918,27 @@ export async function toggleStar(convId, message) {
 // link copy. Koi server nahi chahiye.
 export async function shareYari() {
   const url = location.origin + location.pathname;
-  const text = t("YARI par aao — doston ke liye private chat app hai. Mera username: @{username}",
-    { username: state.profile?.username || "" });
-  try {
-    if (navigator.share) { await navigator.share({ title: "YARI", text, url }); return; }
-    throw new Error("no-share");
-  } catch (err) {
-    if (err?.name === "AbortError") return; // user ne band kiya
+  const username = state.profile?.username || "";
+  const text = username
+    ? t("YARI par aao — doston ke liye private chat app hai. Mera username: @{username}",
+      { username })
+    : t("YARI par aao — doston ke liye private chat app hai.");
+  if (navigator.share) {
     try {
-      await navigator.clipboard.writeText(`${text}\n${url}`);
-      toast(t("Invite link copy ho gaya! Doston ko bhej do."));
-    } catch (_) {
-      toast(url, true, { force: true });
+      await navigator.share({ title: "YARI", text, url });
+      return; // share sheet khula aur user ne bheja/band kiya
+    } catch (err) {
+      if (err?.name === "AbortError") return; // user ne band kiya
+      // Share fail (permission/browser) — copy wala raasta try karo.
     }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast(t("Invite link copy ho gaya! Doston ko bhej do."));
+  } catch (_) {
+    // Copy bhi fail: link saaf dikhao taaki haath se copy ho sake,
+    // "copy ho gaya" ka jhooth kabhi nahi.
+    toast(t("Copy nahi hua — link ye hai: {url}", { url }), true, { force: true });
   }
 }
 

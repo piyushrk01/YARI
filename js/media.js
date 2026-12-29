@@ -73,6 +73,17 @@ const ALLOWED = {
 const fileExt = (file) =>
   (String(file?.name || "").split(".").pop() || "").toLowerCase();
 
+// Rules me fileName max 200 akshar hai — lamba naam poora message
+// batch gira deta tha. Naam extension bacha kar kaato, file reject
+// mat karo.
+export function truncateMediaFileName(name, max = 200) {
+  const raw = String(name || "file");
+  if (raw.length <= max) return raw;
+  const dot = raw.lastIndexOf(".");
+  const ext = dot > 0 && raw.length - dot <= 12 ? raw.slice(dot) : "";
+  return raw.slice(0, Math.max(1, max - ext.length)) + ext;
+}
+
 export function validateFile(file, kindHint) {
   const kind = kindHint || mediaKind(file);
   const allow = ALLOWED[kind] || ALLOWED.file;
@@ -151,6 +162,39 @@ async function sniffFileSignature(file, kind) {
 // wala bahar se phir bhi upload kar sakta hai (SECURITY.md).
 const RATE_KEY = "yari-upload-rate";
 let activeUploads = 0;
+const uploadWaiters = [];
+// Ek saath zyada se zyada 3 upload; chautha fail nahi hoga, queue
+// me ruk kar chalega (multi-file + voice ek saath takrate the).
+// Cancel (AbortSignal) par queue se hat jayega.
+function acquireUploadSlot(signal) {
+  if (signal?.aborted) {
+    const err = new Error(t("Upload cancel kar diya."));
+    err.code = "aborted";
+    return Promise.reject(err);
+  }
+  if (activeUploads < 3) {
+    activeUploads += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject };
+    uploadWaiters.push(waiter);
+    signal?.addEventListener("abort", () => {
+      const i = uploadWaiters.indexOf(waiter);
+      if (i >= 0) {
+        uploadWaiters.splice(i, 1);
+        const err = new Error(t("Upload cancel kar diya."));
+        err.code = "aborted";
+        reject(err);
+      }
+    }, { once: true });
+  });
+}
+function releaseUploadSlot() {
+  const next = uploadWaiters.shift();
+  if (next) next.resolve(); // slot seedha agle ko, count wahi
+  else activeUploads = Math.max(0, activeUploads - 1);
+}
 function checkUploadRate(file) {
   const now = Date.now();
   let log = [];
@@ -158,7 +202,7 @@ function checkUploadRate(file) {
   log = log.filter((e) => now - e.t < 60 * 60 * 1000);
   const recent = log.filter((e) => now - e.t < 10 * 60 * 1000);
   const hourBytes = log.reduce((s, e) => s + (e.b || 0), 0);
-  if (activeUploads >= 3 || recent.length >= 12
+  if (recent.length >= 12
       || hourBytes + file.size > 250 * 1024 * 1024) {
     throw new Error(t("Bahut zyada upload ho gaya hai. Thodi der ruk kar dobara try karo."));
   }
@@ -169,20 +213,21 @@ function checkUploadRate(file) {
 // Original file upload karo (koi compression nahi).
 // Return: { url, publicId, resourceType, format, bytes, fileName,
 //           width, height, duration }
-export async function uploadMedia(file, { kind, folder = "yari", onProgress } = {}) {
+export async function uploadMedia(file,
+    { kind, folder = "yari", onProgress, signal } = {}) {
   const k = validateFile(file, kind);
   if (!isMediaConfigured) throw new Error(MEDIA_PENDING_MSG);
   await sniffFileSignature(file, k);
   checkUploadRate(file);
-  activeUploads += 1;
+  await acquireUploadSlot(signal);
   try {
-    return await uploadMediaNow(file, k, folder, onProgress);
+    return await uploadMediaNow(file, k, folder, onProgress, signal);
   } finally {
-    activeUploads -= 1;
+    releaseUploadSlot();
   }
 }
 
-function uploadMediaNow(file, k, folder, onProgress) {
+function uploadMediaNow(file, k, folder, onProgress, signal) {
   const resourceType = resourceTypeFor(k);
   const endpoint =
     `https://api.cloudinary.com/v1_1/${encodeURIComponent(CLOUDINARY_CLOUD_NAME)}/${resourceType}/upload`;
@@ -210,7 +255,8 @@ function uploadMediaNow(file, k, folder, onProgress) {
           resourceType: data.resource_type || resourceType,
           format: data.format || "",
           bytes: data.bytes || file.size,
-          fileName: file.name || data.original_filename || "file",
+          fileName: truncateMediaFileName(
+            file.name || data.original_filename || "file"),
           width: data.width || 0,
           height: data.height || 0,
           duration: data.duration || 0,
@@ -227,6 +273,15 @@ function uploadMediaNow(file, k, folder, onProgress) {
       }
     };
     xhr.onerror = () => reject(new Error(t("Upload nahi ho paya. Internet check karke dobara try karo.")));
+    xhr.onabort = () => {
+      const err = new Error(t("Upload cancel kar diya."));
+      err.code = "aborted";
+      reject(err);
+    };
+    if (signal) {
+      if (signal.aborted) { xhr.abort(); return; }
+      signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    }
     xhr.send(form);
   });
 }

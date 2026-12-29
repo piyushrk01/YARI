@@ -56,14 +56,24 @@ export function isDarkTheme(id) {
 // Theme lagao + is device par yaad rakho. Account me save karna
 // settings.js ka kaam hai taaki ye file Firebase se free rahe.
 export function applyTheme(id) {
-  const theme = normalizeTheme(id);
-  document.documentElement.dataset.theme = theme;
-  try { localStorage.setItem("yari-theme", theme); } catch (_) { /* ignore */ }
-  const meta = document.querySelector('meta[name="theme-color"]:not([media])')
-    || document.querySelector('meta[name="theme-color"]');
-  const found = THEMES.find((t) => t.id === theme);
-  if (meta && found) meta.setAttribute("content", found.swatch[0]);
-  return theme;
+  // Theme lagana kabhi throw nahi karega — galti ho to bhi app
+  // purane/default theme par chalta rahe, error toast ki
+  // baarish na ho (settings.js iska return hi use karta hai).
+  try {
+    const theme = normalizeTheme(id);
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("yari-theme", theme); } catch (_) { /* ignore */ }
+    const found = THEMES.find((t) => t.id === theme);
+    // Saare theme-color meta (media wale bhi) ek hi rang par —
+    // warna Pearl/Rose par browser ki patti kaali reh jati thi.
+    if (found) {
+      document.querySelectorAll('meta[name="theme-color"]')
+        .forEach((meta) => meta.setAttribute("content", found.swatch[0]));
+    }
+    return theme;
+  } catch (_) {
+    return normalizeTheme(id);
+  }
 }
 
 // Glass pardarshita (transparency): user slider se 20–90% choose
@@ -91,7 +101,9 @@ export function normalizeGlassAlpha(value) {
 // par koi rule use nahi karta, isliye asar sirf Glass par hai.
 export function applyGlassAlpha(transparency) {
   const value = normalizeGlassAlpha(transparency);
-  document.documentElement.style.setProperty(
-    "--glass-alpha", String((100 - value) / 100));
+  try {
+    document.documentElement.style.setProperty(
+      "--glass-alpha", String((100 - value) / 100));
+  } catch (_) { /* purani value chalti rahegi */ }
   return value;
 }

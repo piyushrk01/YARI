@@ -9,9 +9,12 @@
 //  - Banner SIRF tab dikhega jab live version.json ka version
 //    current APP_VERSION se bada ho AUR user ne usi version ko
 //    "Baad me" na kiya ho.
-//  - "Baad me" localStorage me us version ke naam save hota hai —
-//    us version ke liye banner dobara kabhi nahi, refresh par bhi
-//    nahi. Usse naya version aye tabhi phir dikhega.
+//  - "Baad me" localStorage me version + samay save hota hai —
+//    24 ghante tak banner chup rehta hai, uske baad wahi version
+//    phir yaad dilata hai (hamesha ke liye band nahi hota, warna
+//    user purane version par atka reh jata tha). Settings se
+//    haath se check (checkForUpdateNow) dismissed ko nazarandaaz
+//    karke turant banner dikha deta hai.
 //  - "Refresh karo" dabane par wo version "applied" mark ho jata
 //    hai; refresh ke baad current == live ho to banner kabhi nahi.
 //    Deploy lag se purana code load ho jaye tab bhi usi version ka
@@ -32,20 +35,39 @@ let reloading = false;
 let updateReady = false;
 let pendingVersion = null; // live version jo banner dikha raha hai
 
-function storedVersion(key) {
-  try { return localStorage.getItem(key) || ""; } catch (_) { return ""; }
+const DISMISS_QUIET_MS = 24 * 60 * 60 * 1000; // "Baad me" = 1 din chup
+const APPLIED_QUIET_MS = 60 * 60 * 1000; // refresh ke baad deploy lag = 1 ghanta
+
+// { version, at } save hota hai. Purana format sirf version
+// string tha — use at=0 maano, matlab quiet samay khatm, banner
+// phir dikh sakta hai (purani "hamesha band" wali haalat khud
+// theek ho jayegi).
+function storedMark(key) {
+  try {
+    const raw = localStorage.getItem(key) || "";
+    if (!raw) return { version: "", at: 0 };
+    if (raw.startsWith("{")) {
+      const data = JSON.parse(raw);
+      return { version: data.version || "", at: Number(data.at) || 0 };
+    }
+    return { version: raw, at: 0 };
+  } catch (_) { return { version: "", at: 0 }; }
 }
 function storeVersion(key, version) {
-  try { localStorage.setItem(key, version); } catch (_) { /* ignore */ }
+  try {
+    localStorage.setItem(key, JSON.stringify({ version, at: Date.now() }));
+  } catch (_) { /* ignore */ }
 }
 
 // Is version ke liye banner dikhana hai ya nahi?
 function shouldShowFor(version) {
   if (!version || !isNewerVersion(version, APP_VERSION)) return false;
-  const dismissed = storedVersion(DISMISSED_KEY);
-  if (dismissed && !isNewerVersion(version, dismissed)) return false;
-  const applied = storedVersion(APPLIED_KEY);
-  if (applied && !isNewerVersion(version, applied)) return false;
+  const dismissed = storedMark(DISMISSED_KEY);
+  if (dismissed.version && !isNewerVersion(version, dismissed.version)
+      && Date.now() - dismissed.at < DISMISS_QUIET_MS) return false;
+  const applied = storedMark(APPLIED_KEY);
+  if (applied.version && !isNewerVersion(version, applied.version)
+      && Date.now() - applied.at < APPLIED_QUIET_MS) return false;
   return true;
 }
 
@@ -68,8 +90,7 @@ function showUpdateBanner(version) {
   document.body.appendChild(bannerEl);
   bannerEl.querySelector("[data-update-refresh]").onclick = applyUpdate;
   bannerEl.querySelector("[data-update-later]").onclick = () => {
-    // Is version ko hamesha ke liye yaad rakho — refresh ke baad
-    // bhi banner nahi aayega. Sirf isse naya version aye tab dikhega.
+    // "Baad me" = 24 ghante chup, hamesha ke liye band nahi.
     if (pendingVersion) storeVersion(DISMISSED_KEY, pendingVersion);
     hideBanner();
   };
@@ -180,3 +201,20 @@ export function initUpdateFlow() {
 }
 
 export function isUpdateReady() { return updateReady; }
+
+// Settings se haath se update check: "Baad me" wali chuppi
+// yahan nahi chalti — naya version ho to banner turant dikhao.
+// Return: { status: "update", version } | { status: "latest",
+// version } | { status: "offline" }.
+export async function checkForUpdateNow() {
+  const live = await fetchLiveVersion();
+  if (!live) return { status: "offline", version: APP_VERSION };
+  if (!isNewerVersion(live, APP_VERSION)) {
+    return { status: "latest", version: APP_VERSION };
+  }
+  try { localStorage.removeItem(DISMISSED_KEY); } catch (_) {}
+  registration?.update().catch(() => {});
+  hideBanner();
+  showUpdateBanner(live);
+  return { status: "update", version: live };
+}

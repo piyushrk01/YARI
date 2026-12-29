@@ -35,6 +35,7 @@ import {
   linkWithCredential, EmailAuthProvider, deleteField,
   reauthenticateWithCredential, reauthenticateWithPopup, arrayRemove,
   sendEmailVerification, verifyBeforeUpdateEmail,
+  terminate, clearIndexedDbPersistence, offlineCacheOn,
 } from "./firebase-init.js";
 import { $, esc, toast, friendlyError, state, confirmModal } from "./core.js";
 import { t, LANGUAGES, getLanguage } from "./i18n.js";
@@ -68,10 +69,26 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const usernameToEmail = (username) => `${username.trim().toLowerCase()}@yari.local`;
 const isSyntheticEmail = (email) => !email || email.endsWith("@yari.local");
 
+// Ye username koi nahi le sakta — admin/support ke naam par
+// dhokha (impersonation) rokne ke liye. Asal admin ka username
+// is list me nahi hai, wo aam naam hai; ye sirf aam dhokhe
+// wale naam band karte hain.
+export const RESERVED_USERNAMES = new Set([
+  "admin", "yari", "support", "help", "system", "moderator",
+  "official", "root", "team", "staff", "security", "abuse",
+  "postmaster", "webmaster", "info", "contact", "owner",
+  "yariadmin", "yari_support", "yari.support", "admin_yari",
+]);
+export const isReservedUsername = (username) =>
+  RESERVED_USERNAMES.has(String(username || "").trim().toLowerCase());
+
 function validateNameUsername(name, username) {
   if (name.trim().length < 2) throw new Error(t("Apna naam likho (kam se kam 2 characters)."));
   if (!USERNAME_RE.test(username.trim())) {
     throw new Error(t("Username 3-20 characters ka ho, sirf letters, numbers, dot (.) ya underscore (_) chalega. Space nahi."));
+  }
+  if (isReservedUsername(username)) {
+    throw new Error(t("Ye username reserved hai, koi aur username choose karo."));
   }
 }
 
@@ -181,7 +198,15 @@ async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
     runTransaction(db, async (tx) => {
     const usernameRef = doc(db, "usernames", lower);
     const snap = await tx.get(usernameRef);
-    if (snap.exists()) throw new Error("USERNAME_TAKEN");
+    // Apna hi purana reservation (aadha signup reh gaya tha —
+    // orphan) ho to wahi reuse karo, "liya hua hai" kehkar
+    // hamesha ke liye band mat karo. Dusre ka ho tabhi taken.
+    const ownUsername = snap.exists() && snap.data().uid === uid;
+    if (snap.exists() && !ownUsername) throw new Error("USERNAME_TAKEN");
+    // Profile pehle se bana ho (pichli koshish aadhi reh gayi)
+    // to dobara banane ki jagah safal maano.
+    const profileSnap = await tx.get(doc(db, "users", uid));
+    if (profileSnap.exists()) return;
     if (withEmailReservation) {
       const emailRef = doc(db, "emails", emailLower);
       const emailSnap = await tx.get(emailRef);
@@ -192,7 +217,11 @@ async function createProfileDoc(uid, { name, username, bio, email, photoURL }) {
         tx.set(emailRef, { uid, email: cleanEmail, createdAt: serverTimestamp() });
       }
     }
-    tx.set(usernameRef, { uid, username: cleanUsername, createdAt: serverTimestamp() });
+    // Apna maujooda reservation chhuo mat (set = update, rules
+    // sirf admin ko dete hain).
+    if (!ownUsername) {
+      tx.set(usernameRef, { uid, username: cleanUsername, createdAt: serverTimestamp() });
+    }
     if (withPrivate) {
       tx.set(doc(db, "users", uid), profile);
       tx.set(privateStateRef(uid), privateState);
@@ -257,7 +286,10 @@ async function tryLinkEmailCredential(user, email, password) {
   } catch (err) {
     if (err?.code === "auth/email-already-in-use"
         || err?.code === "auth/credential-already-in-use") {
-      return { linked: false, warning: t("Email profile me save ho gaya hai, lekin is email se pehle se ek login account hai, isliye email+password se is account me login nahi hoga. Username se login karte raho, ya admin se kaho.") };
+      return { linked: false, code: err.code, warning: t("Email profile me save ho gaya hai, lekin is email se pehle se ek login account hai, isliye email+password se is account me login nahi hoga. Username se login karte raho, ya admin se kaho.") };
+    }
+    if (err?.code === "auth/provider-already-linked") {
+      return { linked: false, code: err.code, warning: t("Email profile me save ho gaya hai. Email+password login purane email se hi chalega — naya email sirf profile/reset ke liye hai.") };
     }
     if (err?.code === "auth/requires-recent-login") {
       return { linked: false, warning: t("Email profile me save ho gaya hai. Email+password login jodne ke liye logout karke dobara login karo, phir Settings se try karo.") };
@@ -317,6 +349,14 @@ export function validateStrongPassword(password, context = []) {
     const clean = String(item || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     if (clean.length >= 4 && squashed.includes(clean)) {
       return t("Password me apna naam, username ya email mat rakho — wo sabse pehle guess hota hai.");
+    }
+    // Poora naam ek saath na ho, sirf pehla naam (first name)
+    // ho tab bhi roko — "Aarav Sharma" ka password "aarav123"
+    // sabse pehle guess hota hai. Har shabd alag check karo.
+    for (const token of String(item || "").toLowerCase().split(/[^a-z0-9]+/)) {
+      if (token.length >= 3 && squashed.includes(token)) {
+        return t("Password me apna naam, username ya email mat rakho — wo sabse pehle guess hota hai.");
+      }
     }
   }
   return "";
@@ -421,8 +461,25 @@ function guardKey(kind, identifier) {
   return `${kind}-${h.toString(36)}`;
 }
 function readGuard() {
-  try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || "{}") || {}; }
-  catch (_) { return {}; }
+  try {
+    const data = JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || "{}") || {};
+    // Purani entries hamesha ke liye na rahein: 24 ghante se
+    // purani (aur lock khatm ho chuki) entry saaf kar do, warna
+    // mahino purani galtiyon ka fails count aaj bhi lock
+    // lamba kar deta tha.
+    const now = Date.now();
+    let dirty = false;
+    for (const [key, entry] of Object.entries(data)) {
+      const last = Number(entry?.lastAt) || Number(entry?.until) || 0;
+      if (now - last > 24 * 60 * 60 * 1000
+          && !(Number(entry?.until) > now)) {
+        delete data[key];
+        dirty = true;
+      }
+    }
+    if (dirty) writeGuard(data);
+    return data;
+  } catch (_) { return {}; }
 }
 function writeGuard(data) {
   try { localStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(data)); }
@@ -441,8 +498,15 @@ function checkLoginLock(kind, identifier) {
 function noteLoginFailure(kind, identifier) {
   const data = readGuard();
   const key = guardKey(kind, identifier);
-  const entry = data[key] || { fails: 0, until: 0 };
+  const entry = data[key] || { fails: 0, until: 0, lastAt: 0 };
+  // Aakhri galti ko 1 ghante se zyada ho gaya ho to ginti
+  // naye sire se — purani galtiyan aaj ka lock na badhayein.
+  if (Date.now() - (Number(entry.lastAt) || 0) > 60 * 60 * 1000) {
+    entry.fails = 0;
+    entry.until = 0;
+  }
   entry.fails = (Number(entry.fails) || 0) + 1;
+  entry.lastAt = Date.now();
   if (entry.fails >= 5) {
     const wait = Math.min(15 * 60, 30 * 2 ** (entry.fails - 5));
     entry.until = Date.now() + wait * 1000;
@@ -481,19 +545,25 @@ export async function signup({ name, username, email, password, bio }) {
     throw new Error(friendlyError(err));
   }
 
-  // Asli email+password bhi isi account se jod do (email login ke liye).
-  const link = await tryLinkEmailCredential(cred.user, cleanEmail, password);
+  // Profile pehle banao, email link baad me: profile fail ho
+  // (username/email liya hua) to aadha account email ko bandhe
+  // nahi rakhega (orphan reservation/login nahi bachega).
   try {
     await createProfileDoc(cred.user.uid, {
       name, username, bio, email: cleanEmail,
     });
   } catch (err) {
-    // Profile nahi bana to auth account bhi hata do, taaki username free rahe.
-    try { await deleteUser(cred.user); } catch (_) { /* ignore */ }
+    // Profile nahi bana to auth account bhi hata do, taaki
+    // username free rahe. Delete bhi fail ho jaye to kam se
+    // kam logout karo — aadha account login haalat me na rahe.
+    try { await deleteUser(cred.user); }
+    catch (_) { try { await signOut(auth); } catch (_) { /* ignore */ } }
     if (err.message === "USERNAME_TAKEN") throw usernameTakenError(username);
     if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
     throw new Error(friendlyError(err));
   }
+  // Asli email+password bhi isi account se jod do (email login ke liye).
+  const link = await tryLinkEmailCredential(cred.user, cleanEmail, password);
   return { user: cred.user, warning: link.warning || "" };
 }
 
@@ -648,7 +718,14 @@ export async function completeProfileSetup({ name, username, bio, email }) {
   if (!user) throw new Error(t("Pehle login karo."));
   validateNameUsername(name, username);
   const authEmail = isSyntheticEmail(user.email) ? "" : user.email;
-  const cleanEmail = validateEmail(authEmail || email);
+  // Aam taur par login wala email hi lagega. Lekin wo email
+  // kisi purane account par bandha ho (EMAIL_TAKEN) to user
+  // dusra email de sakta hai — warna Google gate par hamesha
+  // ke liye atka rehta tha, sirf logout ka rasta bachta tha.
+  const given = String(email || "").trim();
+  const cleanEmail = validateEmail(
+    given && given.toLowerCase() !== (authEmail || "").toLowerCase()
+      ? given : (authEmail || given));
   try {
     await createProfileDoc(user.uid, {
       name, username, bio, email: cleanEmail,
@@ -656,7 +733,11 @@ export async function completeProfileSetup({ name, username, bio, email }) {
     });
   } catch (err) {
     if (err.message === "USERNAME_TAKEN") throw usernameTakenError(username);
-    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
+    if (err.message === "EMAIL_TAKEN") {
+      const taken = emailTakenError(cleanEmail);
+      taken.code = "EMAIL_TAKEN"; // screen email field khol degi
+      throw taken;
+    }
     throw new Error(friendlyError(err));
   }
   await trySendVerificationEmail(user);
@@ -670,7 +751,10 @@ export async function addEmailToProfile({ email, password }) {
   const user = auth.currentUser;
   if (!user) throw new Error(t("Pehle login karo."));
   const authEmail = isSyntheticEmail(user.email) ? "" : user.email;
-  const cleanEmail = validateEmail(authEmail || email);
+  const given = String(email || "").trim();
+  const cleanEmail = validateEmail(
+    given && given.toLowerCase() !== (authEmail || "").toLowerCase()
+      ? given : (authEmail || given));
   const emailLower = cleanEmail.toLowerCase();
 
   let warning = "";
@@ -711,7 +795,11 @@ export async function addEmailToProfile({ email, password }) {
   try {
     await run(true);
   } catch (err) {
-    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
+    if (err.message === "EMAIL_TAKEN") {
+      const taken = emailTakenError(cleanEmail);
+      taken.code = "EMAIL_TAKEN";
+      throw taken;
+    }
     if (err?.code === "permission-denied") {
       // Rules publish se pehle ka samay — purane tareeke se profile
       // me save karo (migration baad me private me le jayegi).
@@ -751,7 +839,15 @@ export async function changeEmail({ email, password } = {}) {
   if (!user) throw new Error(t("Pehle login karo."));
   const cleanEmail = validateEmail(email);
   const emailLower = cleanEmail.toLowerCase();
-  const oldLower = (state.profile?.email || "").toLowerCase();
+  // Purana email sirf memory wale profile se mat lo — wo khaali
+  // ho to purana reservation orphan reh jata tha. Private
+  // state se pakka padho.
+  let oldLower = (state.profile?.email || "").toLowerCase();
+  if (!oldLower) {
+    const priv = await getDoc(privateStateRef(user.uid)).catch(() => null);
+    oldLower = (priv?.data()?.emailLower
+      || priv?.data()?.email || "").toLowerCase();
+  }
   if (emailLower === oldLower) {
     throw new Error(t("Ye wahi email hai jo pehle se laga hai. Naya email likho."));
   }
@@ -811,7 +907,39 @@ export async function changeEmail({ email, password } = {}) {
     throw err;
   }
 
-  // 2) Reservation + private state, ek transaction me.
+  // 2) Pehle auth wala hissa pakka karo, reservation baad me.
+  // Pehle ulta tha: reservation/profile email badal jata tha,
+  // phir verification fail ho jaye (email kisi aur login par
+  // hai) to profile naya email dikhata, login purana rehta,
+  // aur purana reservation bhi ud chuka hota tha.
+  let verificationSent = false;
+  let warning = "";
+  if (!isSyntheticEmail(user.email)) {
+    try {
+      await verifyBeforeUpdateEmail(user, cleanEmail);
+      verificationSent = true;
+    } catch (err) {
+      // Kuch bhi badla nahi hai abhi — saaf error do, aadhi
+      // haalat nahi banegi.
+      if (err?.code === "auth/email-already-in-use"
+          || err?.code === "auth/credential-already-in-use") {
+        throw emailTakenError(cleanEmail);
+      }
+      throw new Error(friendlyError(err));
+    }
+  } else if (password) {
+    const link = await tryLinkEmailCredential(user, cleanEmail, password);
+    if (!link.linked && link.code === "auth/email-already-in-use") {
+      // Naya email kisi aur ke login par hai — kuch mat badlo.
+      throw emailTakenError(cleanEmail);
+    }
+    // Purana email-login pehle se juda ho to naya jud nahi
+    // sakta (Firebase ek hi password provider rakhta hai) —
+    // profile email badlega, sach warning me jayega.
+    if (!link.linked && link.warning) warning = link.warning;
+  }
+
+  // 3) Reservation + private state, ek transaction me.
   try {
     await runTransaction(db, async (tx) => {
       const emailRef = doc(db, "emails", emailLower);
@@ -819,15 +947,9 @@ export async function changeEmail({ email, password } = {}) {
       if (snap.exists() && snap.data().uid !== user.uid) {
         throw new Error("EMAIL_TAKEN");
       }
-      // Saari reads pehle (transaction ka niyam): purana
-      // reservation bhi padho, taaki delete sirf tab ho jab wo
-      // pakka apna ho — kisi aur ka reservation galti se na ude.
       const oldRef = oldLower && oldLower !== emailLower
         ? doc(db, "emails", oldLower) : null;
       const oldSnap = oldRef ? await tx.get(oldRef) : null;
-      // Apna hi purana reservation ho to use chhuo mat — maujooda
-      // doc par set "update" ban jata hai jo rules sirf admin ko
-      // dete hain.
       if (!snap.exists()) {
         tx.set(emailRef,
           { uid: user.uid, email: cleanEmail, createdAt: serverTimestamp() });
@@ -844,35 +966,21 @@ export async function changeEmail({ email, password } = {}) {
       });
     });
   } catch (err) {
-    if (err.message === "EMAIL_TAKEN") throw emailTakenError(cleanEmail);
+    if (err.message === "EMAIL_TAKEN") {
+      // Verification link ja chuka ho sakta hai — sach batao,
+      // use kholne ko mat kaho.
+      throw new Error(verificationSent
+        ? t("Ye email kisi aur account par hai. Verification link bheja gaya tha — use mat kholo, dusra email try karo.")
+        : emailTakenError(cleanEmail).message);
+    }
     throw new Error(friendlyError(err));
   }
   if (state.profile) {
     state.profile.email = cleanEmail;
     state.profile.emailLower = emailLower;
   }
-
-  // 3) Verification / auth email.
-  let verificationSent = false;
-  let warning = "";
-  if (!isSyntheticEmail(user.email)) {
-    try {
-      await verifyBeforeUpdateEmail(user, cleanEmail);
-      verificationSent = true;
-    } catch (err) {
-      warning = (err?.code === "auth/email-already-in-use"
-          || err?.code === "auth/credential-already-in-use")
-        ? t("Email profile me save ho gaya hai, lekin is email se pehle se ek login account hai, isliye email+password se is account me login nahi hoga. Username se login karte raho, ya admin se kaho.")
-        : t("Email profile me save ho gaya hai, lekin email+password login abhi nahi jud paya. Username/Google se login chalta rahega.");
-    }
-  } else {
-    if (password) {
-      const link = await tryLinkEmailCredential(user, cleanEmail, password);
-      warning = link.warning || "";
-    }
-    if (!warning) {
-      warning = t("Is account ka login username se hai, isliye verification email nahi bheja ja sakta. Aapka email profile me save hai.");
-    }
+  if (isSyntheticEmail(user.email) && !warning) {
+    warning = t("Is account ka login username se hai, isliye verification email nahi bheja ja sakta. Aapka email profile me save hai.");
   }
   return { email: cleanEmail, verificationSent, warning };
 }
@@ -882,6 +990,7 @@ export async function changeEmail({ email, password } = {}) {
 export async function isUsernameAvailable(username) {
   const lower = username.trim().toLowerCase();
   if (!USERNAME_RE.test(username.trim())) return false;
+  if (isReservedUsername(username)) return false;
   const snap = await getDoc(doc(db, "usernames", lower));
   return !snap.exists();
 }
@@ -1133,6 +1242,32 @@ async function clearMediaCache() {
 // dobara login par wahi pasand milegi, reset nahi hogi. Lekin
 // chat drafts aur media cache saaf hote hain (dusra account
 // login kare to pehle ka aadha likha message/photo na mile).
+// Logout ke baad Firestore ka device cache saaf karo taaki
+// shared phone par agla user pehle ki chats/profile offline
+// na padh sake. Cache saaf karne ke liye Firestore band
+// (terminate) karna padta hai, isliye aakhir me page reload
+// hota hai — login screen taaza khulegi, language/theme
+// (localStorage) waise ke waise rahenge. Ek uid ke liye ek
+// hi baar (session flag), reload loop nahi banega.
+export async function clearFirestoreCacheAfterLogout(uid) {
+  if (!uid || !offlineCacheOn) return;
+  try {
+    if (sessionStorage.getItem("yari-cache-cleared") === uid) return;
+    sessionStorage.setItem("yari-cache-cleared", uid);
+  } catch (_) { /* private mode: phir bhi saaf karo */ }
+  const clear = (async () => {
+    await terminate(db);
+    await clearIndexedDbPersistence(db);
+  })();
+  // 2.5 second se zyada atke to bhi reload karo — aadha band
+  // Firestore bina reload ke chalega hi nahi.
+  await Promise.race([
+    clear.catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 2500)),
+  ]);
+  location.reload();
+}
+
 export async function logout() {
   const uid = state.user?.uid;
   try {
@@ -1299,7 +1434,7 @@ export function renderAuthScreen() {
       </div>` : ""}
       <div class="auth-divider">${t("ya")}</div>
       <button type="button" class="google-btn" data-google>${GOOGLE_G} ${t("Google se continue karo")}</button>
-      ${installBannerHTML()}
+      ${installBannerHTML({ dismissible: true })}
       <p class="muted small" style="text-align:center;margin-top:16px;line-height:1.55">
         ${signupMode
           ? t("Account banate hi aap doston ko search karke friend request bhej sakte ho.")
@@ -1539,7 +1674,18 @@ export function renderProfileSetup(user) {
         toast(t("Profile ban gaya. YARI me swagat hai!"));
         // Profile doc ka snapshot aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
+        if (err?.code === "EMAIL_TAKEN") {
+          // Login wala email kisi purane account par bandha hai:
+          // field khol do taaki dusra email dekar aage badh sake,
+          // gate par atka na rahe.
+          const emailInput = $("#s-email", root);
+          emailInput.removeAttribute("readonly");
+          emailInput.focus();
+          emailInput.select();
+          errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(t("Ye email kisi purane account par hai. Koi dusra email likho, profile usi se ban jayega."))}</div>`;
+        } else {
+          errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
+        }
         submit.disabled = false;
         submit.textContent = t("Profile banao aur shuru karo");
       }
@@ -1630,7 +1776,15 @@ export function renderAddEmailScreen(user) {
         toast(result.warning || t("Email save ho gaya. YARI me swagat hai!"), !!result.warning);
         // Profile snapshot me email aate hi main.js app dikha dega.
       } catch (err) {
-        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
+        if (err?.code === "EMAIL_TAKEN") {
+          const emailInput = $("#e-email", root);
+          emailInput.removeAttribute("readonly");
+          emailInput.focus();
+          emailInput.select();
+          errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(t("Ye email kisi purane account par hai. Koi dusra email likho, profile usi se ban jayega."))}</div>`;
+        } else {
+          errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(friendlyError(err))}</div>`;
+        }
         submit.disabled = false;
         submit.textContent = t("Email save karo aur app kholo");
       }

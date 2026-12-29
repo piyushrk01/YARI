@@ -13,6 +13,7 @@ import {
   where, limit, orderBy, limitToLast, serverTimestamp, getCountFromServer,
   deleteField, writeBatch, runTransaction, sendPasswordResetEmail, EmailAuthProvider,
   reauthenticateWithCredential, reauthenticateWithPopup, GoogleAuthProvider,
+  onAuthStateChanged,
 } from "./firebase-init.js";
 import {
   state, $, $$, esc, avatarHTML, fmtAgo, fmtTime, fmtSize, toast, openModal,
@@ -23,7 +24,7 @@ import { t } from "./i18n.js";
 import { listDevices, activeDevices, clearAllDevices } from "./devices.js";
 import { sweepExpiredStories, isStoryExpired } from "./social.js";
 import { originalDownloadUrl } from "./media.js";
-import { buildSearchGrams } from "./auth.js";
+import { buildSearchGrams, isReservedUsername } from "./auth.js";
 
 // Admin sab kuch download kar sakta hai — lekin SIRF is panel se.
 // Normal UI (feed/story/chat) me admin ko koi khaas button nahi
@@ -61,8 +62,52 @@ export async function logAdmin(action, target = "") {
 // device par save nahi hota. Powers tab se haath se bhi lock
 // kar sakte ho.
 let adminUnlockedUid = null;
+let adminUnlockedAt = 0;
+let adminLastActivity = 0;
+const ADMIN_IDLE_MS = 10 * 60 * 1000; // 10 minute chup = panel lock
+let adminLockWatchOn = false;
+
+export function lockAdminPanel() {
+  adminUnlockedUid = null;
+  adminUnlockedAt = 0;
+  // Panel ka cache bhi saaf — dusra account login kare to
+  // pehle admin ka data screen par na bache.
+  cache = { reports: null, announcements: null, convs: null, posts: null,
+    stories: null, stats: null, storage: null, verify: null };
+  adminEmailsLoaded = false;
+  userSearch = "";
+  tab = "users";
+}
+
+function adminSessionFresh() {
+  return !!auth.currentUser
+    && adminUnlockedUid === auth.currentUser.uid
+    && Date.now() - adminLastActivity < ADMIN_IDLE_MS;
+}
+
+// Logout/account badalte hi lock; idle rehne par bhi lock aur
+// panel khula ho to lock screen wapas.
+function watchAdminLock() {
+  if (adminLockWatchOn) return;
+  adminLockWatchOn = true;
+  onAuthStateChanged(auth, (user) => {
+    if (!user || user.uid !== adminUnlockedUid) lockAdminPanel();
+  });
+  const bump = () => { adminLastActivity = Date.now(); };
+  ["pointerdown", "keydown"].forEach((ev) =>
+    document.addEventListener(ev, bump, { passive: true }));
+  setInterval(() => {
+    if (!adminUnlockedUid || adminSessionFresh()) return;
+    lockAdminPanel();
+    const view = document.getElementById("view");
+    if (view && state.view === "admin" && state.isAdmin) renderAdmin(view);
+  }, 30 * 1000);
+}
+
 async function ensureAdminUnlock(el) {
-  if (auth.currentUser && adminUnlockedUid === auth.currentUser.uid) return true;
+  watchAdminLock();
+  if (adminSessionFresh()) return true;
+  if (adminUnlockedUid) lockAdminPanel(); // idle timeout ho gaya
   const user = auth.currentUser;
   if (!user) return false;
   const providers = (user.providerData || []).map((x) => x.providerId);
@@ -77,7 +122,12 @@ async function ensureAdminUnlock(el) {
     <div data-admin-lock-error style="margin-top:10px"></div>`;
   const err = (m) => { $("[data-admin-lock-error]", el).innerHTML =
     `<div class="form-error">${esc(m)}</div>`; };
-  const done = () => { adminUnlockedUid = user.uid; renderAdmin(el); };
+  const done = () => {
+    adminUnlockedUid = user.uid;
+    adminUnlockedAt = Date.now();
+    adminLastActivity = Date.now();
+    renderAdmin(el);
+  };
   const btn = $("[data-admin-unlock]", el);
   if (btn) btn.onclick = async () => {
     btn.disabled = true;
@@ -104,7 +154,7 @@ export async function scrubAnnouncementAuthors() {
   if (announcementsScrubbed) return;
   announcementsScrubbed = true;
   try {
-    const snap = await getDocs(query(collection(db, "announcements"), limit(100)));
+    const snap = await getDocs(query(collection(db, "announcements"), limit(500)));
     const dirty = snap.docs.filter((d) => d.data().createdBy !== undefined);
     if (!dirty.length) return;
     const batch = writeBatch(db);
@@ -131,7 +181,7 @@ async function loadAdminEmails(body) {
   if (adminEmailsLoaded || adminEmailsLoading) return;
   adminEmailsLoading = true;
   try {
-    const users = [...state.users.values()].slice(0, 200);
+    const users = [...state.users.values()].slice(0, 500);
     for (let i = 0; i < users.length; i += 20) {
       await Promise.all(users.slice(i, i + 20).map(async (p) => {
         if (p.email) return; // purana profile, migration baki hai
@@ -152,7 +202,9 @@ export function renderAdmin(el) {
     el.innerHTML = `<div class="empty"><b>${t("Ye page sirf admin ke liye hai.")}</b></div>`;
     return;
   }
-  if (!auth.currentUser || adminUnlockedUid !== auth.currentUser.uid) { ensureAdminUnlock(el); return; }
+  watchAdminLock();
+  if (!adminSessionFresh()) { ensureAdminUnlock(el); return; }
+  adminLastActivity = Date.now();
   const tabs = [
     ["users", t("Users")], ["powers", t("Powers")], ["reports", t("Reports")], ["announce", t("Announcement")],
     ["chats", t("Saari chats")], ["posts", t("Posts")], ["stories", t("Stories")],
@@ -267,9 +319,9 @@ function renderUsers(body) {
       <input class="input" data-admin-user-search type="search" inputmode="search" autocomplete="off"
         aria-label="${esc(t("User search karo"))}"
         placeholder="${esc(t("Naam, username ya email search karo…"))}" value="${esc(userSearch)}" /></div>
-    <div class="muted small" style="margin-bottom:10px">${t("Kul {count} users (200 tak dikhte hain)", { count: state.users.size })}</div>
+    <div class="muted small" style="margin-bottom:10px">${t("Kul {count} users (500 tak dikhte hain)", { count: state.users.size })}</div>
     <div class="list">
-      ${users.slice(0, 200).map((p) => `
+      ${users.slice(0, 500).map((p) => `
       <div class="list-row-wrap">
         <button class="list-row grow" data-admin-user="${esc(p.uid)}">
           ${avatarHTML(p)}
@@ -401,9 +453,14 @@ function openAdminUser(uid) {
       if (!text) return;
       e.target.disabled = true;
       try {
+        // actorId me admin ka asal uid NAHI — notification
+        // paane wala use padh sakta hai, pehchan leak hoti thi.
+        // "yari-admin" nishan hai; rules ko type=admin par yahi
+        // allow karna hoga (actorId == auth.uid wali shart is
+        // type par nahi lagni chahiye).
         await addDoc(collection(db, "notifications"), {
-          to: uid, actorId: state.user.uid, type: "admin",
-          title: "YARI", body: text, read: false, createdAt: serverTimestamp(),
+          to: uid, actorId: "admin", type: "admin",
+          title: "YARI", body: text, refId: "", read: false, createdAt: serverTimestamp(),
         });
         await logAdmin("message-user", p.username || uid);
         toast(t("Message bhej diya."));
@@ -439,6 +496,9 @@ function openAdminUser(uid) {
       const lower = next.toLowerCase();
       if (!/^[a-z0-9_.]{3,20}$/i.test(next)) {
         toast(t("Username 3-20 characters ka ho, sirf letters, numbers, dot (.) ya underscore (_) chalega. Space nahi."), true); return;
+      }
+      if (isReservedUsername(next)) {
+        toast(t("Ye username reserved hai, koi aur username choose karo."), true); return;
       }
       e.target.disabled = true;
       try {
@@ -484,7 +544,7 @@ function openAdminUser(uid) {
         getDoc(doc(db, "users", uid)),
         getDoc(doc(db, "users", uid, "private", "state")).catch(() => null),
         getDoc(doc(db, "users", uid, "details", "profile")).catch(() => null),
-        getDocs(query(collection(db, "posts"), where("authorId", "==", uid), limit(200))),
+        getDocs(query(collection(db, "posts"), where("authorId", "==", uid), limit(500))),
       ]);
       downloadJSON(`yari-user-${p.username || uid}.json`, {
         profile: profile.exists() ? profile.data() : null,
@@ -503,21 +563,52 @@ function openAdminUser(uid) {
     if (!(await confirmModal(t("User profile delete karo?"),
       t("{name} (@{username}) ki profile hat jayegi aur username free ho jayega. Uske purane messages/posts waise hi rahenge jab tak aap unhe alag se na hatao. Ye wapas nahi aayega.", { name: p.name, username: p.username }),
       t("Delete karo")))) return;
+    const failed = [];
+    const tryDelete = async (ref, label) => {
+      try { await deleteDoc(ref); } catch (_) { failed.push(label); }
+    };
+    // Notifications (use mili hui) batch me saaf — 500-500 ke
+    // batch, zyada se zyada 10 batch (5000) ek baar me.
     try {
-      await deleteDoc(doc(db, "users", uid));
-      await deleteDoc(doc(db, "users", uid, "private", "state")).catch(() => {});
-      await deleteDoc(doc(db, "users", uid, "details", "profile")).catch(() => {});
-      if (p.usernameLower) {
-        await deleteDoc(doc(db, "usernames", p.usernameLower)).catch(() => {});
+      for (let round = 0; round < 10; round++) {
+        const snap = await getDocs(query(collection(db, "notifications"),
+          where("to", "==", uid), limit(400)));
+        if (!snap.size) break;
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        if (snap.size < 400) break;
       }
-      const emailLower = p.emailLower || (p.email || "").toLowerCase();
-      if (emailLower) {
-        await deleteDoc(doc(db, "emails", emailLower)).catch(() => {});
+    } catch (_) { failed.push("notifications"); }
+    // Devices subcollection
+    try {
+      const devices = await getDocs(collection(db, "users", uid, "devices"));
+      if (devices.size) {
+        const batch = writeBatch(db);
+        devices.docs.slice(0, 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
       }
-      bust("posts", "convs");
+    } catch (_) { failed.push("devices"); }
+    await tryDelete(doc(db, "verificationRequests", uid), "verification");
+    await tryDelete(doc(db, "users", uid, "private", "state"), "private");
+    await tryDelete(doc(db, "users", uid, "details", "profile"), "details");
+    if (p.usernameLower) {
+      await tryDelete(doc(db, "usernames", p.usernameLower), "username");
+    }
+    const emailLower = p.emailLower || (p.email || "").toLowerCase();
+    if (emailLower) {
+      await tryDelete(doc(db, "emails", emailLower), "email");
+    }
+    await tryDelete(doc(db, "users", uid), "profile");
+    await logAdmin("delete-user", p.username || uid);
+    bust("posts", "convs");
+    if (failed.length) {
+      toast(t("Profile delete ho gayi, lekin kuch hisse nahi hate: {parts}. Dobara try karo ya Firebase Console se saaf karo.",
+        { parts: failed.join(", ") }), true);
+    } else {
       toast(t("User profile delete ho gayi."));
-      close();
-    } catch (err) { toast(friendlyError(err), true); }
+    }
+    close();
   };
 }
 
@@ -528,7 +619,7 @@ async function openUserPosts(uid) {
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
   try {
     const snap = await getDocs(query(collection(db, "posts"),
-      where("authorId", "==", uid), limit(50)));
+      where("authorId", "==", uid), limit(200)));
     const posts = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
       .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     const holder = $("[data-up-list]", root);
@@ -565,7 +656,7 @@ async function openUserPosts(uid) {
 async function renderReports(body) {
   try {
     if (!cache.reports) {
-      const snap = await getDocs(query(collection(db, "reports"), limit(100)));
+      const snap = await getDocs(query(collection(db, "reports"), limit(500)));
       cache.reports = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     }
@@ -663,7 +754,7 @@ async function renderReports(body) {
 async function renderAnnounce(body) {
   try {
     if (!cache.announcements) {
-      const snap = await getDocs(query(collection(db, "announcements"), limit(50)));
+      const snap = await getDocs(query(collection(db, "announcements"), limit(500)));
       cache.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     }
@@ -735,13 +826,13 @@ const adminSearchHTML = (attr, label) => `
 async function renderAllChats(body) {
   try {
     if (!cache.convs) {
-      const snap = await getDocs(query(collection(db, "conversations"), limit(200)));
+      const snap = await getDocs(query(collection(db, "conversations"), limit(500)));
       cache.convs = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => toMillis(b.lastMessageAt) - toMillis(a.lastMessageAt));
     }
     body.innerHTML = `
       <p class="muted small" style="margin-bottom:10px">
-        ${t("App ki saari chats aur groups (200 tak). Kisi par tap karke messages dekho, galat message ya poori chat delete karo.")}</p>
+        ${t("App ki saari chats aur groups (500 tak). Kisi par tap karke messages dekho, galat message ya poori chat delete karo.")}</p>
       ${adminSearchHTML("data-admin-chat-search", t("Chat ya group search karo…"))}
       <div class="list">
       ${cache.convs.map((c) => {
@@ -891,7 +982,7 @@ async function openAdminConv(convId) {
 async function renderAllPosts(body) {
   try {
     if (!cache.posts) {
-      const snap = await getDocs(query(collection(db, "posts"), limit(100)));
+      const snap = await getDocs(query(collection(db, "posts"), limit(500)));
       cache.posts = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
     }
@@ -938,7 +1029,7 @@ async function renderAllPosts(body) {
 async function renderAllStories(body) {
   try {
     if (!cache.stories) {
-      const snap = await getDocs(query(collection(db, "stories"), limit(100)));
+      const snap = await getDocs(query(collection(db, "stories"), limit(500)));
       // 24 ghante purani stories admin list khulte hi database
       // se saaf (sweep) — list me sirf chal rahi stories.
       cache.stories = sweepExpiredStories(
@@ -1108,7 +1199,7 @@ async function renderVerify(body) {
   body.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
   try {
     if (!cache.verify) {
-      const snap = await getDocs(query(collection(db, "verificationRequests"), limit(200)));
+      const snap = await getDocs(query(collection(db, "verificationRequests"), limit(500)));
       cache.verify = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => {
           const rank = (r) => (r.status === "pending" ? 0 : r.status === "approved" ? 1 : 2);
@@ -1220,7 +1311,7 @@ async function renderPowers(body) {
     <div class="section-title">${t("App control")}</div>
     <button class="setting-row" data-pw="maintenance">${icon("settings")}
       <span class="grow"><b>${maintenance ? t("Maintenance mode band karo") : t("Maintenance mode chalu karo")}</b><br>
-      <span class="muted small">${t("Chalu ho to sab users ko upar banner dikhega ki app par kaam chal raha hai.")}</span></span></button>
+      <span class="muted small">${t("Sach: ye sirf banner dikhata hai, app band nahi hota — message/post chalte rehte hain. Asli rok ke liye user ko restrict karo.")}</span></span></button>
     <button class="setting-row" data-pw="spam">${icon("trash")}
       <span class="grow"><b>${t("Spam safai (ek click)")}</b><br>
       <span class="muted small">${t("Expired stories, solve ho chuki reports aur 30 din purani padhi notifications saaf karo.")}</span></span></button>
@@ -1242,7 +1333,7 @@ async function renderPowers(body) {
   $$("[data-pw-user]", body).forEach((b) =>
     b.onclick = () => openAdminUser(b.dataset.pwUser));
   const on = (id, fn) => { const b = body.querySelector(`[data-pw="${id}"]`); if (b) b.onclick = fn; };
-  on("lock", () => { adminUnlockedUid = null; renderAdmin(body.closest("#view") || body.parentElement); });
+  on("lock", () => { lockAdminPanel(); renderAdmin(body.closest("#view") || body.parentElement); });
   on("maintenance", async () => {
     try {
       await setDoc(doc(db, "appConfig", "main"),
@@ -1274,19 +1365,24 @@ async function renderPowers(body) {
           }
         }
       }
-      const stories = await getDocs(query(collection(db, "stories"), limit(200)));
-      for (const d of stories.docs) {
-        if (isStoryExpired(d.data())) { await deleteDoc(d.ref); removed++; }
-      }
+      const deleteBatch = async (docs) => {
+        for (let i = 0; i < docs.length; i += 400) {
+          const batch = writeBatch(db);
+          docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          removed += Math.min(400, docs.length - i);
+        }
+      };
+      const stories = await getDocs(query(collection(db, "stories"), limit(500)));
+      await deleteBatch(stories.docs.filter((d) => isStoryExpired(d.data())));
       const reports = await getDocs(query(collection(db, "reports"),
-        where("status", "==", "resolved"), limit(200)));
-      for (const d of reports.docs) { await deleteDoc(d.ref); removed++; }
+        where("status", "==", "resolved"), limit(500)));
+      await deleteBatch(reports.docs);
       const notifs = await getDocs(query(collection(db, "notifications"),
-        where("read", "==", true), limit(200)));
+        where("read", "==", true), limit(500)));
       const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
-      for (const d of notifs.docs) {
-        if (toMillis(d.data().createdAt) < cutoff) { await deleteDoc(d.ref); removed++; }
-      }
+      await deleteBatch(notifs.docs
+        .filter((d) => toMillis(d.data().createdAt) < cutoff));
       await logAdmin("spam-cleanup", String(removed));
       bust("stories", "reports");
       toast(t("{count} cheezein saaf ho gayi.", { count: removed }));
@@ -1294,21 +1390,47 @@ async function renderPowers(body) {
   });
   on("backup", async () => {
     try {
-      const grab = async (name) => (await getDocs(query(collection(db, name), limit(500))))
-        .docs.map((d) => ({ id: d.id, ...d.data() }));
-      const [users, posts, stories, details] = await Promise.all([
-        grab("users"), grab("posts"), grab("stories"),
-        // Details docs subcollection me hain — collectionGroup se
-        // sab ek saath; uid path se lo (doc id sabki "profile" hai).
-        getDocs(query(collectionGroup(db, "details"), limit(500)))
-          .then((snap) => snap.docs.map((d) => ({
-            uid: d.ref.parent.parent?.id || "", ...d.data(),
-          }))).catch(() => []),
-      ]);
-      downloadJSON("yari-backup.json",
-        { exportedAt: new Date().toISOString(), users, posts, stories, details });
-      await logAdmin("backup-export");
-      toast(t("Backup download ho gaya."));
+      // 501 maango taaki pata chale 500 se zyada hai ya nahi —
+      // backup aadha ho to file me aur toast me sach likha aaye,
+      // chup-chaap kata hua backup "poora" na lage.
+      const grab = async (name) => {
+        const snap = await getDocs(query(collection(db, name), limit(501)));
+        return {
+          rows: snap.docs.slice(0, 500).map((d) => ({ id: d.id, ...d.data() })),
+          truncated: snap.size > 500,
+        };
+      };
+      const [users, posts, stories, announcements, verify, details] =
+        await Promise.all([
+          grab("users"), grab("posts"), grab("stories"),
+          grab("announcements"), grab("verificationRequests"),
+          getDocs(query(collectionGroup(db, "details"), limit(501)))
+            .then((snap) => ({
+              rows: snap.docs.slice(0, 500).map((d) => ({
+                uid: d.ref.parent.parent?.id || "", ...d.data(),
+              })),
+              truncated: snap.size > 500,
+            })).catch(() => ({ rows: [], truncated: false })),
+        ]);
+      const parts = { users, posts, stories, announcements,
+        verificationRequests: verify, details };
+      const truncated = Object.entries(parts)
+        .filter(([, v]) => v.truncated).map(([k]) => k);
+      downloadJSON("yari-backup.json", {
+        exportedAt: new Date().toISOString(),
+        note: "Har hissa zyada se zyada 500 docs; truncated wale hisse aadhe hain. Chats/messages/private state is backup me nahi hain.",
+        truncated,
+        counts: Object.fromEntries(Object.entries(parts)
+          .map(([k, v]) => [k, v.rows.length])),
+        users: users.rows, posts: posts.rows, stories: stories.rows,
+        announcements: announcements.rows,
+        verificationRequests: verify.rows, details: details.rows,
+      });
+      await logAdmin("backup-export", truncated.join(","));
+      toast(truncated.length
+        ? t("Backup download ho gaya, lekin ye hisse 500 par kate hain: {parts}",
+            { parts: truncated.join(", ") })
+        : t("Backup download ho gaya."), !!truncated.length);
     } catch (err) { toast(friendlyError(err), true); }
   });
   on("audit", async () => {
@@ -1318,7 +1440,7 @@ async function renderPowers(body) {
       <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:12px">${t("Band karo")}</button>`);
     try {
       const snap = await getDocs(query(collection(db, "adminAudit"),
-        orderBy("at", "desc"), limit(100)));
+        orderBy("at", "desc"), limit(500)));
       $("[data-audit-list]", root).innerHTML = snap.docs.length
         ? snap.docs.map((d) => { const a = d.data(); return `
           <div class="admin-item"><div class="grow"><b>${esc(a.action || "")}</b>

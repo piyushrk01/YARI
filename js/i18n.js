@@ -52,14 +52,22 @@ const DICTS = { en: null, hi: null, mai: null, bho: null, ru: null };
 const dictLoading = {};
 export function loadLanguage(id = current) {
   const lang = normalizeLanguage(id);
-  if (lang === "hinglish" || DICTS[lang]) return Promise.resolve();
+  if (lang === "hinglish" || DICTS[lang]) return Promise.resolve(true);
   if (!dictLoading[lang]) {
     dictLoading[lang] = import(`./i18n-${lang}.js`)
-      .then((m) => { DICTS[lang] = m.default; })
-      .catch(() => { dictLoading[lang] = null; });
+      .then((m) => { DICTS[lang] = m.default; return true; })
+      .catch(() => { dictLoading[lang] = null; return false; });
   }
   return dictLoading[lang];
 }
+
+// Dictionary sach me aa gayi hai ya nahi — language badalne wala
+// UI isse dekh kar toast/refresh karega, warna aadhi screen nayi
+// language me aur toast Hinglish me (mixing) dikhta tha.
+export const isLanguageLoaded = (id = current) => {
+  const lang = normalizeLanguage(id);
+  return lang === "hinglish" || !!DICTS[lang];
+};
 
 // Non-English dictionary shell precache me nahi hai (SW runtime
 // cache me padti hai) — pehli baar offline hon to load fail
@@ -87,7 +95,12 @@ export function applyLanguage(id) {
   const desc = document.querySelector('meta[name="description"]');
   if (desc) desc.setAttribute("content", t("YARI: doston ke liye private chat, photo, video, groups, feed aur stories."));
   const notify = () => {
+    // Tez-tez language badli ho to purani dictionary ke load par
+    // purani language ka notify na jaye — ab wali hi sach hai.
+    if (current !== next) return;
     document.title = t("YARI — Doston ke liye private app");
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) descEl.setAttribute("content", t("YARI: doston ke liye private chat, photo, video, groups, feed aur stories."));
     if (changed) listeners.forEach((fn) => { try { fn(next); } catch (_) { /* ignore */ } });
   };
   if (DICTS[next] || next === "hinglish") notify();

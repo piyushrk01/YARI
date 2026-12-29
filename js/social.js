@@ -3,13 +3,13 @@
 
 import {
   db, collection, doc, updateDoc, deleteDoc, query, orderBy,
-  limitToLast, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
+  limitToLast, endBefore, onSnapshot, serverTimestamp, Timestamp, arrayUnion, arrayRemove,
   getDoc, getDocs, getCountFromServer, writeBatch, where, limit, increment,
 } from "./firebase-init.js";
 import {
-  state, $, $$, esc, avatarHTML, isOnline, fmtAgo, fmtTime, userName,
+  state, $, $$, esc, avatarHTML, groupAvatarHTML, isOnline, fmtAgo, fmtTime, userName,
   toast, notify, openModal, confirmModal, openMediaViewer, friendlyError,
-  icon, toMillis, openReportModal, fmtSize, isPublicPost, registerModalLayer,
+  icon, toMillis, openReportModal, fmtSize, fmtDuration, isPublicPost, registerModalLayer,
   canDownloadMedia, nameHTML, verifiedBadge, bindAutoGrow, fitAutoGrow,
   normalizePost,
 } from "./core.js";
@@ -30,7 +30,20 @@ import { openUserProfile } from "./friends.js";
 import { savePrivateState, privateStateRef } from "./private-state.js";
 import { t } from "./i18n.js";
 
-const audience = () => [state.user.uid, ...state.friends];
+const blockedIds = () => new Set(state.profile?.blocked || []);
+// Nayi post/story ki audience me block kiye log kabhi nahi.
+const audience = () => [state.user.uid,
+  ...[...state.friends].filter((uid) => !blockedIds().has(uid))];
+// Purani audience me ex-friend/blocked reh gaya ho to client par
+// saaf: blocked author ki cheez nahi dikhegi, aur friends-only
+// post/story sirf tab jab author ab bhi dost ho (ya khud ho).
+const audienceStillValid = (item) => {
+  const me = state.user?.uid;
+  if (!item || item.authorId === me) return true;
+  if (blockedIds().has(item.authorId)) return false;
+  if (item.visibility === "public") return true;
+  return state.friends.has(item.authorId);
+};
 
 // ---------- Stories ----------
 // Story 24 ghante rehti hai, phir database (Firestore) se khud
@@ -70,6 +83,7 @@ export function canViewStory(s) {
   // Admin ko normal UI me khaas chhoot nahi (pehchan chhupi rahe);
   // admin sab stories Admin Panel se dekhta/download karta hai.
   if (s.authorId === me) return true;
+  if (!audienceStillValid(s)) return false;
   const vis = storyVisibilityOf(s);
   if (vis === "public") return true;
   if (vis === "private") return false;
@@ -150,8 +164,13 @@ export function storiesRowHTML() {
       <button class="story-plus-btn" data-story-add aria-label="${esc(t("Nayi story lagao"))}">+</button>
     </div>`;
   const others = [...byAuthor.entries()].filter(([uid]) => uid !== me);
+  // Order: pehle unseen, phir seen; unseen ke andar featured,
+  // phir taaza. Pehle featured seen story bhi unseen se aage
+  // aa jati thi.
+  const unseenOf = (list) => list.some((x) => !(x.viewers || []).includes(me)) ? 1 : 0;
   others.sort((a, b) =>
-    ((b[1].some((x) => x.featured) ? 1 : 0) - (a[1].some((x) => x.featured) ? 1 : 0))
+    (unseenOf(b[1]) - unseenOf(a[1]))
+    || ((b[1].some((x) => x.featured) ? 1 : 0) - (a[1].some((x) => x.featured) ? 1 : 0))
     || toMillis(b[1].at(-1).createdAt) - toMillis(a[1].at(-1).createdAt));
   for (const [uid, list] of others) {
     const p = state.users.get(uid);
@@ -284,53 +303,112 @@ export function openStoryComposer() {
   const privacy = getSettings().privacy || {};
   const vis = normalizeStoryVisibility(privacy.storyVisibility);
   const dl = normalizeStoryDownload(privacy.storyDownload);
+  // Expiry/lambai blue tick par alag hai — label bhi wahi sach
+  // bole jo asal me lagega (24/48 ghante, 10/30 second).
+  const verified = state.profile?.verified === true;
+  const expiryHours = verified ? 48 : 24;
+  const videoMaxSec = verified ? 30 : STORY_LIMITS.videoSeconds;
   const { root, close } = openModal(`
-    <div class="modal-title">${t("Story lagao")} <span class="muted small">(${t("24 ghante rahegi")})</span></div>
-    <div class="field"><label>${t("Text story")}</label>
-      <textarea class="input" data-s-text maxlength="200" placeholder="${esc(t("Kya chal raha hai?"))}"></textarea></div>
-    <div class="field"><label>${t("Ya photo / video choose karo")}</label>
-      <input class="input" type="file" accept="image/*,video/*" data-s-file />
-      <div class="hint">${t("Photo max 15 MB, video max 10 second (25 MB). Story 24 ghante baad khud delete ho jayegi.")}</div></div>
-    <div class="field"><label>${t("Caption (photo/video ke saath)")}</label>
-      <input class="input" data-s-caption maxlength="120" placeholder="${esc(t("Caption likho (optional)"))}" /></div>
+    <div class="modal-title">${t("Story lagao")} <span class="muted small">(${esc(t("{count} ghante rahegi", { count: expiryHours }))})</span></div>
+    <div class="field"><label for="s-text">${t("Text story")}</label>
+      <textarea class="input" id="s-text" data-s-text maxlength="200" placeholder="${esc(t("Kya chal raha hai?"))}"></textarea></div>
+    <div class="field"><span class="field-label">${t("Ya photo / video choose karo")}</span>
+      <label class="story-file-picker" data-s-picker>
+        <input class="story-file-input" type="file" accept="image/*,video/*" data-s-file />
+        <span class="story-file-picker-icon">${icon("image")}</span>
+        <span class="story-file-picker-text">
+          <b data-s-picker-title>${t("Photo / video choose karo")}</b>
+          <span class="muted small" data-s-picker-name>${esc(t("Photo max 15 MB, video max {sec} second (25 MB).", { sec: videoMaxSec }))}</span>
+        </span>
+      </label>
+      <div class="story-file-preview hidden" data-s-preview></div>
+      <div class="hint">${esc(t("Story {count} ghante baad khud delete ho jayegi.", { count: expiryHours }))}</div></div>
+    <div class="field"><label for="s-caption">${t("Caption (photo/video ke saath)")}</label>
+      <input class="input" id="s-caption" data-s-caption maxlength="120" placeholder="${esc(t("Caption likho (optional)"))}" /></div>
     <p class="muted small" style="line-height:1.55;margin-bottom:12px">
       ${esc(t("Dekh sakte hain: {vis} · Download: {dl}. Ye Settings → Privacy se badal sakte ho.", {
         vis: storyVisibilityLabel(vis), dl: storyDownloadLabel(dl),
       }))}</p>
     <div data-s-error></div>
-    <button class="btn btn-primary btn-block" data-s-post>${t("Story lagao")}</button>
+    <button class="btn btn-primary btn-block" data-s-post disabled>${t("Story lagao")}</button>
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:10px">${t("Cancel")}</button>`);
   const fileInput = $("[data-s-file]", root);
   const errBox = $("[data-s-error]", root);
+  const postBtn = $("[data-s-post]", root);
+  const textEl = $("[data-s-text]", root);
+  const capEl = $("[data-s-caption]", root);
+  const previewEl = $("[data-s-preview]", root);
+  let previewUrl = "";
+  let posting = false;
+  const hasContent = () => !!(textEl.value.trim()
+    || capEl.value.trim() || fileInput.files[0]);
+  const syncPostBtn = () => { postBtn.disabled = posting || !hasContent(); };
+  const clearPreview = () => {
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = ""; }
+    previewEl.innerHTML = "";
+    previewEl.classList.add("hidden");
+    $("[data-s-picker-name]", root).textContent =
+      t("Photo max 15 MB, video max {sec} second (25 MB).", { sec: videoMaxSec });
+    $("[data-s-picker]", root).classList.remove("has-file");
+  };
+  textEl.addEventListener("input", syncPostBtn);
+  capEl.addEventListener("input", syncPostBtn);
+  syncPostBtn();
   fileInput.onchange = async () => {
     const file = fileInput.files[0];
     errBox.innerHTML = "";
+    clearPreview();
+    syncPostBtn();
     if (!file) return;
-    // Text likha tha aur file chun li — text caption me le jao,
-    // chup-chaap gayab mat karo.
-    const textEl = $("[data-s-text]", root);
-    const capEl = $("[data-s-caption]", root);
+    try {
+      await checkStoryFile(file);
+    } catch (err) {
+      // Galat file par text/caption jaisa tha waisa rahe — kuch
+      // idhar-udhar nahi hota, drop nahi hota.
+      errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      fileInput.value = "";
+      syncPostBtn();
+      return;
+    }
+    // Text likha tha aur caption khaali hai to text caption me
+    // le jao (saaf bata kar); dono bhare hon to dono rehte hain
+    // aur post par dono jud kar jayenge.
     if (textEl.value.trim() && !capEl.value.trim()) {
       capEl.value = textEl.value.trim().slice(0, 120);
       textEl.value = "";
       toast(t("Aapka text caption me daal diya hai."));
     }
-    try { await checkStoryFile(file); }
-    catch (err) {
-      errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    previewUrl = URL.createObjectURL(file);
+    const isVideo = mediaKind(file) === "video";
+    previewEl.innerHTML = `
+      ${isVideo
+        ? `<video class="story-file-preview-media" src="${previewUrl}" controls playsinline></video>`
+        : `<img class="story-file-preview-media" src="${previewUrl}" alt="${esc(t("Preview"))}" />`}
+      <button type="button" class="story-file-remove" data-s-remove
+        aria-label="${esc(t("Hatao"))}">×</button>`;
+    previewEl.classList.remove("hidden");
+    $("[data-s-picker]", root).classList.add("has-file");
+    $("[data-s-picker-name]", root).textContent =
+      `${file.name} · ${fmtSize(file.size)}`;
+    $("[data-s-remove]", previewEl).onclick = () => {
       fileInput.value = "";
-    }
+      clearPreview();
+      syncPostBtn();
+    };
+    syncPostBtn();
   };
-  $("[data-s-post]", root).onclick = async (e) => {
-    const text = $("[data-s-text]", root).value.trim();
+  postBtn.onclick = async () => {
+    const text = textEl.value.trim();
     const file = fileInput.files[0];
-    const caption = $("[data-s-caption]", root).value.trim();
+    const caption = capEl.value.trim();
     if (!text && !file && !caption) {
       errBox.innerHTML = `<div class="form-error">${t("Text likho ya photo/video choose karo.")}</div>`;
+      syncPostBtn();
       return;
     }
-    e.target.disabled = true;
-    e.target.textContent = t("Story lag rahi hai…");
+    posting = true;
+    syncPostBtn();
+    postBtn.textContent = t("Story lag rahi hai…");
     try {
       let mediaUrl = "", mediaType = "text", up = null, duration = 0;
       if (file) {
@@ -341,35 +419,39 @@ export function openStoryComposer() {
         mediaUrl = up.url;
         if (!duration && up.duration) duration = up.duration;
       }
+      // Caption aur text dono hon to dono jayenge (nayi line se
+      // jude) — ek chup-chaap drop nahi hoga. Rules text max 500.
+      const storyText = (file
+        ? [caption, text].filter(Boolean).join("\n")
+        : (text || caption)).slice(0, 500);
       // Story + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek story; rlStoryAt usi batch me chahiye).
       const storyBatch = writeBatch(db);
       storyBatch.set(doc(collection(db, "stories")), {
         authorId: state.user.uid,
-        text: file ? (caption || text) : (text || caption),
+        text: storyText,
         mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
         duration: Math.round(duration * 10) / 10,
-        // Privacy: dekhne/download ki choice story doc me rehti
-        // hai; rules visibility se asal suraksha dete hain.
-        // Private story ki audience sirf khud, baaki dost+khud.
         visibility: vis, download: dl,
         audience: vis === "private" ? [state.user.uid] : audience(),
         viewers: [],
         createdAt: serverTimestamp(),
-        expiresAt: Timestamp.fromMillis(Date.now() + (state.profile?.verified === true ? 2 * DAY_MS : DAY_MS)),
+        expiresAt: Timestamp.fromMillis(Date.now() + (verified ? 2 * DAY_MS : DAY_MS)),
       });
       storyBatch.set(privateStateRef(state.user.uid),
         { rlStoryAt: serverTimestamp() }, { merge: true });
       await storyBatch.commit();
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
       close();
-      toast(t("Story lag gayi! 24 ghante me khud hat jayegi."));
+      toast(t("Story lag gayi! {count} ghante me khud hat jayegi.", { count: expiryHours }));
       state.refresh();
     } catch (err) {
       errBox.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
-      e.target.disabled = false;
-      e.target.textContent = t("Story lagao");
+      posting = false;
+      postBtn.textContent = t("Story lagao");
+      syncPostBtn();
     }
   };
 }
@@ -379,7 +461,9 @@ function openStoryViewer(authorId) {
   if (!list.length) { openStoryComposer(); return; }
   const author = state.users.get(authorId);
   const mine = authorId === state.user.uid;
-  let index = 0;
+  // Pehli unseen story se shuru — seen wali dobara ghumana nahi.
+  let index = mine ? 0 : Math.max(0,
+    list.findIndex((s) => !(s.viewers || []).includes(state.user.uid)));
   let closed = false;
   let cleanup = () => {};
   const root = $("#modal-root");
@@ -403,9 +487,16 @@ function openStoryViewer(authorId) {
     const s = list[index];
     if (!s) { closeViewer(); return; }
     if (isStoryExpired(s) || !canViewStory(s)) { index++; draw(); return; }
+    // Accidental tap par seen na lage: 900ms ruk kar dekho tabhi
+    // viewer mark ho. Turant band/agla kar diya to timer cancel
+    // (cleanup me clearTimeout hai).
+    let seenTimer = 0;
     if (!mine && !(s.viewers || []).includes(state.user.uid)) {
-      updateDoc(doc(db, "stories", s.id), { viewers: arrayUnion(state.user.uid) }).catch(() => {});
-      s.viewers = [...(s.viewers || []), state.user.uid];
+      seenTimer = setTimeout(() => {
+        if (closed || document.visibilityState !== "visible") return;
+        updateDoc(doc(db, "stories", s.id), { viewers: arrayUnion(state.user.uid) }).catch(() => {});
+        s.viewers = [...(s.viewers || []), state.user.uid];
+      }, 900);
     }
     // Agli story peeche se taiyaar rakho — next tap par intezaar nahi.
     preloadStory(list[index + 1]);
@@ -427,7 +518,7 @@ function openStoryViewer(authorId) {
         ${avatarHTML(author, "sm")}
         <div class="story-head-text">
           <b class="ellipsis">${mine ? esc(t("Meri story")) + verifiedBadge(state.profile) : nameHTML(author)}</b>
-          <span class="ellipsis">${esc(fmtAgo(s.createdAt))} · ${esc(t("{count} views", { count: (s.viewers || []).length }))}</span>
+          <span class="ellipsis">${esc(fmtAgo(s.createdAt))}${mine ? ` · ${esc(t("{count} views", { count: (s.viewers || []).length }))}` : ""}</span>
         </div>
         <div class="story-head-actions">
           ${s.mediaType === "video" ? `<button class="icon-btn" data-story-mute aria-label="${esc(t("Awaaz on/off karo"))}" aria-pressed="false">${icon("volume")}</button>` : ""}
@@ -529,6 +620,7 @@ function openStoryViewer(authorId) {
     raf = requestAnimationFrame(frame);
     cleanup = () => {
       cancelAnimationFrame(raf);
+      clearTimeout(seenTimer);
       ac.abort();
       if (video) {
         video.pause();
@@ -1275,20 +1367,23 @@ export function bindFeedComposer(root) {
         submit.disabled = false;
         return;
       }
-      let mediaUrl = "", mediaType = "text", up = null;
+      let mediaUrl = "", mediaType = "text", up = null, duration = 0;
       if (composerFile) {
         mediaType = validateFile(composerFile);
+        // Video lambai pehle naapo taaki doc me save ho aur feed
+        // me sahi duration dikhe (0:00 wala jhooth nahi).
+        if (mediaType === "video") duration = await probeVideoSeconds(composerFile);
         status.textContent = t("Original upload ho raha hai… {pct}%", { pct: 0 });
         up = await uploadMedia(composerFile, {
           kind: mediaType, folder: "yari/posts",
           onProgress: (pct) => { status.textContent = t("Original upload ho raha hai… {pct}%", { pct }); },
         });
         mediaUrl = up.url;
+        if (!duration && up.duration) duration = up.duration;
       }
       // Post + rate-limit nishan ek batch me (v2.3.0 rules:
       // 20 second me ek post; rlPostAt usi batch me chahiye).
-      const postBatch = writeBatch(db);
-      postBatch.set(doc(collection(db, "posts")), {
+      const postDoc = {
         authorId: state.user.uid, text, mediaUrl, mediaType,
         mediaPublicId: up?.publicId || "",
         fileName: up?.fileName || "", fileSize: up?.bytes || 0,
@@ -1296,29 +1391,60 @@ export function bindFeedComposer(root) {
         download: composerDownload, hideCounts: composerHideCounts,
         likes: [], commentCount: 0,
         createdAt: serverTimestamp(),
-      });
-      postBatch.set(privateStateRef(state.user.uid),
-        { rlPostAt: serverTimestamp() }, { merge: true });
-      const addPromise = postBatch.commit();
-      // Upload ke baad screen atki na rahe: server ack slow ho to
-      // post device cache se feed me dikh hi jayegi (Firestore
-      // latency compensation); ack background me pura hoga.
+        ...(duration > 0 ? { duration: Math.round(duration * 10) / 10 } : {}),
+      };
+      const commitPost = async (docData) => {
+        const batch = writeBatch(db);
+        batch.set(doc(collection(db, "posts")), docData);
+        batch.set(privateStateRef(state.user.uid),
+          { rlPostAt: serverTimestamp() }, { merge: true });
+        await batch.commit();
+      };
+      let addPromise = commitPost(postDoc);
+      // Purane rules duration field rok dein to post na ruke:
+      // bina duration ke ek baar phir try (batch atomic hai,
+      // pehla fail hua to kuch save nahi hua).
+      if (duration > 0) {
+        addPromise = addPromise.catch(async (err) => {
+          if (err?.code !== "permission-denied") throw err;
+          const { duration: _drop, ...withoutDuration } = postDoc;
+          await commitPost(withoutDuration);
+        });
+      }
+      // Server ack slow ho to screen atki na rahe, lekin "Post ho
+      // gayi" tabhi bolo jab ack aa jaye. Ack na aaya ho to sach
+      // bolo ki bhej rahe hain, aur draft tab tak saaf mat karo
+      // jab tak post pakki na ho jaye — fail ho to likha hua
+      // wapas mil jaye.
       const acked = await Promise.race([
         addPromise.then(() => true),
         new Promise((r) => setTimeout(() => r(false), 6000)),
       ]);
       if (!acked) {
-        addPromise.catch((err) => toast(friendlyError(err), true));
+        status.textContent = t("Post bhej rahe hain — internet slow hai, thoda ruko…");
+        addPromise.then(() => {
+          clearPostDraft();
+          toast(composerVisibility === "public"
+            ? t("Post ho gayi! Sabko dikhegi.")
+            : t("Post ho gayi! Doston ko dikhegi."));
+          state.refresh();
+        }).catch((err) => {
+          // Draft device par bacha hai — refresh par wapas dikhega.
+          toast(t("Post nahi gayi — aapka likha hua draft me save hai. {error}",
+            { error: friendlyError(err) }), true, { force: true });
+          state.refresh();
+        });
+      } else {
+        toast(composerVisibility === "public"
+          ? t("Post ho gayi! Sabko dikhegi.")
+          : t("Post ho gayi! Doston ko dikhegi."));
       }
-      toast(composerVisibility === "public"
-        ? t("Post ho gayi! Sabko dikhegi.")
-        : t("Post ho gayi! Doston ko dikhegi."));
       clearComposerFile(); // ObjectURL bhi revoke (#48)
       // Post ho gayi — agli post ke liye options default par
       // (privacy-safe), draft saaf, count cache taaza hoga.
       resetComposerOptions();
       composerOptionsOpen = false;
-      clearPostDraft();
+      if (acked) clearPostDraft(); // ack baki ho to draft bacha rahe
       invalidatePostCounts();
       // Composer abhi saaf karo taaki refresh par purana text/
       // preview wapas na aaye aur nayi post turant dikhe.
@@ -1330,6 +1456,8 @@ export function bindFeedComposer(root) {
       submit.disabled = false;
       state.refresh();
     } catch (err) {
+      // Fail par likha hua draft me pakka save — gayab nahi hoga.
+      if (text) savePostDraft(text);
       toast(friendlyError(err), true);
       submit.disabled = false;
       status.textContent = "";
@@ -1395,6 +1523,15 @@ function loadCommentPreview(postId, root) {
   })();
 }
 
+// Featured post 7 din tak hi upar rahegi (featuredAt se, purani
+// post me createdAt se) — hamesha ke liye feed ke upar atki nahi.
+export const FEATURED_DAYS = 7;
+export function isFeaturedActive(post, now = Date.now()) {
+  if (!post?.featured) return false;
+  const since = toMillis(post.featuredAt) || toMillis(post.createdAt);
+  return !since || now - since < FEATURED_DAYS * DAY_MS;
+}
+
 // Feed post (Instagram/X style): header avatar+naam+time+dots,
 // media full-bleed gole kone (.post-media-wrap), action bar me
 // bade saaf icon (like/comment/share, save daahine), caption
@@ -1408,23 +1545,28 @@ function postHTML(post) {
   const showCounts = !(post.hideCounts && !mine);
   const authorName = mine
     ? esc(t("Aap")) + verifiedBadge(state.profile) : nameHTML(author);
+  const durationLabel = fmtDuration(post.duration);
   const mediaInner = post.mediaType === "photo" && post.mediaUrl
     ? `<img class="post-media" src="${esc(previewUrl(post.mediaUrl, 800))}" alt="${esc(t("Post photo"))}" loading="lazy" data-post-media="${esc(post.id)}" />`
     : post.mediaType === "video" && post.mediaUrl
-      ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="none"></video>`
+      ? `<video class="post-media" src="${esc(videoPreviewUrl(post.mediaUrl, 720))}" poster="${esc(videoPosterUrl(post.mediaUrl))}" controls playsinline preload="metadata" data-post-video="${esc(post.id)}"></video>`
       : "";
   // Double-tap par dil (.like-heart-pop, bindFeed .show class
-  // lagata hai) media ke upar aata hai.
+  // lagata hai) media ke upar aata hai. Video par duration badge:
+  // doc me duration ho to wahi, na ho to badge khaali rahega aur
+  // bindFeed metadata se bhar dega — "0:00" kabhi nahi.
   const media = mediaInner
     ? `<div class="post-media-wrap" data-post-media-wrap="${esc(post.id)}">
         ${mediaInner}
+        ${post.mediaType === "video" ? `<span class="post-video-duration" data-video-duration="${esc(post.id)}">${esc(durationLabel)}</span>` : ""}
         <span class="like-heart-pop" aria-hidden="true">${icon("heart")}</span>
       </div>`
     : "";
+  // Caption: naam bold (<b>) + ek saaf space + text. Pehle naam
+  // button me tha (bold CSS <b> par tha, lagta hi nahi tha) aur
+  // pre-wrap ki wajah se newline/indent ka ajeeb gap aata tha.
   const caption = post.text
-    ? `<div class="post-caption"><button type="button"
-        class="post-caption-author" data-author="${esc(post.authorId)}">${authorName}</button>
-        <span class="post-caption-text">${esc(post.text)}</span></div>`
+    ? `<div class="post-caption"><button type="button" class="post-caption-author" data-author="${esc(post.authorId)}"><b>${authorName}</b></button> <span class="post-caption-text">${esc(post.text)}</span></div>`
     : "";
   const actions = `
     <div class="post-actions">
@@ -1457,7 +1599,7 @@ function postHTML(post) {
       </div>
       <button type="button" class="icon-btn post-menu-btn" data-post-menu="${esc(post.id)}" aria-label="${esc(t("Post options"))}">${icon("dots")}</button>
     </div>
-    ${(post.adminPinned || post.featured) ? `<div class="post-pin-tag">${icon("pin")} ${post.adminPinned ? t("Admin ne pin ki hai") : t("Featured post")}</div>` : ""}
+    ${(post.adminPinned || isFeaturedActive(post)) ? `<div class="post-pin-tag">${icon("pin")} ${post.adminPinned ? t("Admin ne pin ki hai") : t("Featured post")}</div>` : ""}
     ${media}
     ${media ? actions + caption : caption + actions}
     ${commentPreviewHTML(post, mine)}
@@ -1477,8 +1619,15 @@ export function feedHTML(showLoadMore = false) {
   if (!state.posts.length) {
     return `<div class="empty"><b>${t("Feed khaali hai.")}</b><br>${t("Pehli post aap karo, ya doston ko YARI par bulao taaki unki posts yahan dikhein.")}<br><button class="btn btn-ghost btn-sm" data-qa="friends" style="margin-top:12px">${t("Dost dhundho")}</button></div>`;
   }
-  const sorted = [...state.posts].sort((a, b) =>
-    ((b.adminPinned ? 2 : b.featured ? 1 : 0) - (a.adminPinned ? 2 : a.featured ? 1 : 0)));
+  // Blocked/ex-friend ki friends-only post client par bhi saaf.
+  const sorted = state.posts.filter(audienceStillValid).sort((a, b) =>
+    ((b.adminPinned ? 2 : isFeaturedActive(b) ? 1 : 0)
+      - (a.adminPinned ? 2 : isFeaturedActive(a) ? 1 : 0)));
+  if (!sorted.length) {
+    return `<div class="empty"><b>${t("Feed khaali hai.")}</b></div>`
+      + (showLoadMore && state.feedHasMore
+        ? `<button class="btn btn-ghost btn-block" data-feed-more style="margin-top:14px">${t("Aur posts dikhao")}</button>` : "");
+  }
   return sorted.map(postHTML).join("")
     + (showLoadMore && state.feedHasMore
       ? `<button class="btn btn-ghost btn-block" data-feed-more style="margin-top:14px">${t("Aur posts dikhao")}</button>`
@@ -1594,6 +1743,8 @@ function openPostMenu(post) {
       <span class="grow"><b>${t("Original download karo")}</b>${post.fileSize ? `<br><span class="muted small">${esc(fmtSize(post.fileSize))}</span>` : ""}</span></a>` : ""}
     <button class="setting-row" data-pm-save>${icon("bookmark")}
       <span class="grow"><b>${saved ? t("Save hataya") : t("Post save karo")}</b></span></button>
+    <button class="setting-row" data-pm-saved-list>${icon("bookmark")}
+      <span class="grow"><b>${t("Save ki hui posts dekho")}</b></span></button>
     ${mine ? `
     <button class="setting-row" data-pm-edit>${icon("edit")}
       <span class="grow"><b>${t("Post edit karo")}</b></span></button>
@@ -1607,8 +1758,8 @@ function openPostMenu(post) {
       <span class="grow"><b>${t("Like/comment count sabko dikhe?")}</b><br>
       <span class="muted small">${esc(t("Abhi: {name}", { name: post.hideCounts ? t("Chhupao") : t("Public") }))}</span></span></button>
     ${verified ? `<button class="setting-row" data-pm-feature>${icon("star")}
-      <span class="grow"><b>${post.featured ? t("Featured hataya") : t("Featured post banao")}</b><br>
-      <span class="muted small">${t("Blue tick feature — feed me upar dikhegi")}</span></span></button>
+      <span class="grow"><b>${isFeaturedActive(post) ? t("Featured hataya") : t("Featured post banao")}</b><br>
+      <span class="muted small">${esc(t("Blue tick feature — {count} din feed me upar dikhegi. Ek samay par ek hi featured post hogi.", { count: FEATURED_DAYS }))}</span></span></button>
     <button class="setting-row" data-pm-pin-profile>${icon("pin")}
       <span class="grow"><b>${state.profile?.pinnedPostId === post.id ? t("Profile pin hataya") : t("Profile par pin karo")}</b></span></button>` : ""}
     <button class="setting-row" data-pm-delete style="color:var(--danger)">${icon("trash")}
@@ -1618,6 +1769,7 @@ function openPostMenu(post) {
     <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
   const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
   on("[data-pm-save]", async () => { close(); await toggleSavePost(post); });
+  on("[data-pm-saved-list]", () => { close(); openSavedPosts(); });
   on("[data-pm-report]", () => { close(); openReportModal({
     targetType: "post", targetId: post.id, targetAuthorId: post.authorId,
     preview: post.text || `${post.mediaType} post` }); });
@@ -1630,8 +1782,39 @@ function openPostMenu(post) {
   });
   on("[data-pm-feature]", async () => {
     try {
-      await updateDoc(doc(db, "posts", post.id), { featured: !post.featured });
-      post.featured = !post.featured; close(); toast(t("Setting save ho gayi.")); state.refresh();
+      if (post.featured && isFeaturedActive(post)) {
+        await updateDoc(doc(db, "posts", post.id), { featured: false });
+        post.featured = false;
+      } else {
+        // Limit: ek samay par ek hi featured post. Purani featured
+        // posts pehle hatao, phir isey featured karo (7 din ke liye).
+        try {
+          const snap = await getDocs(query(collection(db, "posts"),
+            where("authorId", "==", state.user.uid),
+            where("featured", "==", true), limit(20)));
+          await Promise.all(snap.docs
+            .filter((d) => d.id !== post.id)
+            .map((d) => updateDoc(d.ref, { featured: false })
+              .catch(() => {})));
+          state.posts.forEach((p) => {
+            if (p.authorId === state.user.uid && p.id !== post.id) p.featured = false;
+          });
+        } catch (_) { /* query fail ho to bhi featured lag jaye */ }
+        const featuredAt = Timestamp.now();
+        try {
+          await updateDoc(doc(db, "posts", post.id),
+            { featured: true, featuredAt });
+          post.featuredAt = featuredAt;
+        } catch (err) {
+          if (err?.code !== "permission-denied") throw err;
+          await updateDoc(doc(db, "posts", post.id), { featured: true });
+        }
+        post.featured = true;
+        toast(t("Post featured ho gayi — {count} din feed me upar dikhegi.", { count: FEATURED_DAYS }));
+        close(); state.refresh();
+        return;
+      }
+      close(); toast(t("Setting save ho gayi.")); state.refresh();
     } catch (err) { toast(friendlyError(err), true); }
   });
   on("[data-pm-pin-profile]", async () => {
@@ -1654,16 +1837,99 @@ function openPostMenu(post) {
   });
 }
 
+export const SAVED_POSTS_LIMIT = 200;
 export async function toggleSavePost(post) {
   const cur = state.profile?.savedPosts || [];
-  const next = cur.includes(post.id)
-    ? cur.filter((id) => id !== post.id) : [post.id, ...cur].slice(0, 200);
+  const adding = !cur.includes(post.id);
+  const next = adding
+    ? [post.id, ...cur].slice(0, SAVED_POSTS_LIMIT)
+    : cur.filter((id) => id !== post.id);
   try {
-    await savePrivateState(state.user.uid, { savedPosts: next });
+    const saved = await savePrivateState(state.user.uid, { savedPosts: next });
+    if (!saved) throw new Error(t("Save nahi ho paya. Internet check karke dobara try karo."));
     if (state.profile) state.profile.savedPosts = next;
-    toast(next.includes(post.id) ? t("Post save ho gayi.") : t("Save hat gaya."));
+    // 200 cap ki sachai: list bhari ho to sabse purani saved post
+    // hat-ti hai — chup-chaap nahi, bata kar.
+    if (adding && cur.length >= SAVED_POSTS_LIMIT) {
+      toast(t("Post save ho gayi. Save list {count} tak hi rehti hai, isliye sabse purani saved post hat gayi.", { count: SAVED_POSTS_LIMIT }));
+    } else {
+      toast(adding ? t("Post save ho gayi.") : t("Save hat gaya."));
+    }
     state.refresh();
   } catch (err) { toast(friendlyError(err), true); }
+}
+
+// Save ki hui posts ki list — pehle save karne ke baad dekhne ka
+// koi raasta hi nahi tha (dead-end). Yahan se post khulti hai aur
+// save hataya bhi ja sakta hai. Delete/permission wali post
+// "available nahi" dikhegi aur list se saaf ho sakegi.
+export function openSavedPosts() {
+  const ids = [...(state.profile?.savedPosts || [])];
+  const { root, close } = openModal(`
+    <div class="modal-title">${icon("bookmark")} ${esc(t("Save ki hui posts ({count})", { count: ids.length }))}</div>
+    <p class="muted small" style="line-height:1.55;margin-bottom:12px">
+      ${esc(t("Zyada se zyada {count} posts save rehti hain — usse zyada save karne par sabse purani hat jati hai.", { count: SAVED_POSTS_LIMIT }))}</p>
+    <div data-saved-list>
+      ${ids.length ? `<div class="empty">${t("Load ho raha hai…")}</div>`
+        : `<div class="empty"><b>${t("Abhi koi post save nahi hai.")}</b><br>${t("Feed me kisi post par bookmark wala button dabao, wo yahan dikhegi.")}</div>`}
+    </div>
+    <button class="btn btn-ghost btn-block" data-close-modal style="margin-top:14px">${t("Band karo")}</button>`);
+  if (!ids.length) return;
+  const listEl = $("[data-saved-list]", root);
+  (async () => {
+    const posts = [];
+    for (const id of ids.slice(0, 50)) {
+      const known = findKnownPost(id);
+      if (known) { posts.push(known); continue; }
+      try {
+        const snap = await getDoc(doc(db, "posts", id));
+        if (snap.exists()) {
+          const post = normalizePost({ id: snap.id, ...snap.data() });
+          extraPostsById.set(post.id, post);
+          posts.push(post);
+        } else posts.push({ id, missing: true });
+      } catch (_) { posts.push({ id, missing: true }); }
+    }
+    if (!listEl.isConnected) return;
+    listEl.innerHTML = `<div class="list">${posts.map((post) => {
+      if (post.missing) {
+        return `<div class="list-row saved-post-row">
+          <span class="grow muted">${t("Ye post ab available nahi hai.")}</span>
+          <button class="btn btn-ghost btn-sm" data-saved-remove="${esc(post.id)}">${t("Hatao")}</button></div>`;
+      }
+      const author = state.users.get(post.authorId);
+      const thumb = post.mediaType === "photo" && post.mediaUrl
+        ? `<img class="avatar sm saved-post-thumb" src="${esc(previewUrl(post.mediaUrl, 160))}" alt="" loading="lazy" />`
+        : post.mediaType === "video" && post.mediaUrl
+          ? `<img class="avatar sm saved-post-thumb" src="${esc(videoPosterUrl(post.mediaUrl))}" alt="" loading="lazy" />`
+          : avatarHTML(author, "sm");
+      return `<div class="list-row saved-post-row">
+        <button type="button" class="grow saved-post-open" data-saved-open="${esc(post.id)}"
+          style="display:flex;gap:10px;align-items:center;text-align:left;background:none;border:0;color:inherit;min-width:0">
+          ${thumb}
+          <span class="grow" style="min-width:0"><b>${nameHTML(author)}</b><br>
+          <span class="muted small ellipsis" style="display:block">${esc(post.text || (post.mediaType === "video" ? t("Video") : t("Photo")))}</span></span>
+        </button>
+        <button class="btn btn-ghost btn-sm" data-saved-remove="${esc(post.id)}">${t("Hatao")}</button>
+      </div>`;
+    }).join("")}</div>`
+      + (ids.length > 50
+        ? `<p class="muted small" style="margin-top:10px">${esc(t("Abhi taaza 50 dikh rahe hain — kul {count} save hain.", { count: ids.length }))}</p>` : "");
+    $$("[data-saved-open]", listEl).forEach((b) => b.onclick = () => {
+      close();
+      openPostFromNotification(b.dataset.savedOpen);
+    });
+    $$("[data-saved-remove]", listEl).forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      await toggleSavePost({ id: b.dataset.savedRemove });
+      close();
+      openSavedPosts();
+    });
+  })().catch(() => {
+    if (listEl.isConnected) {
+      listEl.innerHTML = `<div class="form-error">${t("Load nahi ho paya. Internet check karke dobara try karo.")}</div>`;
+    }
+  });
 }
 
 function openPostEditSheet(post) {
@@ -1826,6 +2092,19 @@ export function bindFeed(root) {
       if (e.target.closest("video")) doubleTapLike();
     });
   });
+  // Video duration badge: doc me na ho (purani post) to metadata
+  // aate hi asal lambai bhar do.
+  $$("[data-post-video]", root).forEach((video) => {
+    const badge = root.querySelector(
+      `[data-video-duration="${CSS.escape(video.dataset.postVideo)}"]`);
+    if (!badge || badge.textContent.trim()) return;
+    const fill = () => {
+      const label = fmtDuration(video.duration);
+      if (label) badge.textContent = label;
+    };
+    if (video.readyState >= 1) fill();
+    else video.addEventListener("loadedmetadata", fill, { once: true });
+  });
   // Comment preview ka pehla comment (cache me na ho to fetch).
   $$("[data-comment-preview]", root).forEach((el) =>
     loadCommentPreview(el.dataset.commentPreview, root));
@@ -1875,10 +2154,25 @@ export function bindFeed(root) {
 }
 
 function openSharePost(post) {
-  const friendProfiles = [...state.friends].map((uid) => state.users.get(uid)).filter(Boolean);
-  if (!friendProfiles.length) { toast(t("Share karne ke liye pehle dost banao."), true); return; }
+  // Friends-only post sirf unhi doston ko share hogi jo uski
+  // audience me hain (ya author hai) — warna share karke private
+  // post aise bande tak pahunch jati thi jise dikhni hi nahi thi.
+  // Block kiye dost bhi list me nahi.
+  const canReceive = (uid) => !blockedIds().has(uid)
+    && (isPublicPost(post)
+      || uid === post.authorId || (post.audience || []).includes(uid));
+  const friendProfiles = [...state.friends]
+    .filter(canReceive)
+    .map((uid) => state.users.get(uid)).filter(Boolean);
+  if (!friendProfiles.length) {
+    toast(isPublicPost(post)
+      ? t("Share karne ke liye pehle dost banao.")
+      : t("Ye sirf-doston wali post hai — ye sirf unhi doston ko share ho sakti hai jinhe ye post dikhti hai."), true);
+    return;
+  }
   const { root, close } = openModal(`
     <div class="modal-title">${t("Kis dost ko bhejun?")}</div>
+    ${isPublicPost(post) ? "" : `<p class="muted small" style="line-height:1.55;margin-bottom:10px">${t("Ye sirf-doston wali post hai, isliye sirf wahi dost dikh rahe hain jinhe ye post dikhti hai.")}</p>`}
     <input class="input" data-share-search type="search" placeholder="${esc(t("Dost search karo…"))}" style="margin-bottom:10px" />
     <div class="list">
       ${friendProfiles.map((p) => `
@@ -2011,7 +2305,19 @@ function toggleComments(postId, root) {
   const listEl = holder.querySelector("[data-comments-list]");
   const q = query(collection(db, "posts", postId, "comments"), orderBy("createdAt", "asc"), limitToLast(200));
   let latestComments = [];
-  const paintComments = (comments) => {
+  // Latest 200 se purane comments "Purane comments dikhao" se
+  // page-page karke aayenge (pehle wo pahunch se bahar the).
+  let olderComments = [];
+  let olderLoading = false;
+  let olderExhausted = false;
+  const allComments = () => {
+    const byId = new Map();
+    [...olderComments, ...latestComments].forEach((c) => byId.set(c.id, c));
+    return [...byId.values()]
+      .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
+  };
+  const paintComments = (rawComments) => {
+    const comments = allComments();
     if (!listEl.isConnected) return;
     // Top-level comments aur unke replies alag karo.
     const tops = comments.filter((c) => !c.parentId);
@@ -2042,9 +2348,38 @@ function toggleComments(postId, root) {
         </div>
       </div>`;
     };
-    listEl.innerHTML = tops.length
-      ? tops.map((c) => commentRow(c) + repliesOf(c.id).map((r) => commentRow(r, true)).join("")).join("")
-      : `<div class="muted small">${t("Abhi koi comment nahi. Pehla comment aap karo!")}</div>`;
+    const mayHaveOlder = !olderExhausted
+      && (latestComments.length >= 200
+        || (findKnownPost(postId)?.commentCount || 0) > comments.length);
+    listEl.innerHTML = (mayHaveOlder
+        ? `<button type="button" class="btn btn-ghost btn-sm btn-block comments-older-btn" data-comments-older ${olderLoading ? "disabled" : ""} style="margin-bottom:10px">${olderLoading ? t("Load ho raha hai…") : t("Purane comments dikhao")}</button>`
+        : "")
+      + (tops.length
+        ? tops.map((c) => commentRow(c) + repliesOf(c.id).map((r) => commentRow(r, true)).join("")).join("")
+        : `<div class="muted small">${t("Abhi koi comment nahi. Pehla comment aap karo!")}</div>`);
+    const olderBtn = listEl.querySelector("[data-comments-older]");
+    if (olderBtn) olderBtn.onclick = async () => {
+      const oldest = comments[0];
+      if (!oldest?.createdAt || olderLoading) return;
+      olderLoading = true;
+      paintComments(latestComments);
+      try {
+        const snap = await getDocs(query(
+          collection(db, "posts", postId, "comments"),
+          orderBy("createdAt", "asc"),
+          endBefore(oldest.createdAt), limitToLast(200)));
+        const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (fetched.length < 200) olderExhausted = true;
+        const byId = new Map(olderComments.map((c) => [c.id, c]));
+        fetched.forEach((c) => byId.set(c.id, c));
+        olderComments = [...byId.values()];
+      } catch (err) {
+        toast(friendlyError(err), true);
+      } finally {
+        olderLoading = false;
+        if (listEl.isConnected) paintComments(latestComments);
+      }
+    };
 
     $$("[data-comment-delete]", listEl).forEach((b) => b.onclick = async () => {
       if (b.disabled) return;
@@ -2144,9 +2479,16 @@ function toggleComments(postId, root) {
           authorId = (await getDoc(doc(db, "posts", postId))).data()?.authorId;
         } catch (_) {}
       }
-      if (authorId) {
+      // Notification sahi bande ko: reply hai to jis comment par
+      // reply kiya uske author ko, warna post author ko. Dono ek
+      // hi bande hon to ek hi notification (notify khud ko bhi
+      // nahi bhejta).
+      const parentAuthorId = parentId
+        ? allComments().find((c) => c.id === parentId)?.authorId : null;
+      const notifyTo = parentAuthorId || authorId;
+      if (notifyTo) {
         try {
-          await notify(authorId, "comment", "Post par comment",
+          await notify(notifyTo, "comment", "Post par comment",
             `${state.profile.name}: ${text.slice(0, 80)}`, postId);
         } catch (_) {}
       }
@@ -2171,7 +2513,7 @@ export function renderHome(el) {
   const unreadTotal = visibleConvs.reduce(
     (sum, c) => sum + (c.unread?.[me] || 0), 0);
   const hour = new Date().getHours();
-  const greet = hour < 12 ? t("Suprabhat") : hour < 17 ? t("Namaste") : t("Shubh sandhya");
+  const greet = hour < 5 ? t("Namaste") : hour < 12 ? t("Suprabhat") : hour < 17 ? t("Namaste") : t("Shubh sandhya");
 
   el.innerHTML = `
     <div class="greeting">${greet}, ${esc(state.profile.name.split(" ")[0])}</div>
@@ -2194,7 +2536,7 @@ export function renderHome(el) {
         ${recent.map((c) => `
           <button class="list-row" data-open-chat="${esc(c.id)}">
             ${c.type === "group"
-              ? (c.photoURL ? `<img class="avatar" src="${esc(c.photoURL)}" alt="" />` : `<div class="avatar">${esc((c.name || "G")[0].toUpperCase())}</div>`)
+              ? groupAvatarHTML(c)
               : avatarHTML(state.users.get(c.members.find((m) => m !== me)))}
             <span class="grow">
               <span class="list-name ellipsis" style="display:block">${convTitleHTML(c)}</span>

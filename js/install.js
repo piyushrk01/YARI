@@ -16,7 +16,7 @@ import { t } from "./i18n.js";
 
 const DISMISS_KEY = "yari-install-dismissed-at";
 const INSTALLED_KEY = "yari-app-installed";
-const DISMISS_DAYS = 3;
+const DISMISS_DAYS = 14; // band kiya to 2 hafte chup (pehle 3 din tha)
 
 export function isAppInstalled() {
   try {

@@ -97,7 +97,13 @@ export async function openVerificationModal() {
       $("[data-snowfall-toggle]", body).onchange = async (e) => {
         const on = e.target.checked;
         syncSnowfall(on); // turant asar, save background me
-        await updateSettings(state.user.uid, { appearance: { snowfall: on } });
+        try {
+          await updateSettings(state.user.uid, { appearance: { snowfall: on } });
+        } catch (err) {
+          e.target.checked = !on;
+          syncSnowfall(!on);
+          toast(friendlyError(err), true);
+        }
       };
       $("[data-verified-save]", body).onclick = async (e) => {
         e.target.disabled = true;
@@ -105,8 +111,12 @@ export async function openVerificationModal() {
           const headerName = $("[data-header-name]", body).value.trim().slice(0, 24);
           const badgeColor = $("[data-badge-color]", body).value;
           await updateDoc(doc(db, "users", state.user.uid), { headerName, badgeColor });
+          const accentColor = $("[data-accent-color]", body).value;
           await updateSettings(state.user.uid, {
-            appearance: { accentColor: $("[data-accent-color]", body).value } });
+            appearance: {
+              accentColor: /^#[0-9a-f]{6}$/i.test(accentColor)
+                ? accentColor : "#7c3aed",
+            } });
           if (state.profile) { state.profile.headerName = headerName; state.profile.badgeColor = badgeColor; }
           toast(t("Setting save ho gayi."));
           close(); state.refresh();
@@ -175,5 +185,12 @@ export async function openVerificationModal() {
       }
     };
   };
-  paint();
+  // paint async hai — galti unhandled rejection bankar
+  // baar-baar toast na bane, yahin dostana message do.
+  paint().catch((err) => {
+    if (body.isConnected) {
+      body.innerHTML =
+        `<div class="form-error">${esc(friendlyError(err))}</div>`;
+    }
+  });
 }

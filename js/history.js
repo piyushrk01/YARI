@@ -151,9 +151,13 @@ export function seedHistory(entries) {
   });
 }
 
+let historyOn = false;
 export function initHistory(h) {
   handlers = h || {};
-  window.addEventListener("popstate", onPopState);
+  if (!historyOn) {
+    historyOn = true;
+    window.addEventListener("popstate", onPopState);
+  }
   resetHistory();
 }
 

@@ -32,9 +32,21 @@ else setTimeout(initUpdateFlow, 1200);
 // Phone keyboard khulne par chat composer keyboard ke peeche na chhupe:
 // visual viewport ki asal height CSS variable me rakho (iOS Safari ke liye
 // khaas taur par, jahan fixed elements keyboard ke upar nahi uthte).
+let lastVvh = 0;
+let vvhQueued = false;
 function syncVisualViewport() {
-  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  document.documentElement.style.setProperty("--vvh", h + "px");
+  // Keyboard khulne par resize events ki baarish hoti hai —
+  // frame me ek baar, aur sirf jab height asal me badli ho.
+  if (vvhQueued) return;
+  vvhQueued = true;
+  requestAnimationFrame(() => {
+    vvhQueued = false;
+    const h = Math.round(window.visualViewport
+      ? window.visualViewport.height : window.innerHeight);
+    if (Math.abs(h - lastVvh) < 2) return;
+    lastVvh = h;
+    document.documentElement.style.setProperty("--vvh", h + "px");
+  });
 }
 syncVisualViewport();
 if (window.visualViewport) window.visualViewport.addEventListener("resize", syncVisualViewport);
@@ -88,6 +100,8 @@ if (isPlaceholderConfig) {
   Promise.all([import("./main.js"), loadLanguage(getLanguage())])
     .then(([m]) => m.startApp())
     .catch((err) => {
+      // Language dictionary fail hona fatal nahi hai (Hinglish
+      // fallback hai) — asal fatal sirf main module ka hai.
       console.error(err);
       showFatalError();
     });

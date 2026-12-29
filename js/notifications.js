@@ -124,10 +124,13 @@ function groupedNotifications() {
   for (const n of visibleNotifications()) {
     if (seen.has(n.id)) continue;
     seen.add(n.id);
+    // Like aur comment alag group: pehle dono ek "post:" group me
+    // mil jate the — comment ki khabar like ke peeche chhup jati
+    // thi aur row kholne par comments bhi nahi khulte the.
     const key = (n.type === "message" || n.type === "group")
       ? `chat:${n.refId || n.actorId}`
       : (n.type === "like" || n.type === "comment")
-        ? `post:${n.refId || n.id}`
+        ? `${n.type}:${n.refId || n.id}`
         : n.type === "admin" ? `admin:${n.id}` // har sandesh alag row
         : `${n.type}:${n.actorId || n.id}`;
     if (!groups.has(key)) groups.set(key, []);
@@ -135,9 +138,12 @@ function groupedNotifications() {
   }
   return [...groups.values()]
     .map((items) => ({ items, latest: items[0],
-      unread: items.filter((n) => !n.read).length }))
-    .slice(0, 50);
+      unread: items.filter((n) => !n.read).length }));
 }
+
+// Screen par ek baar me 50 group — usse zyada hon to neeche saaf
+// likha aayega (chup-chaap gayab nahi).
+const NOTIF_GROUP_LIMIT = 50;
 
 export async function markAllNotificationsRead() {
   // Sirf dikh rahi (visible) notifications mark karo — band type
@@ -302,7 +308,8 @@ export function onNotificationsSnapshot() {
 }
 
 export function renderNotifications(el) {
-  const groups = groupedNotifications();
+  const allGroups = groupedNotifications();
+  const groups = allGroups.slice(0, NOTIF_GROUP_LIMIT);
   const list = visibleNotifications();
   const prefs = getSettings().notifications || {};
   const someOff = prefs.messages === false || prefs.social === false;
@@ -322,12 +329,12 @@ export function renderNotifications(el) {
       const { title, body } = localizedNotif(n);
       const muted = isMutedNotif(n);
       return `
-      <button class="notif-row ${g.unread ? "unread" : ""}" data-notif-group="${gi}">
+      <button class="notif-row ${g.unread ? "unread is-unread" : ""}" data-notif-group="${gi}"${g.unread ? ` aria-label="${esc(t("Naya"))}: ${esc(title)}"` : ""}>
         ${n.type === "admin"
           ? `<span class="avatar sm" aria-hidden="true">${icon("shield")}</span>`
           : avatarHTML(actor, "sm")}
         <span class="grow">
-          <b>${esc(title)}${g.items.length > 1 ? ` <span class="notif-count">${g.items.length}</span>` : ""}</b>
+          <b>${esc(title)}${g.items.length > 1 ? ` <span class="notif-count" title="${esc(t("{count} notifications ek saath", { count: g.items.length }))}">×${g.items.length}</span>` : ""}</b>
           ${body ? `<span style="display:block;font-size:13.5px;line-height:1.45;margin-top:2px">${esc(body)}</span>` : ""}
           <span class="muted small">${esc(fmtAgo(n.createdAt))}${muted ? ` · ${icon("mute")} ${t("Mute hai")}` : ""}</span>
         </span>
@@ -338,6 +345,8 @@ export function renderNotifications(el) {
         ? t("Kuch notification types Settings me band hain, isliye wo yahan nahi dikhte.")
         : t("Message ya friend request aane par yahan dikhega.")}${someOff
         ? `<br><button class="btn btn-ghost btn-sm" data-notif-settings style="margin-top:12px">${t("Settings kholo")}</button>` : ""}</div>` : ""}
+    ${allGroups.length > NOTIF_GROUP_LIMIT
+      ? `<p class="muted small notif-cap-note" style="margin-top:12px">${esc(t("Abhi taaza {shown} notification groups dikh rahe hain — kul {total} hain. Padhi hui saaf karne se purani bhi dikhengi.", { shown: NOTIF_GROUP_LIMIT, total: allGroups.length }))}</p>` : ""}
     <p class="muted small" style="margin-top:16px;line-height:1.55">
       ${icon("info")} ${t("Phone notification Settings se on karo — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai; uske liye Firebase Cloud Messaging + server chahiye hoga.")}
     </p>`;
