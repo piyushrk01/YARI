@@ -104,9 +104,10 @@ function saveLocal(list) {
   try { localStorage.setItem(LOCAL_NOTIF_KEY, JSON.stringify(list.slice(0, 30))); } catch (_) {}
 }
 // Message auto-delete se pehle save warning: notification section
-// me entry + app khula ho to phone notification (ek bucket ek baar).
-export function addSaveNotification(convId, bucket, when) {
-  const id = `local-save-${convId}-${new Date().toDateString()}-${bucket}`;
+// me entry + app khula ho to phone notification. Pehchan asal
+// expiry hai — padhne/action ke baad wahi warning dobara nahi.
+export function addSaveNotification(convId, expiryKey, when) {
+  const id = `local-save-${convId}-${expiryKey}`;
   const list = localNotifications();
   if (list.some((n) => n.id === id)) return;
   const title = t("Messages save kar lo");

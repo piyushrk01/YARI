@@ -36,8 +36,10 @@ import {
   updateAppBadge, resetSystemNotifications,
 } from "./notifications.js";
 // admin.js yahan static import NAHI hai — wo sirf admin login par
-// dynamic import hota hai (neeche loadAdminModule), taaki normal
-// user ke phone par admin panel ka code download hi na ho.
+// dynamic import/execute hota hai (neeche loadAdminModule). File
+// shell cache me atomic rehti hai taaki phone par purana shell +
+// naya admin code mix hokar panel na roke; code me admin ki
+// pehchan nahi hai aur normal user ke liye execute nahi hota.
 import { t, onLanguageChange } from "./i18n.js";
 import {
   initSettings, reconcileSettings, getSettings, resetSettingsForLogin,
@@ -61,19 +63,30 @@ import {
 let adminModule = null;
 function loadAdminModule() {
   if (!adminModule) {
-    adminModule = import("./admin.js").catch((err) => {
-      adminModule = null; // offline fail ho to dobara koshish ho sake
-      throw err;
-    });
+    adminModule = import("./admin.js")
+      // Phone par purana HTTP/SW cache kabhi-kabhi aadha-purana
+      // module de deta tha aur panel sirf generic error dikhata
+      // tha. Ek baar version-wala fresh import khud try karo.
+      .catch(() => import("./admin.js?v=3.0.3"))
+      .catch((err) => {
+        adminModule = null; // offline fail ho to dobara koshish ho sake
+        throw err;
+      });
   }
   return adminModule;
 }
 function renderAdminView(el) {
   el.innerHTML = `<div class="empty">${t("Load ho raha hai…")}</div>`;
   loadAdminModule()
-    .then((m) => { if (state.view === "admin") m.renderAdmin(el); })
+    .then((m) => { if (state.view === "admin" && el.isConnected) m.renderAdmin(el); })
     .catch((err) => {
-      el.innerHTML = `<div class="form-error">${esc(friendlyError(err))}</div>`;
+      if (state.view !== "admin" || !el.isConnected) return;
+      el.innerHTML = `<div class="empty">
+        <div class="form-error">${esc(friendlyError(err))}</div>
+        <button type="button" class="btn btn-ghost btn-sm" data-admin-retry>${t("Dobara try karo")}</button>
+      </div>`;
+      const retry = $("[data-admin-retry]", el);
+      if (retry) retry.onclick = () => renderAdminView(el);
     });
 }
 

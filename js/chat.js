@@ -2059,10 +2059,12 @@ function drawRetentionWarning(conv, msgs, now = Date.now()) {
     holder.innerHTML = "";
     return;
   }
-  const bucket = nextExpiry - now <= 3600e3 ? "1h" : "24h";
-  addSaveNotification(conv.id, bucket, fmtExactDateTime(nextExpiry));
+  // Warning ki pehchan asal expiry hai, din/bucket nahi:
+  // PDF ya "Delete hone do" ke baad wahi warning dobara nahi.
+  const expiryKey = String(Math.floor(nextExpiry / 60000));
+  addSaveNotification(conv.id, expiryKey, fmtExactDateTime(nextExpiry));
   const seenKey = `yari-retention-warn-${conv.id}`;
-  const seenValue = `${new Date(now).toDateString()}-${bucket}`;
+  const seenValue = `done-${expiryKey}`;
   let seen = "";
   try { seen = localStorage.getItem(seenKey) || ""; } catch (_) {}
   if (seen === seenValue) { holder.innerHTML = ""; return; }
@@ -2080,8 +2082,8 @@ function drawRetentionWarning(conv, msgs, now = Date.now()) {
     holder.innerHTML = "";
   };
   $("[data-retention-pdf]", holder).onclick = () => {
+    markSeen(); // action shuru hote hi dobara nahi aayega
     exportChatPDF(conv, room.messages);
-    markSeen();
   };
   $("[data-retention-dismiss]", holder).onclick = markSeen;
 }

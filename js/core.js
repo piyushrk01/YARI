@@ -373,7 +373,7 @@ export function bindAutoGrow(el, maxPx = 168) {
   fitAutoGrow(el, maxPx);
 }
 
-const TOAST_MAX = 3;
+const TOAST_MAX = 1; // ek samay par sirf ek chhota popup
 const toastLastShown = new Map();
 const errorToastTimes = []; // burst rok: ghumte hue alag-alag error bhi spam na karein
 export function toast(message, isError = false, opts = {}) {
@@ -394,15 +394,17 @@ export function toast(message, isError = false, opts = {}) {
     const key = isError && offline
       ? "__offline-error__"
       : String(message).replace(/\d+/g, "#");
-    const windowMs = isError ? (offline ? 20000 : 60000) : 2000;
+    // Action ho jane ke baad wahi safalta/error popup dobara
+    // nahi: safalta 30s, error 2 minute tak ek hi baar.
+    const windowMs = isError ? (offline ? 60000 : 120000) : 30000;
     if (now - (toastLastShown.get(key) || 0) < windowMs) return;
     if (isError) {
-      // Burst rok: 15 second me 4 se zyada error popup nahi,
+      // Burst rok: 30 second me 2 se zyada error popup nahi,
       // chahe har baar shabd alag hon (rotating listener error).
-      while (errorToastTimes.length && now - errorToastTimes[0] > 15000) {
+      while (errorToastTimes.length && now - errorToastTimes[0] > 30000) {
         errorToastTimes.shift();
       }
-      if (errorToastTimes.length >= 4) return;
+      if (errorToastTimes.length >= 2) return;
       errorToastTimes.push(now);
     }
     toastLastShown.set(key, now);
@@ -417,12 +419,9 @@ export function toast(message, isError = false, opts = {}) {
       }
     }
   }
-  // Wahi message pehle se dikh raha ho to dusra na lagao —
-  // purane ko hata kar taaza wala dikhao (screen reader bhi
-  // dobara sunega, stack bhi nahi badhega).
-  [...root.children].forEach((el) => {
-    if (el.textContent === String(message)) el.remove();
-  });
+  // Wahi message pehle se dikh raha ho to use dobara mat
+  // lagao/chalao — action complete wala popup ek hi baar.
+  if ([...root.children].some((el) => el.textContent === String(message))) return;
   while (root.children.length >= TOAST_MAX) root.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = "toast" + (isError ? " error" : "");
@@ -433,7 +432,7 @@ export function toast(message, isError = false, opts = {}) {
   el.setAttribute("aria-atomic", "true");
   el.textContent = message;
   root.appendChild(el);
-  setTimeout(() => el.remove(), isError ? 5500 : 3800);
+  setTimeout(() => el.remove(), isError ? 4200 : 2800);
 }
 
 // ---- Modal/viewer layer + Android back ----

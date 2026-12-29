@@ -54,7 +54,7 @@ function alreadyReported(err) {
   }
   const sig = errorSignature(err);
   const now = Date.now();
-  if (now - (seenSignatures.get(sig) || 0) < 60 * 1000) return true;
+  if (now - (seenSignatures.get(sig) || 0) < 5 * 60 * 1000) return true;
   seenSignatures.set(sig, now);
   if (seenSignatures.size > 80) {
     for (const [k, at] of seenSignatures) {
@@ -174,14 +174,12 @@ export function initErrorSafety() {
 
 function toastThrottled() {
   const now = Date.now();
-  // Do toast ke beech kam se kam 30 second, aur 5 minute me
-  // zyada se zyada 3 — galtiyon ki baarish ho tab bhi screen
-  // popup se nahi bharegi.
+  // Generic error popup 5 minute me sirf ek baar — asal kaam
+  // wali jagah ka friendly message isse alag hai.
   while (toastTimes.length && now - toastTimes[0] > 5 * 60 * 1000) {
     toastTimes.shift();
   }
-  if (toastTimes.length >= 3) return;
-  if (toastTimes.length && now - toastTimes[toastTimes.length - 1] < 30000) return;
+  if (toastTimes.length >= 1) return;
   const root = document.getElementById("toast-root");
   if (!root) return;
   // Koi toast pehle se dikh raha ho (asal kaam wali jagah ne
@@ -193,5 +191,5 @@ function toastThrottled() {
   el.textContent = t("Kuch gadbad ho gayi, lekin app chal raha hai. Dikkat rahe to refresh kar lo.");
   root.appendChild(el);
   setTimeout(() => el.classList.add("show"), 10);
-  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 300); }, 4000);
+  setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 300); }, 3500);
 }
