@@ -8,6 +8,7 @@
   <meta name="referrer" content="no-referrer" />
   <meta name="description" content="YARI: private chat, photos, videos, groups, feed and stories for friends. Open in Chrome and add it to your home screen." />
   <meta name="theme-color" content="#000000" />
+  <meta name="color-scheme" content="dark light" />
   <link rel="manifest" href="manifest.webmanifest" />
   <script src="js/early.js"></script>
   <link rel="icon" type="image/svg+xml" href="icons/favicon.svg" />
@@ -18,8 +19,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="YARI" />
-  <link rel="preconnect" href="https://res.cloudinary.com" crossorigin />
-  <link rel="preconnect" href="https://api.cloudinary.com" crossorigin />
+  <!-- Cloudinary login screen par nahi chahiye — uska preconnect
+       pehle load ki bandwidth khata tha, hata diya. -->
   <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -36,27 +37,20 @@
        kar yahan NAHI hain — preload karne se lazy-load ka
        fayda hi khatm ho jayega. i18n-en default language hai,
        isliye preload hai; dusri language chuni ho to uski
-       dictionary app.js laata hai (SW runtime cache se). -->
+       dictionary app.js laata hai (SW runtime cache se).
+       Chat/social/settings jaise module main.js ke static graph
+       se aate hi hain, lekin unka preload login screen ki
+       bandwidth ke liye hata diya hai (v2.6.0) — browser unhe
+       import par normal priority se laayega. -->
   <link rel="modulepreload" href="js/app.js" />
   <link rel="modulepreload" href="js/main.js" />
   <link rel="modulepreload" href="js/core.js" />
   <link rel="modulepreload" href="js/i18n.js" />
   <link rel="modulepreload" href="js/i18n-en.js" />
   <link rel="modulepreload" href="js/auth.js" />
-  <link rel="modulepreload" href="js/chat.js" />
-  <link rel="modulepreload" href="js/social.js" />
-  <link rel="modulepreload" href="js/friends.js" />
-  <link rel="modulepreload" href="js/notifications.js" />
-  <link rel="modulepreload" href="js/appearance.js" />
-  <link rel="modulepreload" href="js/settings.js" />
-  <link rel="modulepreload" href="js/history.js" />
-  <link rel="modulepreload" href="js/devices.js" />
-  <link rel="modulepreload" href="js/media.js" />
-  <link rel="modulepreload" href="js/install.js" />
+  <link rel="modulepreload" href="js/safety.js" />
   <link rel="modulepreload" href="js/firebase-init.js" />
   <link rel="modulepreload" href="js/firebase-config.js" />
-  <link rel="modulepreload" href="js/private-state.js" />
-  <link rel="modulepreload" href="js/safety.js" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js" crossorigin />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js" crossorigin />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js" crossorigin />
@@ -65,6 +59,12 @@
        sahi dikhe (blank/flash nahi). Baaki design styles.css me hai. */
     body{margin:0;background:#000;font-family:system-ui,sans-serif}
     .splash{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#000;color:#fff;z-index:99}
+    /* Light theme (Pearl/Rose) par splash bhi halka — early.js
+       theme pehle paint se pehle laga deta hai, kaala flash nahi. */
+    html[data-theme="pearl"] body{background:#f4f6fb}
+    html[data-theme="pearl"] .splash{background:#f4f6fb;color:#15151f}
+    html[data-theme="rose"] body{background:#fdf3f5}
+    html[data-theme="rose"] .splash{background:#fdf3f5;color:#2a1219}
     .splash-logo{width:96px;height:96px;border-radius:24px}
     .splash-name{font-size:34px;font-weight:800;letter-spacing:4px}
     .splash-tag{opacity:.7;font-size:14px}

@@ -61,6 +61,27 @@ rules_version = '2';
 //  - EMAIL har user ke liye zaroori: private state me email hona
 //    chahiye aur emails/{emailLower} reservation usi uid ka hona
 //    chahiye (ek email = ek hi account).
+//  - v2.6.0 audit batch: banned/frozen profile delete karke fresh
+//    unbanned profile wala bypass band (self-delete sirf
+//    banned/frozen na ho tab; username/email reservation bhi usi
+//    batch me tabhi hatege), ghost identity (profile doc hi na ho
+//    to content/reaction/vote/view/typing/public read band),
+//    mandatory email content-create par bhi (private ya legacy
+//    public profile email sahi format me hona chahiye), pehla
+//    email claim Auth token email se bandha (synthetic username
+//    account chhod kar), email reservation akele squat band
+//    (private state me wahi email usi batch me chahiye), group
+//    create members[0] bhi creator + dost/block check, group
+//    naam/photo/retention/disappear sirf group admin, leave-only
+//    update me vandalism band, conv preview/unread/pin shape +
+//    asal message se bandha pin, fake system message exact text
+//    + sirf group, notification asal event se aur sakht bandha
+//    (comment asal comment se, waqt ki seema), report asal target
+//    se bandha, blue-tick request delete karke cooldown bypass
+//    band, maintenance mode me non-admin writes band, adminAudit
+//    append-only, collectionGroup messages/details/comments sirf
+//    admin read (storage/backup), cooldowns majboot (post/story/
+//    group 60s, report 60s, join 30s).
 // ============================================================
 
 service cloud.firestore {
@@ -105,17 +126,64 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && myProfile().get('banned', false) == true;
     }
-    // Naya content banane ki ijazat: logged-in + banned nahi.
+    function hasProfile() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    // Maintenance mode: appConfig/main.maintenance true ho to
+    // non-admin ki content/social writes band (padhna, delete/
+    // cleanup aur account delete chalta rahega). Doc na ho to
+    // maintenance band maana jayega.
+    function maintenanceOn() {
+      return exists(/databases/$(database)/documents/appConfig/main)
+        && get(/databases/$(database)/documents/appConfig/main)
+             .data.get('maintenance', false) == true;
+    }
+    function maintenanceOk() {
+      return !maintenanceOn() || isAdmin();
+    }
+    // Email ka asal format: khaali/jhootha "aaaa" jaisa email
+    // mandatory-email gate paar nahi karega, aur synthetic
+    // username wala @yari.local asli email nahi maana jayega.
+    function emailFormatOk(v) {
+      return v is string && v.size() > 5 && v.size() <= 254
+        && v.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && !v.lower().matches('.*@yari[.]local$');
+    }
+    // Auth token ka email (email/Google account par asli,
+    // username account par synthetic username@yari.local).
+    function authEmailLower() {
+      return signedIn()
+        ? request.auth.token.get('email', '').lower() : '';
+    }
+    function authEmailIsReal() {
+      return emailFormatOk(authEmailLower());
+    }
+    // Mandatory email asal me hai ya nahi: private state ka email
+    // (naya tareeka) ya legacy public profile ka email (migration
+    // se pehle wala purana account, jiska reservation shayad bana
+    // hi na ho — use content se rokna purane user ko tod dega).
+    function profileEmailOk() {
+      return hasProfile()
+        && ((exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+              && emailFormatOk(get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+                   .data.get('email', '')))
+            || emailFormatOk(myProfile().get('email', '')));
+    }
+    // Naya content banane ki ijazat: profile doc asal me ho
+    // (ghost identity band — sirf Auth account se post/story/
+    // message/comment/request nahi banega), banned/frozen na ho,
+    // maintenance na chal raha ho, aur mandatory email laga ho.
     function canCreate() {
-      return signedIn() && !isBanned() && !isFrozen();
+      return signedIn() && hasProfile() && !isBanned() && !isFrozen()
+        && maintenanceOk() && profileEmailOk();
     }
     // Diye gaye data (private state) ka email sahi ho aur usi
     // transaction me emails/{emailLower} reservation isi uid ke
     // naam par ho (existsAfter transaction ke baad ki haalat dekhta
     // hai). Public profile me email likhna band hai (neeche).
     function emailReserved(uid, data) {
-      return data.get('email', '') is string
-        && data.email.size() > 3
+      return emailFormatOk(data.get('email', ''))
         && data.get('emailLower', '') == data.email.lower()
         && existsAfter(/databases/$(database)/documents/emails/$(data.emailLower))
         && getAfter(/databases/$(database)/documents/emails/$(data.emailLower)).data.uid == uid;
@@ -148,6 +216,26 @@ service cloud.firestore {
         && data.get('fileSize', 0) <= cap
         && (data.get('mediaUrl', '') != '' || data.get('fileSize', 0) == 0);
     }
+    // Social links: zyada se zyada 5, har ek {platform, url} aur
+    // url https wala chhota link — javascript:/data: wala link
+    // profile me ghusana band (client bhi yahi check karta hai,
+    // lekin API se seedha likhne par rules hi rok hain). Rules
+    // list par loop nahi chala sakte, isliye 5 index alag-alag.
+    function socialLinkOk(links, i) {
+      return links.size() <= i
+        || (links[i] is map
+            && links[i].keys().hasOnly(['platform', 'url'])
+            && strMax(links[i].get('platform', ''), 30)
+            && links[i].get('url', '') is string
+            && links[i].get('url', '').size() <= 300
+            && links[i].get('url', '').matches('https://[^\\s]+'));
+    }
+    function socialLinksOk(links) {
+      return links is list && links.size() <= 5
+        && socialLinkOk(links, 0) && socialLinkOk(links, 1)
+        && socialLinkOk(links, 2) && socialLinkOk(links, 3)
+        && socialLinkOk(links, 4);
+    }
     function profileFieldsOk(data) {
       return strMax(data.get('name', ''), 80)
         && strMax(data.get('username', ''), 30)
@@ -157,7 +245,7 @@ service cloud.firestore {
         && strMax(data.get('headerName', ''), 24)
         && strMax(data.get('badgeColor', ''), 7)
         && strMax(data.get('pinnedPostId', ''), 60)
-        && data.get('socialLinks', []).size() <= 5
+        && socialLinksOk(data.get('socialLinks', []))
         // Search ke n-gram tokens (naam/username khoj): list hi ho
         // aur 220 se badi na ho — doc phula kar storage kharch band.
         && data.get('searchGrams', []) is list
@@ -165,6 +253,19 @@ service cloud.firestore {
         && (mediaUrlOk(data.get('photoURL', ''))
             || data.get('photoURL', '').matches('https://lh3[.]googleusercontent[.]com/.*'))
         && mediaUrlOk(data.get('coverURL', ''));
+    }
+    // Post/story audience: pehla naam khud author (client hamesha
+    // [me, ...dost] bhejta hai), duplicate naam nahi, size cap.
+    // Sach: har audience member dost hai ya nahi, ye rules list
+    // par loop na chalne ki wajah se pakka nahi kar sakte —
+    // targeted/blocked/ex-friend snapshot ka asal ilaaj client
+    // ka audience refresh hai (report dekho).
+    function audienceOk(data) {
+      return data.audience is list
+        && data.audience.size() >= 1
+        && data.audience.size() <= 500
+        && data.audience[0] == request.auth.uid
+        && data.audience.toSet().size() == data.audience.size();
     }
     function retentionOk(data) {
       return data.get('retentionDays', 7) in [1, 3, 7, 15];
@@ -266,7 +367,46 @@ service cloud.firestore {
         && data.get('chatPrefs', {}) is map
         && data.get('chatPrefs', {}).size() <= 500
         && data.get('settings', {}) is map
-        && data.get('settings', {}).size() <= 60
+        && data.get('settings', {}).size() <= 20
+        // Nested settings caps: profileDetails (about/bio/cover/
+        // social links ki asal copy) aur appearance.wallpaperUrl
+        // me MB-bhar ka data ghusana band. Purane settings ke
+        // extra top-level keys par hasOnly nahi lagaya — legacy
+        // account ka settings sync na toote.
+        && strMax(data.get('settings', {}).get('language', ''), 20)
+        && strMax(data.get('settings', {}).get('theme', ''), 30)
+        && data.get('settings', {}).get('privacy', {}) is map
+        && data.get('settings', {}).get('privacy', {}).size() <= 10
+        && data.get('settings', {}).get('notifications', {}) is map
+        && data.get('settings', {}).get('notifications', {}).size() <= 10
+        && data.get('settings', {}).get('chat', {}) is map
+        && data.get('settings', {}).get('chat', {}).size() <= 10
+        && data.get('settings', {}).get('appearance', {}) is map
+        && data.get('settings', {}).get('appearance', {}).size() <= 12
+        && strMax(data.get('settings', {}).get('appearance', {})
+             .get('wallpaperUrl', ''), 500)
+        && strMax(data.get('settings', {}).get('appearance', {})
+             .get('accentColor', ''), 7)
+        && data.get('settings', {}).get('profileDetails', {}) is map
+        && data.get('settings', {}).get('profileDetails', {})
+             .keys().hasOnly(['about', 'bio', 'coverURL',
+               'coverPublicId', 'socialLinks', 'pronouns', 'updatedAt'])
+        && strMax(data.get('settings', {}).get('profileDetails', {})
+             .get('about', ''), 200)
+        && strMax(data.get('settings', {}).get('profileDetails', {})
+             .get('bio', ''), 600)
+        && mediaUrlOk(data.get('settings', {}).get('profileDetails', {})
+             .get('coverURL', ''))
+        && strMax(data.get('settings', {}).get('profileDetails', {})
+             .get('coverPublicId', ''), 200)
+        && socialLinksOk(data.get('settings', {})
+             .get('profileDetails', {}).get('socialLinks', []))
+        && strMax(data.get('settings', {}).get('profileDetails', {})
+             .get('pronouns', ''), 40)
+        && (data.get('lastSeen', null) == null
+            || data.get('lastSeen', null) is timestamp)
+        && (data.get('emailAddedAt', null) == null
+            || data.get('emailAddedAt', null) is timestamp)
         && data.get('passwordPolicyVersion', 0) is number
         && data.get('passwordPolicyVersion', 0) >= 0
         && data.get('passwordPolicyVersion', 0) <= 10
@@ -291,7 +431,10 @@ service cloud.firestore {
         // Last seen band hai to public doc me lastSeen/online
         // rehna hi nahi chahiye (raw read se leak hota tha).
         && (data.get('privacy', {}).get('showLastSeen', true) != false
-            || (!('lastSeen' in data) && !('online' in data)));
+            || (!('lastSeen' in data) && !('online' in data)))
+        && (data.get('badgeColor', '') == ''
+            || data.get('badgeColor', '')
+                 .matches('^#[0-9a-fA-F]{6}$'));
     }
     // Profile details doc (users/{uid}/details/profile): about/
     // bio/cover/social links/pronouns ki asal copy, jo sirf khud,
@@ -306,8 +449,7 @@ service cloud.firestore {
         && strMax(data.get('bio', ''), 600)
         && mediaUrlOk(data.get('coverURL', ''))
         && strMax(data.get('coverPublicId', ''), 200)
-        && data.get('socialLinks', []) is list
-        && data.get('socialLinks', []).size() <= 5
+        && socialLinksOk(data.get('socialLinks', []))
         && strMax(data.get('pronouns', ''), 40);
     }
     // Privacy mirror sirf 3 fields ka (poori settings public doc
@@ -336,7 +478,10 @@ service cloud.firestore {
               || !('theme' in newData))
         && (newData.get('authProvider', null)
               == oldData.get('authProvider', null)
-              || !('authProvider' in newData));
+              || !('authProvider' in newData))
+        && (newData.get('emailAddedAt', null)
+              == oldData.get('emailAddedAt', null)
+              || !('emailAddedAt' in newData));
     }
     // Group create par har member dost hona chahiye. Rules list
     // par loop nahi chala sakte aur ek request me document-access
@@ -345,11 +490,23 @@ service cloud.firestore {
     // ek-ek dost add karke / invite se badhte hain.
     function groupMemberFriend(members, i) {
       return members.size() <= i
-        || members[i] == request.auth.uid
-        || areFriends(request.auth.uid, members[i]);
+        || (members[i] != request.auth.uid
+            && areFriends(request.auth.uid, members[i])
+            // Sirf apni blocked list (apna private/profile doc
+            // pehle se access ho raha hai) — har member ki
+            // private doc padhne se 7-member group par document-
+            // access limit (batch me 20) paar ho jayegi. Dusri
+            // taraf ke block par client friendship hata deta hai.
+            && !blockedListHas(request.auth.uid, members[i]));
     }
     function groupCreateConsent(members) {
-      return members.size() <= 8
+      // members[0] creator khud hona chahiye — pehle sirf
+      // members[1..7] check hote the, isliye members[0] par
+      // kisi ajnabi/blocked victim ko bina dosti ghusaya ja
+      // sakta tha. Duplicate member bhi band.
+      return members.size() >= 2 && members.size() <= 8
+        && members[0] == request.auth.uid
+        && members.toSet().size() == members.size()
         && groupMemberFriend(members, 1)
         && groupMemberFriend(members, 2)
         && groupMemberFriend(members, 3)
@@ -368,8 +525,17 @@ service cloud.firestore {
       // Sirf owner naya admin bana/hataye sakta hai. Owner ka apna
       // doc app se delete/role-change nahi hoga (Console se hi) —
       // session hijack ho bhi jaye to admin band nahi hoga.
-      allow create: if isOwner();
-      allow update, delete: if isOwner()
+      // Naya admin app se sirf role "admin" ke saath banega —
+      // dusra owner sirf Console se. Shape bhi bandha hai taaki
+      // admins doc me faltu data na ghuse.
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['role', 'createdAt'])
+        && request.resource.data.get('role', '') == 'admin';
+      allow update: if isOwner()
+        && resource.data.get('role', '') != 'owner'
+        && request.resource.data.keys().hasOnly(['role', 'createdAt'])
+        && request.resource.data.get('role', '') == 'admin';
+      allow delete: if isOwner()
         && resource.data.get('role', '') != 'owner';
     }
 
@@ -379,9 +545,12 @@ service cloud.firestore {
       // nikaalna band hai — warna saare username/uid ek saath mil jate.
       allow get: if signedIn();
       allow list: if isAdmin();
-      allow create: if (signedIn()
+      allow create: if (signedIn() && maintenanceOk()
           && request.resource.data.uid == request.auth.uid
           && usernameLower == usernameLower.lower()
+          && request.resource.data.get('username', '').lower()
+               == usernameLower
+          && request.resource.data.createdAt == request.time
           && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
           && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
           && getAfter(/databases/$(database)/documents/users/$(request.auth.uid))
@@ -392,6 +561,7 @@ service cloud.firestore {
         // taaki reservation aur profile kabhi alag na hon.
         || (isAdmin()
           && request.resource.data.keys().hasOnly(['uid', 'username', 'createdAt'])
+          && request.resource.data.createdAt == request.time
           && request.resource.data.get('username', '').lower() == usernameLower
           && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
           && getAfter(/databases/$(database)/documents/users/$(request.resource.data.uid))
@@ -402,6 +572,7 @@ service cloud.firestore {
       // dusra account banana band hai.
       allow delete: if isAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid
+            && !isBanned() && !isFrozen()
             && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)));
     }
 
@@ -414,14 +585,28 @@ service cloud.firestore {
       // ek saath nikal aate. List sirf admin ko.
       allow get: if signedIn();
       allow list: if isAdmin();
-      allow create: if signedIn()
+      // Reservation akele nahi banega (email squat band): usi
+      // batch me profile doc aur private state me wahi email
+      // hona chahiye. Signup/add-email/change-email teeno
+      // transaction me ye teeno ek saath likhte hain. Bina
+      // profile wala ghost ya banned user dusro ke email
+      // reserve karke unka signup nahi rok sakta.
+      allow create: if signedIn() && maintenanceOk()
+        && !isBanned() && !isFrozen()
         && request.resource.data.uid == request.auth.uid
         && emailLower == emailLower.lower()
+        && emailFormatOk(request.resource.data.get('email', ''))
         && request.resource.data.keys().hasOnly(['uid', 'email', 'createdAt'])
-        && request.resource.data.get('email', '').lower() == emailLower;
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.get('email', '').lower() == emailLower
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
+             .data.get('emailLower', '') == emailLower;
       allow update: if isAdmin();
       allow delete: if isAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid
+            && !isBanned() && !isFrozen()
             && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
         // Email badalna: purani reservation tabhi hate jab usi
         // batch me private state naye email par ja chuka ho aur
@@ -429,6 +614,7 @@ service cloud.firestore {
         // (emailReserved) — bina naya email pakka kiye purana
         // free karke mandatory-email bypass band hai.
         || (signedIn() && resource.data.uid == request.auth.uid
+            && !isBanned() && !isFrozen()
             && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
             && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
                  .data.get('emailLower', '') != emailLower
@@ -441,11 +627,34 @@ service cloud.firestore {
     // Badal sirf khud sakta hai, lekin khud ka "banned" flag ya
     // username nahi badal sakta — wo sirf admin karega.
     match /users/{uid} {
-      allow read: if signedIn();
+      // Padhna: khud, admin, ya profile wala signed-in user.
+      // Sirf Auth account wala ghost (profile setup se pehle)
+      // saare users ki list/search nahi nikaal sakta. Sach:
+      // profile wale user ko search/photo/naam ke liye dusro ka
+      // public profile doc padhna zaroori hai, aur Firestore
+      // field-level read nahi deta — isliye public doc me sirf
+      // public fields rakhe jate hain (profileKeysOk), email/
+      // settings/blocked private state me hain.
+      allow read: if isAdmin() || isSelf(uid) || hasProfile();
       // Nayi profile: public doc me email BILKUL nahi; email private
       // state me hoga aur reservation usi transaction me hoga.
-      allow create: if isSelf(uid)
+      allow create: if isSelf(uid) && maintenanceOk()
         && request.resource.data.uid == uid
+        && request.resource.data.get('name', '') is string
+        && request.resource.data.get('name', '').size() >= 2
+        && request.resource.data.createdAt == request.time
+        && (request.resource.data.get('lastSeen', null) == null
+            || request.resource.data.get('lastSeen', null) is timestamp)
+        && request.resource.data.get('online', false) is bool
+        // Private profile par about/bio/cover/social links
+        // public doc me bilkul nahi (raw read leak band).
+        && (request.resource.data.get('privacy', {})
+              .get('profileVisibility', 'private') == 'public'
+            || (request.resource.data.get('about', '') == ''
+                && request.resource.data.get('bio', '') == ''
+                && request.resource.data.get('coverURL', '') == ''
+                && request.resource.data.get('coverPublicId', '') == ''
+                && request.resource.data.get('socialLinks', []).size() == 0))
         && request.resource.data.username is string
         && request.resource.data.username.matches('^[A-Za-z0-9_.]{3,20}$')
         && request.resource.data.usernameLower
@@ -471,13 +680,31 @@ service cloud.firestore {
         && !('emailLower' in request.resource.data)
         && existsAfter(/databases/$(database)/documents/users/$(uid)/private/state)
         && emailReserved(uid,
-             getAfter(/databases/$(database)/documents/users/$(uid)/private/state).data);
+             getAfter(/databases/$(database)/documents/users/$(uid)/private/state).data)
+        // Email/Google account par pehla email wahi hona chahiye
+        // jo Auth token me hai — dusre ka email likh kar uska
+        // reservation squat karna band. Username (synthetic)
+        // account par ye check nahi lag sakta, wahan email
+        // credential link hona client dekhta hai (residual).
+        && (!authEmailIsReal()
+            || getAfter(/databases/$(database)/documents/users/$(uid)/private/state)
+                 .data.get('emailLower', '') == authEmailLower());
       // Khud update: public profile me email naya jodna/badlana band
       // hai. Purana email waisa ka waisa reh sakta hai (purana app
       // version toote nahi) ya hataya ja sakta hai (migration scrub)
       // — naya email sirf private state me jayega.
       allow update: if isAdmin()
-        || (isSelf(uid)
+        || (isSelf(uid) && maintenanceOk()
+          // Banned/frozen user profile sajaa-badla nahi sakta —
+          // sirf presence, searchGrams self-heal aur legacy
+          // scrub (fields hatana) chalega.
+          && ((resource.data.get('banned', false) != true
+                && resource.data.get('frozen', false) != true)
+              || request.resource.data.diff(resource.data).affectedKeys()
+                   .hasOnly(['lastSeen', 'online', 'searchGrams',
+                     'settings', 'blocked', 'starredMessages',
+                     'chatPrefs', 'theme', 'email', 'emailLower',
+                     'emailAddedAt']))
           && request.resource.data.uid == uid
           && request.resource.data.username == resource.data.username
           && request.resource.data.usernameLower == resource.data.usernameLower
@@ -498,6 +725,14 @@ service cloud.firestore {
                        == resource.data.get('pinnedPostId', '')))
           && profileFieldsOk(request.resource.data)
           && profileKeysOk(request.resource.data)
+          // Pinned post apna hi hoga (dusre ki post pin karke
+          // profile par dikhana band).
+          && (request.resource.data.get('pinnedPostId', '')
+                == resource.data.get('pinnedPostId', '')
+              || request.resource.data.get('pinnedPostId', '') == ''
+              || (exists(/databases/$(database)/documents/posts/$(request.resource.data.pinnedPostId))
+                  && get(/databases/$(database)/documents/posts/$(request.resource.data.pinnedPostId))
+                       .data.authorId == uid))
           && (request.resource.data.get('privacy', null)
                 == resource.data.get('privacy', null)
               || profilePrivacyOk(request.resource.data))
@@ -509,11 +744,44 @@ service cloud.firestore {
               || !('email' in request.resource.data))
           && (request.resource.data.get('emailLower', '')
                 == resource.data.get('emailLower', '')
-              || !('emailLower' in request.resource.data)));
+              || !('emailLower' in request.resource.data))
+          // Public email scrub tabhi jab private state me asal
+          // email pakka ho — warna mandatory email hi gayab
+          // karke gate bypass hota.
+          && (('email' in request.resource.data)
+              || !('email' in resource.data)
+              || (existsAfter(/databases/$(database)/documents/users/$(uid)/private/state)
+                  && emailFormatOk(getAfter(/databases/$(database)/documents/users/$(uid)/private/state)
+                       .data.get('email', ''))))
+          // Private profile par naya about/bio/cover/social link
+          // public doc me nahi ghusega; purani value transition
+          // ke waqt waise-ki-waisi ya scrub hokar hat sakti hai.
+          && (request.resource.data.get('privacy', {})
+                .get('profileVisibility', 'private') == 'public'
+              || ((request.resource.data.get('about', '') == ''
+                    || request.resource.data.get('about', '')
+                         == resource.data.get('about', ''))
+                  && (request.resource.data.get('bio', '') == ''
+                    || request.resource.data.get('bio', '')
+                         == resource.data.get('bio', ''))
+                  && (request.resource.data.get('coverURL', '') == ''
+                    || request.resource.data.get('coverURL', '')
+                         == resource.data.get('coverURL', ''))
+                  && (request.resource.data.get('coverPublicId', '') == ''
+                    || request.resource.data.get('coverPublicId', '')
+                         == resource.data.get('coverPublicId', ''))
+                  && (request.resource.data.get('socialLinks', []).size() == 0
+                    || request.resource.data.get('socialLinks', [])
+                         == resource.data.get('socialLinks', [])))));
       // Khud account delete kar sakta hai (auth.js deleteOwnAccount
       // pehle reauth karta hai, phir saara data saaf karke profile
-      // hatata hai).
-      allow delete: if isAdmin() || isSelf(uid);
+      // hatata hai) — lekin BANNED/FROZEN user nahi: warna wo
+      // profile+username+email reservation delete karke usi
+      // username/email se fresh unbanned profile bana leta.
+      // Reservation bache rehte hain, isliye wahi pehchan dobara
+      // nahi milegi. Admin kabhi bhi delete kar sakta hai.
+      allow delete: if isAdmin()
+        || (isSelf(uid) && !isBanned() && !isFrozen());
 
       // Device sessions (3-device limit; admin exempt app level par).
       // Khud ki devices khud padh/bana/hata sakta hai, admin sab.
@@ -528,7 +796,7 @@ service cloud.firestore {
       match /devices/{deviceId} {
         allow read, delete: if isSelf(uid) || isAdmin();
         allow create: if isAdmin()
-          || (isSelf(uid)
+          || (isSelf(uid) && hasProfile()
             && request.resource.data.keys()
                  .hasOnly(['deviceId', 'label', 'firstSeen', 'lastSeen'])
             && strMax(request.resource.data.get('label', ''), 60)
@@ -539,7 +807,7 @@ service cloud.firestore {
             && (deviceId in ['slot1', 'slot2', 'slot3']
                 || (deviceId in ['slot4', 'slot5'] && isVerified())));
         allow update: if isAdmin()
-          || (isSelf(uid)
+          || (isSelf(uid) && hasProfile()
             && deviceId in ['slot1', 'slot2', 'slot3', 'slot4', 'slot5']
             && request.resource.data.keys()
                  .hasOnly(['deviceId', 'label', 'firstSeen', 'lastSeen'])
@@ -565,33 +833,67 @@ service cloud.firestore {
         // wale batch me jahan profile doc bhi ja raha ho.
         allow delete: if docId == 'state'
           && (isAdmin()
-              || (isSelf(uid)
+              || (isSelf(uid) && !isBanned() && !isFrozen()
                   && !existsAfter(/databases/$(database)/documents/users/$(uid))));
         // Email ho to sahi shape me ho: emailLower usi ka lowercase.
         // (Reservation signup/add-email transaction me enforce hota
         // hai; yahan shape check hai taaki settings-save na atke.)
         allow create:
           if docId == 'state' && (isSelf(uid) || isAdmin())
+          && maintenanceOk()
+          // Private state akele ghost nahi banayega — profile
+          // usi batch me ya pehle se hona chahiye.
+          && existsAfter(/databases/$(database)/documents/users/$(uid))
           && privateStateOk(request.resource.data)
           && (request.resource.data.get('email', '') == ''
               || (emailReserved(uid, request.resource.data)
-                  && request.resource.data.email is string
-                  && request.resource.data.email.size() > 3
-                  && request.resource.data.email.size() <= 254
                   && request.resource.data.get('emailLower', '')
-                       == request.resource.data.email.lower()));
+                       == request.resource.data.email.lower()
+                  // Pehla email claim Auth token se bandha
+                  // (email/Google account; synthetic chhod kar).
+                  && (isAdmin() || !authEmailIsReal()
+                      || request.resource.data.get('emailLower', '')
+                           == authEmailLower())));
         allow update:
           if docId == 'state' && (isSelf(uid) || isAdmin())
+          && maintenanceOk()
+          && existsAfter(/databases/$(database)/documents/users/$(uid))
           && privateStateOk(request.resource.data)
           && (isAdmin()
               || rateFieldsMonotonic(request.resource.data, resource.data))
+          // Mandatory email hataya/khaali nahi hoga — sirf naye
+          // reserved email se badla ja sakta hai.
+          && (isAdmin()
+              || resource.data.get('email', '') == ''
+              || request.resource.data.get('email', '') != '')
           && (request.resource.data.get('email', '') == ''
               || (emailReserved(uid, request.resource.data)
-                  && request.resource.data.email is string
-                  && request.resource.data.email.size() > 3
-                  && request.resource.data.email.size() <= 254
                   && request.resource.data.get('emailLower', '')
-                       == request.resource.data.email.lower()));
+                       == request.resource.data.email.lower()
+                  // Pehla claim (purana email khaali tha) Auth
+                  // token se bandha; email BADALNA isse bahar hai
+                  // kyunki verifyBeforeUpdateEmail ke baad Auth
+                  // email tab tak purana rehta hai jab tak link
+                  // na khule — wahan cooldown + reservation hai.
+                  && (isAdmin()
+                      || resource.data.get('email', '') != ''
+                      || !authEmailIsReal()
+                      || request.resource.data.get('emailLower', '')
+                           == authEmailLower())
+                  // Email badalna: banned/frozen nahi, nishan
+                  // server time par, aur 10 minute ka cooldown
+                  // (baar-baar badal kar email squat band).
+                  && (isAdmin()
+                      || request.resource.data.get('emailLower', '')
+                           == resource.data.get('emailLower', '')
+                      || resource.data.get('email', '') == ''
+                      || (!isBanned() && !isFrozen()
+                          && request.resource.data.get('emailAddedAt', null)
+                               == request.time
+                          && (resource.data.get('emailAddedAt', null) == null
+                              || resource.data.emailAddedAt
+                                   + duration.value(10, 'm')
+                                 <= request.time)))));
       }
 
       // Profile details (about/bio/cover/social links/pronouns):
@@ -602,17 +904,23 @@ service cloud.firestore {
       match /details/{docId} {
         allow read: if docId == 'profile'
           && (isSelf(uid) || isAdmin()
-              || (signedIn() && areFriends(request.auth.uid, uid))
-              || (signedIn()
+              || (hasProfile() && areFriends(request.auth.uid, uid)
+                  && !blockedEither(request.auth.uid, uid))
+              || (hasProfile()
                   && exists(/databases/$(database)/documents/users/$(uid))
                   && get(/databases/$(database)/documents/users/$(uid))
                        .data.get('privacy', {})
                        .get('profileVisibility', 'private') == 'public'));
         allow create, update: if docId == 'profile'
-          && (isSelf(uid) || isAdmin())
+          && (isAdmin()
+              || (isSelf(uid) && maintenanceOk()
+                  && !isBanned() && !isFrozen()
+                  && existsAfter(/databases/$(database)/documents/users/$(uid))))
           && detailsOk(request.resource.data);
         allow delete: if docId == 'profile'
-          && (isSelf(uid) || isAdmin());
+          && (isAdmin()
+              || (isSelf(uid)
+                  && !existsAfter(/databases/$(database)/documents/users/$(uid))));
       }
     }
 
@@ -656,14 +964,25 @@ service cloud.firestore {
         && request.resource.data.users.size() == 2
         && request.resource.data.keys().hasOnly(['users', 'createdAt'])
         && request.resource.data.createdAt == request.time
+        && request.resource.data.users[0]
+             < request.resource.data.users[1]
         && pairId == pairDocId(request.resource.data.users[0],
                                request.resource.data.users[1])
         && !blockedEither(request.resource.data.users[0],
                           request.resource.data.users[1])
+        && exists(/databases/$(database)/documents/users/$(
+             request.resource.data.users[0] == request.auth.uid
+               ? request.resource.data.users[1]
+               : request.resource.data.users[0]))
         && exists(/databases/$(database)/documents/friendRequests/$(
              (request.resource.data.users[0] == request.auth.uid
                ? request.resource.data.users[1]
-               : request.resource.data.users[0]) + '_' + request.auth.uid));
+               : request.resource.data.users[0]) + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/friendRequests/$(
+             (request.resource.data.users[0] == request.auth.uid
+               ? request.resource.data.users[1]
+               : request.resource.data.users[0]) + '_' + request.auth.uid))
+             .data.status == 'pending';
       allow delete: if isAdmin()
         || (signedIn() && request.auth.uid in resource.data.users);
       allow update: if isAdmin();
@@ -673,14 +992,21 @@ service cloud.firestore {
     // Code jaanne wala hi doc padh sakta hai (get); list sirf admin.
     // Code banana group admin (member) ka kaam hai.
     match /inviteCodes/{code} {
-      allow get: if signedIn();
+      // Code check sirf profile wale user ko — ghost Auth
+      // account code guess karke group naam/convId nahi
+      // nikaal sakta. Sach: reads par rate-limit rules se
+      // nahi lag sakta, asal suraksha code ki entropy hai.
+      allow get: if isAdmin() || hasProfile();
       allow list: if isAdmin();
       // Code sirf GROUP ADMIN bana sakta hai (aam member nahi),
       // expiry zyada se zyada 7 din, max-use 1..50, uses 0 se
       // shuru (audit #8). Code id 12-akshar ka hona chahiye taaki
       // guess karke group me ghusna mushkil rahe.
       allow create: if canCreate()
-        && code.size() >= 12
+        // Client crypto-random 12 akshar, 31-akshar alphabet
+        // (~59 bit) — wahi format pakka karo, chhota/guessable
+        // ya apna banaya aasan code nahi chalega.
+        && code.matches('^[A-HJ-KM-NP-Z2-9]{12}$')
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.keys().hasOnly(
              ['convId', 'groupName', 'createdBy', 'createdAt',
@@ -696,6 +1022,10 @@ service cloud.firestore {
         && request.resource.data.maxUses <= 50
         && request.resource.data.uses == 0
         && convData(request.resource.data.convId).type == 'group'
+        && request.resource.data.groupName
+             == convData(request.resource.data.convId).get('name', '')
+        && request.auth.uid
+             in convData(request.resource.data.convId).members
         && request.auth.uid
              in convData(request.resource.data.convId).admins;
       // Update: sirf join wale batch me uses +1 (conv me khud
@@ -711,13 +1041,95 @@ service cloud.firestore {
           && !(request.auth.uid
                  in convData(resource.data.convId).members)
           && existsAfter(/databases/$(database)/documents/conversations/$(resource.data.convId))
+          && getAfter(/databases/$(database)/documents/conversations/$(resource.data.convId))
+               .data.members.size() <= 256
           && request.auth.uid in getAfter(/databases/$(database)/documents/conversations/$(resource.data.convId)).data.members);
       allow delete: if isAdmin()
         || (signedIn() && resource.data.createdBy == request.auth.uid)
         || (signedIn()
             && exists(/databases/$(database)/documents/conversations/$(resource.data.convId))
             && request.auth.uid
+                 in convData(resource.data.convId).members
+            && request.auth.uid
                  in convData(resource.data.convId).admins);
+    }
+
+    // Conv preview (lastMessage*) sirf asal message wale batch
+    // jaisa badlega: lastSenderId khud, samay abhi ka, key jaani-
+    // pehchani, params bandhe hue. Aam message par rlMessageAt
+    // usi batch me set hona chahiye (700ms cooldown bhi), system
+    // preview par sysParams.name khud ka naam aur text exact
+    // template. Sach: message doc id conv me nahi likha jata,
+    // isliye batch me asal message hai ya nahi ye rules pakka
+    // nahi kar sakte — nakli preview zyada se zyada message
+    // wali raftaar se banega (client change report me hai).
+    function convPreviewOk(newData, oldData) {
+      let changed = newData.diff(oldData).affectedKeys()
+        .hasAny(['lastMessage', 'lastMessageKey', 'lastMessageParams',
+                 'lastMessageAt', 'lastSenderId']);
+      let key = newData.get('lastMessageKey', '');
+      let params = newData.get('lastMessageParams', {});
+      return !changed
+        || (newData.get('lastSenderId', '') == request.auth.uid
+            && newData.get('lastMessageAt', null) == request.time
+            && strMax(newData.get('lastMessage', ''), 500)
+            && params is map
+            && params.keys().hasOnly(
+                 ['name', 'member', 'members', 'question', 'fileName'])
+            && strMax(params.get('name', ''), 80)
+            && strMax(params.get('member', ''), 80)
+            && strMax(params.get('members', ''), 400)
+            && strMax(params.get('question', ''), 200)
+            && strMax(params.get('fileName', ''), 80)
+            && ((key in ['', 'Ek baar dekhne wali photo', 'Photo bheji',
+                         'Video bheji', 'Voice message',
+                         'Poll: {question}', 'File: {fileName}']
+                  && newData.get('lastMessage', '').size() <= 90
+                  && rateOk('rlMessageAt', 700))
+                || (key in ['{name} ne group banaya',
+                            '{name} group me jud gaya',
+                            '{name} ne {member} ko group se hataya',
+                            '{name} ne {members} ko add kiya']
+                    && params.get('name', '')
+                         == myProfile().get('name', ''))));
+    }
+    // Unread: keys sirf members ke, apna reset sirf 0 par, dusro
+    // ka unread sirf preview wale (message) update me badhega
+    // aur kisi ka unread hataya nahi jayega. Sach: map ke har
+    // value par loop nahi chalta, isliye +1 ki jagah bada number
+    // likhna rules se pakka nahi rukta (client change report me).
+    function convUnreadOk(newData, oldData) {
+      let newUnread = newData.get('unread', {});
+      let oldUnread = oldData.get('unread', {});
+      return newUnread is map
+        && newUnread.size() <= oldData.members.size()
+        && newUnread.keys().toSet()
+             .difference(oldData.members.toSet()).size() == 0
+        && (newUnread == oldUnread
+            || (newUnread.diff(oldUnread).affectedKeys()
+                  .hasOnly([request.auth.uid])
+                && newUnread.get(request.auth.uid, 0) == 0)
+            || (newData.get('lastSenderId', '') == request.auth.uid
+                && newData.get('lastMessageAt', null) == request.time
+                && !(request.auth.uid
+                       in newUnread.diff(oldUnread).affectedKeys())
+                && newUnread.diff(oldUnread).removedKeys().size() == 0));
+    }
+    // Pinned message asal message se bandha: id wala message is
+    // conv me hona chahiye aur senderId usi ka hona chahiye.
+    function convPinnedOk(convId, newData, oldData) {
+      let pin = newData.get('pinnedMessage', null);
+      return pin == oldData.get('pinnedMessage', null)
+        || pin == null
+        || (pin is map
+            && pin.keys().hasOnly(['id', 'text', 'textKey', 'senderId'])
+            && strMax(pin.get('id', ''), 60)
+            && pin.get('id', '') != ''
+            && strMax(pin.get('text', ''), 120)
+            && pin.get('textKey', '') in ['', 'Media message']
+            && exists(/databases/$(database)/documents/conversations/$(convId)/messages/$(pin.id))
+            && get(/databases/$(database)/documents/conversations/$(convId)/messages/$(pin.id))
+                 .data.senderId == pin.get('senderId', ''));
     }
 
     // ---- Conversations (DM + group) ----
@@ -728,16 +1140,48 @@ service cloud.firestore {
       // hai hi nahi — chat kabhi banti hi nahi thi. Khali doc ki
       // existence jaanne se koi data leak nahi hota.
       allow get: if isAdmin()
-        || (signedIn() && (resource == null
+        || (hasProfile() && (resource == null
             || request.auth.uid in resource.data.members));
       // list (chat list query: members array-contains uid): sirf member.
       allow list: if isAdmin()
-        || (signedIn() && request.auth.uid in resource.data.members);
+        || (hasProfile() && request.auth.uid in resource.data.members);
       allow create: if canCreate()
+        // Sirf jaane-pehchane fields — extra field me nakli
+        // pinned/unread/preview jaisi cheez ghusana band.
+        && request.resource.data.keys().hasOnly([
+             'type', 'members', 'admins', 'name', 'description',
+             'photoURL', 'mutedBy', 'createdBy', 'createdAt',
+             'lastMessage', 'lastMessageKey', 'lastMessageParams',
+             'lastMessageAt', 'unread', 'pinnedMessage',
+             'disappearAfterSec', 'retentionDays', 'inviteCode'])
         && request.auth.uid in request.resource.data.members
         && request.resource.data.members.size() >= 2
         && request.resource.data.members.size() <= 256
+        && request.resource.data.members.toSet().size()
+             == request.resource.data.members.size()
+        && request.resource.data.admins is list
         && request.resource.data.admins.size() <= 20
+        && request.resource.data.admins.toSet().size()
+             == request.resource.data.admins.size()
+        && request.resource.data.admins.toSet()
+             .difference(request.resource.data.members.toSet()).size() == 0
+        && request.resource.data.get('disappearAfterSec', 0)
+             in [0, 86400, 604800]
+        && request.resource.data.lastMessageAt == request.time
+        && !('lastSenderId' in request.resource.data)
+        && request.resource.data.get('lastMessageParams', {}).size() == 0
+        && (request.resource.data.type == 'group'
+              ? request.resource.data.get('name', '').size() >= 1
+                && request.resource.data.get('lastMessage', '')
+                     == 'Group ban gaya'
+                && request.resource.data.get('lastMessageKey', '')
+                     == 'Group ban gaya'
+              : request.resource.data.get('name', '') == ''
+                && request.resource.data.get('description', '') == ''
+                && request.resource.data.get('photoURL', '') == ''
+                && request.resource.data.admins.size() == 0
+                && request.resource.data.get('lastMessage', '') == ''
+                && request.resource.data.get('lastMessageKey', '') == '')
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.type in ['dm', 'group']
         && request.resource.data.createdAt == request.time
@@ -754,7 +1198,7 @@ service cloud.firestore {
         && (request.resource.data.type != 'group'
             || (request.resource.data.admins == [request.auth.uid]
                 && groupCreateConsent(request.resource.data.members)
-                && rateOk('rlGroupAt', 20000)))
+                && rateOk('rlGroupAt', 60000)))
         && request.resource.data.get('locked', false) == false
         // DM sirf doston ke beech: id dm_<uid1>_<uid2> (sorted) aur
         // friendships doc maujood ho. Bina dosti koi kisi ko DM
@@ -769,7 +1213,11 @@ service cloud.firestore {
                      request.resource.data.members[0] + '_'
                      + request.resource.data.members[1]))
                 && !blockedEither(request.resource.data.members[0],
-                                  request.resource.data.members[1])))
+                                  request.resource.data.members[1])
+                && exists(/databases/$(database)/documents/users/$(
+                     request.resource.data.members[0] == request.auth.uid
+                       ? request.resource.data.members[1]
+                       : request.resource.data.members[0]))))
         && retentionOk(request.resource.data);
       // Member update kar sakta hai (last message, unread, mute,
       // pin, group naam/members, disappearing timer...).
@@ -778,15 +1226,78 @@ service cloud.firestore {
       // chahiye jo isi conversation ke liye bana ho.
       allow update: if isAdmin()
         || (signedIn() && request.auth.uid in resource.data.members
+            // Banned/frozen/ghost/maintenance me sirf group
+            // chhodna chalega, aur wo bhi sirf members/admins/
+            // mutedBy badal kar — nikalte waqt naam/photo/
+            // retention/preview bigaadna (vandalism) band.
             && (canCreate()
-                || !(request.auth.uid in request.resource.data.members))
+                || (!(request.auth.uid in request.resource.data.members)
+                    && request.resource.data.diff(resource.data)
+                         .affectedKeys()
+                         .hasOnly(['members', 'admins', 'mutedBy'])))
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['members', 'admins', 'name', 'description',
+                   'photoURL', 'photoPublicId', 'mutedBy', 'unread',
+                   'pinnedMessage', 'lastMessage', 'lastMessageKey',
+                   'lastMessageParams', 'lastMessageAt', 'lastSenderId',
+                   'disappearAfterSec', 'retentionDays',
+                   'retentionChangedAt', 'inviteCode', 'lastJoinCode',
+                   'lastAddedUid', 'locked'])
+            && request.resource.data.createdAt == resource.data.createdAt
+            && convPreviewOk(request.resource.data, resource.data)
+            && convUnreadOk(request.resource.data, resource.data)
+            && convPinnedOk(convId, request.resource.data, resource.data)
+            && strMax(request.resource.data.get('photoPublicId', ''), 200)
+            // Group naam/description/photo sirf group admin
+            // badlega (UI bhi admin-only hai); DM me ye khaali
+            // hi rahenge. Retention/disappear group me admin,
+            // DM me dono me se koi bhi.
+            && (resource.data.type != 'group'
+                  ? (request.resource.data.get('name', '')
+                       == resource.data.get('name', '')
+                     && request.resource.data.get('description', '')
+                          == resource.data.get('description', '')
+                     && request.resource.data.get('photoURL', '')
+                          == resource.data.get('photoURL', '')
+                     && request.resource.data.get('photoPublicId', '')
+                          == resource.data.get('photoPublicId', ''))
+                  : ((request.resource.data.get('name', '')
+                        == resource.data.get('name', '')
+                      && request.resource.data.get('description', '')
+                           == resource.data.get('description', '')
+                      && request.resource.data.get('photoURL', '')
+                           == resource.data.get('photoURL', '')
+                      && request.resource.data.get('photoPublicId', '')
+                           == resource.data.get('photoPublicId', '')
+                      && request.resource.data.get('retentionDays', 7)
+                           == resource.data.get('retentionDays', 7))
+                     || request.auth.uid in resource.data.admins))
+            // Members/admins badle to saaf-suthre rahen: duplicate
+            // nahi, admin sirf member hi hoga, size cap.
+            && ((request.resource.data.members == resource.data.members
+                  && request.resource.data.admins == resource.data.admins)
+                || (request.resource.data.members.size() <= 256
+                    && request.resource.data.members.toSet().size()
+                         == request.resource.data.members.size()
+                    && request.resource.data.admins.size() <= 20
+                    && request.resource.data.admins.toSet().size()
+                         == request.resource.data.admins.size()
+                    && request.resource.data.admins.toSet()
+                         .difference(request.resource.data.members.toSet())
+                         .size() == 0))
+            && request.resource.data.get('mutedBy', []) is list
+            && request.resource.data.get('mutedBy', []).toSet().size()
+                 == request.resource.data.get('mutedBy', []).size()
+            && request.resource.data.get('mutedBy', []).toSet()
+                 .difference(resource.data.members.toSet())
+                 .size() == 0
             && retentionOk(request.resource.data)
             && request.resource.data.createdBy == resource.data.createdBy
             && request.resource.data.type == resource.data.type
             && strMax(request.resource.data.get('name', ''), 80)
             && strMax(request.resource.data.get('description', ''), 300)
             && mediaUrlOk(request.resource.data.get('photoURL', ''))
-            && strMax(request.resource.data.get('lastMessage', ''), 200)
+            && strMax(request.resource.data.get('lastMessage', ''), 500)
             && (request.resource.data.get('locked', false)
                   == resource.data.get('locked', false)
                 || request.auth.uid in resource.data.admins)
@@ -810,7 +1321,11 @@ service cloud.firestore {
                     && areFriends(request.auth.uid,
                                   request.resource.data.lastAddedUid)
                     && !blockedEither(request.auth.uid,
-                                      request.resource.data.lastAddedUid))
+                                      request.resource.data.lastAddedUid)
+                    && exists(/databases/$(database)/documents/users/$(request.resource.data.lastAddedUid))
+                    && resource.data.members.toSet()
+                         .difference(request.resource.data.members.toSet())
+                         .size() == 0)
                 // Member hatana group admin ka kaam (jodna upar).
                 || (resource.data.type == 'group'
                     && request.auth.uid in resource.data.admins
@@ -851,6 +1366,13 @@ service cloud.firestore {
                 || request.auth.uid in resource.data.admins)
             && request.resource.data.get('lastJoinCode', '')
                  == resource.data.get('lastJoinCode', '')
+            && (request.resource.data.get('lastAddedUid', '')
+                  == resource.data.get('lastAddedUid', '')
+                || (request.auth.uid in resource.data.admins
+                    && request.resource.data.get('lastAddedUid', '')
+                         in request.resource.data.members
+                    && !(request.resource.data.get('lastAddedUid', '')
+                           in resource.data.members)))
             // mutedBy me sirf apna naam jod/hata sakte ho.
             && request.resource.data.get('mutedBy', []).toSet()
                  .difference(resource.data.get('mutedBy', []).toSet())
@@ -873,10 +1395,12 @@ service cloud.firestore {
                   == resource.data.get('retentionDays', 7)
                 || request.resource.data.get('retentionChangedAt', null)
                      == request.time)
-            && request.resource.data.get('disappearAfterSec', 0) is number
-            && request.resource.data.get('disappearAfterSec', 0) >= 0
+            && (request.resource.data.get('retentionChangedAt', null)
+                  == resource.data.get('retentionChangedAt', null)
+                || request.resource.data.get('retentionDays', 7)
+                     != resource.data.get('retentionDays', 7))
             && request.resource.data.get('disappearAfterSec', 0)
-                 <= 15 * 24 * 3600)
+                 in [0, 86400, 604800])
         || (canCreate()
           && resource.data.type == 'group'
           && !(request.auth.uid in resource.data.members)
@@ -898,10 +1422,19 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.lastJoinCode))
           && getAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.lastJoinCode)).data.uses
                == get(/databases/$(database)/documents/inviteCodes/$(request.resource.data.lastJoinCode)).data.uses + 1
-          && rateOk('rlJoinAt', 10000));
+          && request.resource.data.members.size() <= 256
+          && rateOk('rlJoinAt', 30000));
+      // Group delete sirf member group-admin (non-member admin
+      // flag se delete band); DM conv member delete nahi karega.
       allow delete: if isAdmin()
-        || (signedIn() && request.auth.uid in resource.data.admins);
+        || (signedIn() && resource.data.type == 'group'
+            && request.auth.uid in resource.data.members
+            && request.auth.uid in resource.data.admins);
 
+      // Poll option caps (list par loop nahi, index check).
+      function pollOptionOk(options, i) {
+        return options.size() <= i || strMax(options[i], 80);
+      }
       match /messages/{messageId} {
         // Expired (retention/disappearing) message padhna band
         // (audit #7) — sirf sender/admin (cleanup ke liye). Dhyaan:
@@ -909,7 +1442,7 @@ service cloud.firestore {
         // warna query me expired doc aate hi poori query rukegi
         // (rules filter nahi hote).
         allow read: if isAdmin()
-          || (isMember(convId)
+          || (hasProfile() && isMember(convId)
               && (resource.data.senderId == request.auth.uid
                   || !messageExpired(convId, messageId, resource.data)));
         allow create: if canCreate() && isMember(convId)
@@ -951,25 +1484,112 @@ service cloud.firestore {
                request.resource.data.get('type', 'text'))
           && request.resource.data.createdAt == request.time
           && request.resource.data.get('reactions', {}).size() == 0
-          && request.resource.data.get('readBy', []).hasOnly([request.auth.uid])
+          && request.resource.data.get('readBy', [])
+               == [request.auth.uid]
+          && request.resource.data.get('edited', false) == false
+          && request.resource.data.get('forwarded', false) is bool
+          && request.resource.data.get('viewOnce', false) is bool
+          && (request.resource.data.get('viewOnce', false) == false
+              || request.resource.data.get('type', 'text')
+                   in ['photo', 'video'])
+          && strMax(request.resource.data.get('mediaResourceType', ''), 20)
+          && strMax(request.resource.data.get('mediaFormat', ''), 20)
+          // Type/media mel: media type par mediaUrl zaroori,
+          // text/poll/system par media khaali. Khaali message
+          // (na text, na media, na poll) band.
+          && (request.resource.data.get('type', 'text')
+                in ['photo', 'video', 'voice', 'file']
+                ? request.resource.data.get('mediaUrl', '') != ''
+                : request.resource.data.get('mediaUrl', '') == '')
+          && (request.resource.data.get('text', '').size() > 0
+              || request.resource.data.get('mediaUrl', '') != ''
+              || request.resource.data.get('type', 'text') == 'poll')
+          // Reply quote asal message se bandha: id wala message
+          // is conv me ho aur senderId usi ka ho.
+          && (request.resource.data.get('replyTo', null) == null
+              || (request.resource.data.replyTo is map
+                  && request.resource.data.replyTo.keys()
+                       .hasOnly(['id', 'senderId', 'text', 'textKey'])
+                  && strMax(request.resource.data.replyTo.get('id', ''), 60)
+                  && request.resource.data.replyTo.get('id', '') != ''
+                  && strMax(request.resource.data.replyTo.get('text', ''), 120)
+                  && strMax(request.resource.data.replyTo.get('textKey', ''), 60)
+                  && exists(/databases/$(database)/documents/conversations/$(convId)/messages/$(request.resource.data.replyTo.id))
+                  && get(/databases/$(database)/documents/conversations/$(convId)/messages/$(request.resource.data.replyTo.id))
+                       .data.senderId
+                     == request.resource.data.replyTo.get('senderId', '')))
           && request.resource.data.get('readAt', {}).keys()
                .hasOnly([request.auth.uid])
           && request.resource.data.get('viewedBy', []).size() == 0
           && request.resource.data.get('deletedFor', []).size() == 0
           && request.resource.data.get('keepForever', false) == false
           && request.resource.data.get('deletedEveryone', false) == false
-          && (request.resource.data.get('type', 'text') != 'system'
-              || (request.resource.data.get('sysParams', {}).get('name', '')
-                    == myProfile().get('name', '')
-                  && request.resource.data.get('sysKey', '') in [
-                   '{name} ne group banaya', '{name} group me jud gaya',
-                   '{name} ne {member} ko group se hataya',
-                   '{name} ab admin hai', '{name} ne {members} ko add kiya']))
-          && (request.resource.data.get('poll', null) == null
-              || (request.resource.data.poll.get('votes', {}).size() == 0
+          // Fake system message band: sysKey sirf system type
+          // par, system sirf group me, sysParams bandha hua aur
+          // text exact template se bana hua. Aam message par
+          // sysKey laga kar system jaisa dikhana bhi band.
+          // Sach: asal event (add/remove/join) usi batch me hua
+          // ya nahi, ye message id/event link ke bina rules
+          // pakka nahi kar sakte, aur system par rate-limit ke
+          // liye client ko rlSystemAt bhejna hoga (report).
+          && (request.resource.data.get('type', 'text') == 'system'
+              ? (convData(convId).type == 'group'
+                  && request.resource.data.get('sysParams', {}) is map
+                  && request.resource.data.get('sysParams', {}).keys()
+                       .hasOnly(['name', 'member', 'members'])
+                  && request.resource.data.get('sysParams', {})
+                       .get('name', '') == myProfile().get('name', '')
+                  && strMax(request.resource.data.get('sysParams', {})
+                       .get('member', ''), 80)
+                  && strMax(request.resource.data.get('sysParams', {})
+                       .get('members', ''), 400)
+                  && request.resource.data.get('poll', null) == null
+                  && request.resource.data.get('replyTo', null) == null
+                  && request.resource.data.get('viewOnce', false) == false
+                  && request.resource.data.get('forwarded', false) == false
+                  && ((request.resource.data.get('sysKey', '')
+                         == '{name} ne group banaya'
+                       && request.resource.data.text
+                            == myProfile().get('name', '')
+                               + ' ne group banaya')
+                      || (request.resource.data.get('sysKey', '')
+                            == '{name} group me jud gaya'
+                          && request.resource.data.text
+                               == myProfile().get('name', '')
+                                  + ' group me jud gaya')
+                      || (request.resource.data.get('sysKey', '')
+                            == '{name} ne {member} ko group se hataya'
+                          && request.resource.data.text
+                               == myProfile().get('name', '') + ' ne '
+                                  + request.resource.data.sysParams
+                                      .get('member', '')
+                                  + ' ko group se hataya')
+                      || (request.resource.data.get('sysKey', '')
+                            == '{name} ne {members} ko add kiya'
+                          && request.resource.data.text
+                               == myProfile().get('name', '') + ' ne '
+                                  + request.resource.data.sysParams
+                                      .get('members', '')
+                                  + ' ko add kiya')))
+              : (request.resource.data.get('sysKey', '') == ''
+                  && request.resource.data.get('sysParams', {}).size() == 0))
+          && (request.resource.data.get('type', 'text') == 'poll'
+              ? (request.resource.data.get('poll', null) != null
+                  && request.resource.data.poll.keys()
+                       .hasOnly(['question', 'options', 'votes'])
+                  && request.resource.data.poll.get('votes', {}).size() == 0
+                  && request.resource.data.poll.options is list
                   && request.resource.data.poll.options.size() >= 2
                   && request.resource.data.poll.options.size() <= 6
-                  && strMax(request.resource.data.poll.get('question', ''), 200)));
+                  && pollOptionOk(request.resource.data.poll.options, 0)
+                  && pollOptionOk(request.resource.data.poll.options, 1)
+                  && pollOptionOk(request.resource.data.poll.options, 2)
+                  && pollOptionOk(request.resource.data.poll.options, 3)
+                  && pollOptionOk(request.resource.data.poll.options, 4)
+                  && pollOptionOk(request.resource.data.poll.options, 5)
+                  && strMax(request.resource.data.poll.get('question', ''), 200)
+                  && request.resource.data.poll.get('question', '').size() > 0)
+              : request.resource.data.get('poll', null) == null);
         // Edit/delete-everyone sirf bhejne wala (ya admin);
         // read-tick, reaction, poll vote, view-once dekha mark,
         // delete-for-me koi bhi member kar sakta hai (text nahi
@@ -982,6 +1602,22 @@ service cloud.firestore {
         // deletedEveryone ho gaya to wapas zinda bhi nahi hoga.
         allow update: if isAdmin()
           || (isMember(convId)
+            // Banned/frozen/ghost/maintenance: reaction, poll
+            // vote, view-once mark, edit, pin/star sab band —
+            // sirf apna deletedFor/read nishan chalega.
+            && (canCreate()
+                || request.resource.data.diff(resource.data).affectedKeys()
+                     .hasOnly(['deletedFor', 'readBy', 'readAt']))
+            && request.resource.data.get('reactions', {}).size() <= 256
+            && request.resource.data.get('readBy', []).size() <= 256
+            && request.resource.data.get('readBy', []).toSet().size()
+                 == request.resource.data.get('readBy', []).size()
+            && request.resource.data.get('viewedBy', []).size() <= 256
+            && request.resource.data.get('viewedBy', []).toSet().size()
+                 == request.resource.data.get('viewedBy', []).size()
+            && request.resource.data.get('deletedFor', []).size() <= 256
+            && request.resource.data.get('deletedFor', []).toSet().size()
+                 == request.resource.data.get('deletedFor', []).size()
             && request.resource.data.senderId == resource.data.senderId
             && request.resource.data.type == resource.data.type
             && request.resource.data.createdAt == resource.data.createdAt
@@ -1046,10 +1682,7 @@ service cloud.firestore {
                     && request.resource.data.get('poll', null) == null))
             // keepForever sirf lag sakta hai, hat nahi sakta —
             // kisi ke star/pin ko sender retention se nahi gira sakta.
-            && (request.resource.data.get('keepForever', false)
-                  == resource.data.get('keepForever', false)
-                || (resource.data.get('keepForever', false) == false
-                    && request.resource.data.get('keepForever', false) == true))
+            && request.resource.data.get('keepForever', false) is bool
             && (resource.data.senderId == request.auth.uid
                 ? (canCreate()
                     || request.resource.data.diff(resource.data).affectedKeys()
@@ -1106,11 +1739,21 @@ service cloud.firestore {
       }
 
       match /typing/{uid} {
-        allow read: if isAdmin() || isMember(convId);
-        allow create, update: if isSelf(uid) && isMember(convId)
+        allow read: if isAdmin()
+          || (hasProfile() && isMember(convId));
+        // Typing sirf canCreate user ko (banned/frozen/ghost
+        // band), aur update par 2 second cooldown — client
+        // 4 second par bhejta hai, isliye normal typing nahi
+        // rukegi, write-spam rukega.
+        allow create: if isSelf(uid) && isMember(convId) && canCreate()
           && request.resource.data.keys().hasOnly(['uid', 'at'])
           && request.resource.data.uid == uid
           && request.resource.data.at == request.time;
+        allow update: if isSelf(uid) && isMember(convId) && canCreate()
+          && request.resource.data.keys().hasOnly(['uid', 'at'])
+          && request.resource.data.uid == uid
+          && request.resource.data.at == request.time
+          && resource.data.at + duration.value(2, 's') <= request.time;
         allow delete: if isSelf(uid) && isMember(convId);
       }
     }
@@ -1124,7 +1767,7 @@ service cloud.firestore {
       // uid wali query (apni posts / hafta limit ginti) ko bhi
       // rules se pass karata hai, warna Firestore poori query ko
       // permission-denied de deta tha.
-      return signedIn()
+      return hasProfile()
         && (data.authorId == request.auth.uid
             || data.get('visibility', 'friends') == 'public'
             || request.auth.uid in data.audience);
@@ -1133,7 +1776,12 @@ service cloud.firestore {
       allow read: if isAdmin() || postReadable(resource.data);
       allow create: if canCreate()
         && request.resource.data.authorId == request.auth.uid
-        && request.auth.uid in request.resource.data.audience
+        && audienceOk(request.resource.data)
+        && (request.resource.data.get('mediaType', 'text') == 'text'
+              ? request.resource.data.get('mediaUrl', '') == ''
+              : request.resource.data.get('mediaUrl', '') != '')
+        && (request.resource.data.get('text', '').size() > 0
+            || request.resource.data.get('mediaUrl', '') != '')
         && request.resource.data.get('visibility', 'friends')
              in ['public', 'friends']
         && request.resource.data.get('download', 'friends')
@@ -1149,17 +1797,17 @@ service cloud.firestore {
              in ['text', 'photo', 'video']
         && fileSizeOk(request.resource.data,
              request.resource.data.get('mediaType', 'text'))
-        && request.resource.data.audience.size() <= 500
+        && request.resource.data.get('likes', []) is list
         && request.resource.data.get('likes', []).size() == 0
         && request.resource.data.get('commentCount', 0) == 0
         && request.resource.data.keys().hasOnly([
              'authorId', 'text', 'mediaUrl', 'mediaType',
              'mediaPublicId', 'fileName', 'fileSize', 'audience',
              'visibility', 'download', 'hideCounts', 'likes',
-             'commentCount', 'createdAt', 'featured', 'adminPinned'])
+             'commentCount', 'createdAt', 'featured', 'adminPinned', 'duration'])
         && strMax(request.resource.data.get('fileName', ''), 200)
         && strMax(request.resource.data.get('mediaPublicId', ''), 200)
-        && rateOk('rlPostAt', 20000)
+        && rateOk('rlPostAt', 60000)
         && request.resource.data.createdAt == request.time;
       // Author apni post badal sakta hai: text, visibility,
       // download permission (sirf allowed values me) AUR audience
@@ -1176,6 +1824,18 @@ service cloud.firestore {
       // me use bhi wahi permission lagti hai.
       allow update: if isAdmin()
         || (canCreate() && resource.data.authorId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['text', 'edited', 'visibility', 'audience',
+                   'download', 'hideCounts', 'featured', 'featuredAt'])
+            && (request.resource.data.get('featuredAt', null)
+                  == resource.data.get('featuredAt', null)
+                || (request.resource.data.get('featured', false) == true
+                    && request.resource.data.get('featuredAt', null)
+                         is timestamp
+                    && request.resource.data.featuredAt
+                         <= request.time + duration.value(1, 'h')
+                    && request.resource.data.featuredAt
+                         + duration.value(1, 'h') >= request.time))
             && request.resource.data.authorId == resource.data.authorId
             && request.resource.data.get('likes', [])
                  == resource.data.get('likes', [])
@@ -1190,7 +1850,7 @@ service cloud.firestore {
             // chahiye; audience chhui hi na ho (sirf download/text
             // badla ho) to purani audience jaisi hai waisi chalegi.
             && (request.resource.data.audience == resource.data.get('audience', [])
-                || request.auth.uid in request.resource.data.audience)
+                || audienceOk(request.resource.data))
             && request.resource.data.mediaUrl == resource.data.mediaUrl
             && strMax(request.resource.data.get('text', ''), 2000)
             && request.resource.data.get('visibility', 'friends')
@@ -1220,8 +1880,13 @@ service cloud.firestore {
                <= resource.data.likes.size() + 1
           && (!(request.auth.uid in request.resource.data.likes)
               || (canCreate()
-                  && !blockedListHas(resource.data.authorId,
-                                     request.auth.uid))))
+                  && !blockedEither(resource.data.authorId,
+                                     request.auth.uid)
+                  && (resource.data.get('visibility', 'friends')
+                        == 'public'
+                      || resource.data.authorId == request.auth.uid
+                      || areFriends(resource.data.authorId,
+                                    request.auth.uid)))))
         // commentCount +1 sirf usi batch me jisme asal comment
         // bana ho (audit #6): lastCommentActionId wahi comment,
         // author main, createdAt isi request ka samay.
@@ -1260,7 +1925,17 @@ service cloud.firestore {
       match /comments/{commentId} {
         // Comments parent post jaisi hi visibility rakhte hain.
         allow read: if isAdmin()
-          || postReadable(get(/databases/$(database)/documents/posts/$(postId)).data);
+          || (postReadable(get(/databases/$(database)/documents/posts/$(postId)).data)
+              && (get(/databases/$(database)/documents/posts/$(postId)).data.authorId
+                    == request.auth.uid
+                  || (!blockedEither(
+                        get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
+                        request.auth.uid)
+                      && (get(/databases/$(database)/documents/posts/$(postId)).data
+                            .get('visibility', 'friends') == 'public'
+                          || areFriends(
+                               get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
+                               request.auth.uid)))));
         allow create: if canCreate()
           && request.resource.data.authorId == request.auth.uid
           && request.resource.data.createdAt == request.time
@@ -1270,11 +1945,19 @@ service cloud.firestore {
           && request.resource.data.text.size() > 0
           && strMax(request.resource.data.text, 1000)
           && (request.resource.data.get('parentId', null) == null
-              || strMax(request.resource.data.parentId, 60))
+              || (strMax(request.resource.data.parentId, 60)
+                  && exists(/databases/$(database)/documents/posts/$(postId)/comments/$(request.resource.data.parentId))))
           && postReadable(get(/databases/$(database)/documents/posts/$(postId)).data)
-          && !blockedListHas(
+          && !blockedEither(
                get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
                request.auth.uid)
+          && (get(/databases/$(database)/documents/posts/$(postId)).data
+                .get('visibility', 'friends') == 'public'
+              || get(/databases/$(database)/documents/posts/$(postId)).data.authorId
+                   == request.auth.uid
+              || areFriends(
+                   get(/databases/$(database)/documents/posts/$(postId)).data.authorId,
+                   request.auth.uid))
           && rateOk('rlCommentAt', 3000);
         // Comment delete: comment author, POST author (apni post
         // par gande comment hata sakta hai, audit #23), ya admin.
@@ -1296,7 +1979,7 @@ service cloud.firestore {
       return data.get('visibility', 'friends');
     }
     function storyReadable(data) {
-      return signedIn()
+      return hasProfile()
         && (storyVisibility(data) == 'public'
             || request.auth.uid == data.authorId
             || (storyVisibility(data) == 'friends'
@@ -1320,7 +2003,12 @@ service cloud.firestore {
                 || !storyExpired(resource.data)));
       allow create: if canCreate()
         && request.resource.data.authorId == request.auth.uid
-        && request.auth.uid in request.resource.data.audience
+        && audienceOk(request.resource.data)
+        && (request.resource.data.get('mediaType', 'text') == 'text'
+              ? request.resource.data.get('mediaUrl', '') == ''
+              : request.resource.data.get('mediaUrl', '') != '')
+        && (request.resource.data.get('text', '').size() > 0
+            || request.resource.data.get('mediaUrl', '') != '')
         && storyVisibility(request.resource.data)
              in ['public', 'friends', 'private']
         && request.resource.data.get('download', 'friends')
@@ -1338,12 +2026,14 @@ service cloud.firestore {
         && request.resource.data.get('fileSize', 0)
              <= (request.resource.data.get('mediaType', 'text') == 'video'
                    ? 26214400 : 15728640)
+        && request.resource.data.get('duration', 0) is number
+        && request.resource.data.get('duration', 0) >= 0
         && request.resource.data.get('duration', 0) <= (isVerified() ? 30.5 : 10.5)
         && request.resource.data.get('featured', false) == false
         // Expiry 24 ghante se zyada aage nahi (1 ghante ki chhoot
         // ghadi ke farak ke liye) — story hamesha ke liye nahi.
         && request.resource.data.createdAt == request.time
-        && request.resource.data.audience.size() <= 500
+        && request.resource.data.get('viewers', []) is list
         && request.resource.data.get('viewers', []).size() == 0
         && request.resource.data.keys().hasOnly([
              'authorId', 'text', 'mediaUrl', 'mediaType',
@@ -1352,8 +2042,9 @@ service cloud.firestore {
              'createdAt', 'expiresAt', 'featured'])
         && strMax(request.resource.data.get('fileName', ''), 200)
         && strMax(request.resource.data.get('mediaPublicId', ''), 200)
-        && rateOk('rlStoryAt', 20000)
+        && rateOk('rlStoryAt', 60000)
         && (request.resource.data.get('expiresAt', null) != null
+            && request.resource.data.expiresAt > request.time
             && request.resource.data.expiresAt
                  <= request.time
                     + duration.value(isVerified() ? 49 : 25, 'h'));
@@ -1363,6 +2054,11 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (canCreate()
           && resource.data.authorId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['visibility', 'audience', 'download'])
+          && (request.resource.data.audience
+                == resource.data.get('audience', [])
+              || audienceOk(request.resource.data))
           && request.resource.data.authorId == resource.data.authorId
           && request.resource.data.get('mediaUrl', '')
                == resource.data.get('mediaUrl', '')
@@ -1386,9 +2082,16 @@ service cloud.firestore {
               || request.resource.data.audience.size() == 1)
           && request.resource.data.get('featured', false)
                == resource.data.get('featured', false))
-        || (storyReadable(resource.data)
+        || (canCreate()
+          && storyReadable(resource.data)
           && !storyExpired(resource.data)
-          && !blockedListHas(resource.data.authorId, request.auth.uid)
+          && !blockedEither(resource.data.authorId, request.auth.uid)
+          && (storyVisibility(resource.data) == 'public'
+              || resource.data.authorId == request.auth.uid
+              || areFriends(resource.data.authorId, request.auth.uid))
+          && request.resource.data.viewers.size() <= 500
+          && request.resource.data.viewers.toSet().size()
+               == request.resource.data.viewers.size()
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['viewers'])
           && request.resource.data.viewers.hasAll(resource.data.viewers)
@@ -1401,7 +2104,7 @@ service cloud.firestore {
       // database khaali rahe aur backend halka rahe.
       allow delete: if isAdmin()
         || (signedIn() && resource.data.authorId == request.auth.uid)
-        || (signedIn() && storyExpired(resource.data));
+        || (hasProfile() && storyExpired(resource.data));
     }
 
     // ---- Notifications ----
@@ -1413,60 +2116,97 @@ service cloud.firestore {
     function notifEventOk(data) {
       let me = request.auth.uid;
       let name = myProfile().get('name', '');
-      return (data.type == 'admin' && isAdmin())
-        || (data.type == 'friend_request'
+      let refId = data.get('refId', '');
+      // Har type asal event se bandha aur waqt ki seema ke
+      // andar — purane event ka naam lekar baar-baar nakli
+      // notification spam band. Sach: like par waqt ka nishan
+      // post me nahi hai, isliye like/unlike karke dohraana
+      // rules se pakka nahi rukta (client change report me).
+      return (data.type == 'admin' && isAdmin()
+            && data.title == 'YARI' && refId == '')
+        || (data.type == 'friend_request' && refId == ''
             && data.title == 'Nayi friend request'
             && data.body == name + ' (@' + myProfile().get('username', '')
                  + ') ne aapko friend request bheji hai.'
-            && exists(/databases/$(database)/documents/friendRequests/$(me + '_' + data.to)))
-        || (data.type == 'friend_accept'
+            && exists(/databases/$(database)/documents/friendRequests/$(me + '_' + data.to))
+            && get(/databases/$(database)/documents/friendRequests/$(me + '_' + data.to))
+                 .data.createdAt + duration.value(2, 'm') > request.time)
+        || (data.type == 'friend_accept' && refId == ''
             && data.title == 'Request accept ho gayi'
             && data.body == name
                  + ' ne aapki friend request accept kar li. Ab chat kar sakte ho!'
-            && areFriends(me, data.to))
+            && areFriends(me, data.to)
+            && get(/databases/$(database)/documents/friendships/$(pairDocId(me, data.to)))
+                 .data.get('createdAt', null) != null
+            && get(/databases/$(database)/documents/friendships/$(pairDocId(me, data.to)))
+                 .data.createdAt + duration.value(2, 'm') > request.time)
         || (data.type == 'message'
-            && exists(/databases/$(database)/documents/conversations/$(data.refId))
-            && me in convData(data.refId).members
-            && data.to in convData(data.refId).members
-            && convData(data.refId).get('lastSenderId', '') == me
-            && convData(data.refId).get('lastMessageAt', null) != null
-            && convData(data.refId).lastMessageAt
-                 + duration.value(5, 'm') > request.time
-            && data.body == convData(data.refId).get('lastMessage', '')
-            && data.title == (convData(data.refId).type == 'group'
-                 ? convData(data.refId).get('name', '') + ' me naya message'
+            && exists(/databases/$(database)/documents/conversations/$(refId))
+            && me in convData(refId).members
+            && data.to in convData(refId).members
+            && !(data.to in convData(refId).get('mutedBy', []))
+            && convData(refId).get('lastSenderId', '') == me
+            && convData(refId).get('lastMessageAt', null) != null
+            && convData(refId).lastMessageAt
+                 + duration.value(2, 'm') > request.time
+            && data.body == convData(refId).get('lastMessage', '')
+            && data.title == (convData(refId).type == 'group'
+                 ? convData(refId).get('name', '') + ' me naya message'
                  : name + ' ka message'))
         || (data.type == 'group'
-            && exists(/databases/$(database)/documents/conversations/$(data.refId))
-            && convData(data.refId).type == 'group'
-            && me in convData(data.refId).members
-            && data.to in convData(data.refId).members
+            && exists(/databases/$(database)/documents/conversations/$(refId))
+            && convData(refId).type == 'group'
+            && me in convData(refId).members
+            && me in convData(refId).admins
+            && data.to in convData(refId).members
+            && convData(refId).get('lastMessageAt', null) != null
+            && convData(refId).lastMessageAt
+                 + duration.value(2, 'm') > request.time
             && data.title in ['Naye group me add hue', 'Group me add hue']
             && data.body == name + ' ne aapko "'
-                 + convData(data.refId).get('name', '')
+                 + convData(refId).get('name', '')
                  + '" group me add kiya.')
         || (data.type == 'like'
-            && exists(/databases/$(database)/documents/posts/$(data.refId))
-            && get(/databases/$(database)/documents/posts/$(data.refId)).data.authorId
+            && exists(/databases/$(database)/documents/posts/$(refId))
+            && get(/databases/$(database)/documents/posts/$(refId)).data.authorId
                  == data.to
-            && me in get(/databases/$(database)/documents/posts/$(data.refId)).data.get('likes', [])
+            && me in get(/databases/$(database)/documents/posts/$(refId)).data.get('likes', [])
             && data.title == 'Post pasand aayi'
             && data.body == name + ' ko aapki post pasand aayi.')
         || (data.type == 'comment'
-            && exists(/databases/$(database)/documents/posts/$(data.refId))
-            && get(/databases/$(database)/documents/posts/$(data.refId)).data.authorId
+            && exists(/databases/$(database)/documents/posts/$(refId))
+            && get(/databases/$(database)/documents/posts/$(refId)).data.authorId
                  == data.to
-            && postReadable(get(/databases/$(database)/documents/posts/$(data.refId)).data)
+            && postReadable(get(/databases/$(database)/documents/posts/$(refId)).data)
             && data.title == 'Post par comment'
             && data.body.split(': ')[0] == name
-            && data.body.size() > name.size() + 2);
+            && data.body.size() > name.size() + 2
+            && data.body.size() <= name.size() + 82
+            // Asal comment: post ka lastCommentActionId wala
+            // comment mera ho aur abhi-abhi bana ho. Bina comment
+            // kiye "comment aaya" wali nakli notification band.
+            && get(/databases/$(database)/documents/posts/$(refId)).data
+                 .get('lastCommentActionId', '') != ''
+            && exists(/databases/$(database)/documents/posts/$(refId)/comments/$(get(/databases/$(database)/documents/posts/$(refId)).data.lastCommentActionId))
+            && get(/databases/$(database)/documents/posts/$(refId)/comments/$(get(/databases/$(database)/documents/posts/$(refId)).data.lastCommentActionId))
+                 .data.authorId == me
+            && get(/databases/$(database)/documents/posts/$(refId)/comments/$(get(/databases/$(database)/documents/posts/$(refId)).data.lastCommentActionId))
+                 .data.createdAt + duration.value(2, 'm') > request.time);
     }
     match /notifications/{notifId} {
       allow read: if isAdmin()
         || (signedIn() && resource.data.to == request.auth.uid);
       allow create: if canCreate()
-        && request.resource.data.actorId == request.auth.uid
+        // Admin notification par actorId "admin" chalega taaki
+        // asal admin uid recipient ko leak na ho (client ko
+        // actorId "admin" bhejna hoga — report dekho; tab tak
+        // purana uid wala tareeka bhi chalega).
+        && (request.resource.data.actorId == request.auth.uid
+            || (request.resource.data.get('type', '') == 'admin'
+                && isAdmin()
+                && request.resource.data.actorId == 'admin'))
         && request.resource.data.to != request.auth.uid
+        && exists(/databases/$(database)/documents/users/$(request.resource.data.to))
         && request.resource.data.keys().hasOnly(
              ['to', 'actorId', 'type', 'title', 'body', 'refId',
               'read', 'createdAt'])
@@ -1478,7 +2218,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.read == false
         && (request.resource.data.type == 'admin'
-            || !blockedListHas(request.resource.data.to, request.auth.uid))
+            || !blockedEither(request.resource.data.to, request.auth.uid))
         && notifEventOk(request.resource.data);
       allow update: if isAdmin()
         || (signedIn() && resource.data.to == request.auth.uid
@@ -1503,14 +2243,84 @@ service cloud.firestore {
               'status', 'createdAt'])
         && strMax(request.resource.data.get('convId', ''), 120)
         && strMax(request.resource.data.get('targetAuthorId', ''), 60)
-        && rateOk('rlReportAt', 30000)
+        && rateOk('rlReportAt', 60000)
         && strMax(request.resource.data.get('preview', ''), 300)
         && strMax(request.resource.data.get('note', ''), 500)
         && strMax(request.resource.data.get('reason', ''), 80)
         && request.resource.data.get('targetType', '')
              in ['post', 'story', 'message', 'user']
+        && request.resource.data.get('reason', '') in [
+             'Galat / bura content', 'Spam', 'Pareshan kar raha hai',
+             'Fake / dhokha', 'Kuch aur']
         && request.resource.data.createdAt == request.time
-        && strMax(request.resource.data.get('targetId', ''), 120);
+        && strMax(request.resource.data.get('targetId', ''), 120)
+        && request.resource.data.get('targetId', '') != ''
+        // Fake report band: target asal me hona chahiye,
+        // targetAuthorId usi ka hona chahiye, preview usi
+        // content jaisa hona chahiye. Sach: ek hi target ki
+        // baar-baar report cooldown (60s) se hi rukti hai —
+        // deterministic report id client change hai (report).
+        && ((request.resource.data.targetType == 'post'
+              && request.resource.data.get('convId', '') == ''
+              && exists(/databases/$(database)/documents/posts/$(request.resource.data.targetId))
+              && get(/databases/$(database)/documents/posts/$(request.resource.data.targetId))
+                   .data.authorId
+                 == request.resource.data.targetAuthorId
+              && postReadable(get(/databases/$(database)/documents/posts/$(request.resource.data.targetId)).data)
+              && (request.resource.data.preview
+                    == get(/databases/$(database)/documents/posts/$(request.resource.data.targetId))
+                         .data.get('text', '')
+                  || request.resource.data.preview
+                       == get(/databases/$(database)/documents/posts/$(request.resource.data.targetId))
+                            .data.get('mediaType', 'text') + ' post'
+                  || (get(/databases/$(database)/documents/posts/$(request.resource.data.targetId))
+                        .data.get('text', '').size() > 200
+                      && request.resource.data.preview.size() == 200)))
+            || (request.resource.data.targetType == 'story'
+              && request.resource.data.get('convId', '') == ''
+              && exists(/databases/$(database)/documents/stories/$(request.resource.data.targetId))
+              && get(/databases/$(database)/documents/stories/$(request.resource.data.targetId))
+                   .data.authorId
+                 == request.resource.data.targetAuthorId
+              && storyReadable(get(/databases/$(database)/documents/stories/$(request.resource.data.targetId)).data)
+              && (request.resource.data.preview
+                    == get(/databases/$(database)/documents/stories/$(request.resource.data.targetId))
+                         .data.get('text', '')
+                  || request.resource.data.preview
+                       == get(/databases/$(database)/documents/stories/$(request.resource.data.targetId))
+                            .data.get('mediaType', 'text') + ' story'
+                  || (get(/databases/$(database)/documents/stories/$(request.resource.data.targetId))
+                        .data.get('text', '').size() > 200
+                      && request.resource.data.preview.size() == 200)))
+            || (request.resource.data.targetType == 'message'
+              && request.resource.data.get('convId', '') != ''
+              && exists(/databases/$(database)/documents/conversations/$(request.resource.data.convId))
+              && request.auth.uid
+                   in convData(request.resource.data.convId).members
+              && exists(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+              && get(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+                   .data.senderId
+                 == request.resource.data.targetAuthorId
+              && (request.resource.data.preview
+                    == get(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+                         .data.get('text', '')
+                  || request.resource.data.preview
+                       == get(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+                            .data.get('poll', {}).get('question', '')
+                  || request.resource.data.preview
+                       == get(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+                            .data.get('type', 'text') + ' message'
+                  || (get(/databases/$(database)/documents/conversations/$(request.resource.data.convId)/messages/$(request.resource.data.targetId))
+                        .data.get('text', '').size() > 200
+                      && request.resource.data.preview.size() == 200)))
+            || (request.resource.data.targetType == 'user'
+              && request.resource.data.get('convId', '') == ''
+              && request.resource.data.targetAuthorId
+                   == request.resource.data.targetId
+              && exists(/databases/$(database)/documents/users/$(request.resource.data.targetId))
+              && request.resource.data.preview
+                   == '@' + get(/databases/$(database)/documents/users/$(request.resource.data.targetId))
+                        .data.get('username', '')));
       allow read, update, delete: if isAdmin();
     }
 
@@ -1549,7 +2359,12 @@ service cloud.firestore {
           && request.resource.data.get('note', '').size() <= 300
           && request.resource.data.keys().hasOnly(
                ['uid', 'username', 'name', 'note', 'status', 'createdAt', 'reviewedAt']));
-      allow delete: if isAdmin() || isSelf(uid);
+      // Request delete karke reject-cooldown bypass band:
+      // khud delete sirf account-delete batch me (profile bhi
+      // ja raha ho), warna sirf admin.
+      allow delete: if isAdmin()
+        || (isSelf(uid)
+            && !existsAfter(/databases/$(database)/documents/users/$(uid)));
     }
 
     // ---- Announcements (admin ka sandesh sabko) ----
@@ -1561,9 +2376,10 @@ service cloud.firestore {
     // ---- App config (maintenance mode) ----
     match /appConfig/{docId} {
       allow read: if signedIn();
-      allow write: if isAdmin()
+      allow write: if isAdmin() && docId == 'main'
         && request.resource.data.keys().hasOnly(['maintenance', 'updatedAt'])
-        && request.resource.data.maintenance is bool;
+        && request.resource.data.maintenance is bool
+        && request.resource.data.updatedAt == request.time;
     }
 
     // ---- Admin audit log (sirf admin) ----
@@ -1574,7 +2390,9 @@ service cloud.firestore {
         && strMax(request.resource.data.action, 80)
         && strMax(request.resource.data.get('target', ''), 120)
         && request.resource.data.at == request.time;
-      allow update, delete: if isAdmin();
+      // Append-only: admin bhi app se log badal/mita nahi
+      // sakta (tamper band) — saaf karna ho to Console se.
+      allow update, delete: if false;
     }
 
     match /announcements/{announcementId} {
@@ -1585,8 +2403,24 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       allow update: if isAdmin()
         && request.resource.data.keys().hasOnly(['text', 'createdAt'])
+        && request.resource.data.createdAt == resource.data.createdAt
         && strMax(request.resource.data.text, 500);
       allow delete: if isAdmin();
+    }
+
+    // ---- CollectionGroup (admin storage/backup) ----
+    // Nested match collectionGroup query ko ijazat nahi deta,
+    // isliye recursive wildcard chahiye — sirf admin read,
+    // koi write nahi. Admin Panel ka messages count/size aur
+    // backup ka details collectionGroup isse chalega.
+    match /{path=**}/messages/{messageId} {
+      allow read: if isAdmin();
+    }
+    match /{path=**}/details/{docId} {
+      allow read: if isAdmin();
+    }
+    match /{path=**}/comments/{commentId} {
+      allow read: if isAdmin();
     }
   }
 }

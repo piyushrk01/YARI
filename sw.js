@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v38";
+const SHELL_CACHE = "yari-shell-v39";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -37,7 +37,18 @@ const MEDIA_CACHE = "yari-media-v2";
 // hai: na mile key par Hinglish text khud dikhta hai (i18n.js).
 // Format kabhi badle to is cache ka version badhao.
 const DICT_CACHE = "yari-i18n-v1";
-const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE, DICT_CACHE];
+// Lazy module (profile/snowfall/verification/local-data) shell
+// precache me nahi hain (v2.6.0 halka precache) — pehli baar
+// network se aakar is cache me padte hain, phir cache-first.
+// Cache ka naam shell version ke saath bandha hai, isliye naye
+// shell ke saath purana lazy code mix nahi hoga (activate par
+// purana cache delete ho jata hai).
+const LAZY_CACHE = SHELL_CACHE.replace("yari-shell-", "yari-lazy-");
+const KEEP_CACHES = [SHELL_CACHE, SDK_CACHE, MEDIA_CACHE, DICT_CACHE, LAZY_CACHE];
+const LAZY_MODULES = [
+  "./js/profile.js", "./js/snowfall.js",
+  "./js/verification.js", "./js/local-data.js",
+];
 const MEDIA_MAX_ENTRIES = 300; // isse zyada photos par sabse purani hat ti hai
 
 const SHELL = [
@@ -54,8 +65,6 @@ const SHELL = [
   "./js/chat.js",
   "./js/social.js",
   "./js/notifications.js",
-  "./js/profile.js",
-  "./js/local-data.js",
   "./js/main.js",
   "./js/media-config.js",
   "./js/media.js",
@@ -79,13 +88,10 @@ const SHELL = [
   "./js/update.js",
   "./js/safety.js",
   "./js/social-links.js",
-  "./js/verification.js",
-  "./js/snowfall.js",
   "./js/early.js",
+  // Sirf chhota icon precache me; 512/maskable/apple icon
+  // install ke samay browser khud laata hai (~190KB bachat).
   "./icons/icon-192.png",
-  "./icons/icon-512.png",
-  "./icons/icon-maskable-512.png",
-  "./icons/apple-touch-icon.png",
   "./icons/favicon.svg",
   "./icons/logo-mark.svg",
 ];
@@ -268,6 +274,25 @@ self.addEventListener("fetch", (event) => {
         return cached;
       }
       return refresh;
+    })());
+    return;
+  }
+
+  // Lazy module: cache-first (is shell version ke cache se),
+  // pehli baar network se laakar cache me daal do. Background
+  // revalidate NAHI — warna naya code purane shell se mix ho
+  // jata. Naya version = naya LAZY_CACHE, saaf slate.
+  const scopeForLazy = new URL(self.registration.scope).pathname;
+  const relForLazy = url.pathname.startsWith(scopeForLazy)
+    ? "./" + url.pathname.slice(scopeForLazy.length) : "";
+  if (LAZY_MODULES.includes(relForLazy)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(LAZY_CACHE);
+      const cached = await cache.match(request, { ignoreSearch: true });
+      if (cached) return cached;
+      const res = await fetch(request);
+      if (res.ok) await cache.put(request, res.clone());
+      return res;
     })());
     return;
   }
