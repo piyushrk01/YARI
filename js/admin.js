@@ -112,7 +112,7 @@ async function ensureAdminUnlock(el) {
   if (!user) return false;
   const providers = user.providerData || [];
   const providerIds = providers.map((x) => x.providerId);
-  const hasPassword = providerIds.includes("password");
+  const hasPassword = providerIds.includes("password") || !providerIds.length;
   const hasGoogle = providerIds.includes("google.com");
   // Username account ka password credential synthetic
   // username@yari.local par hota hai, jabki user.email asli
@@ -127,8 +127,14 @@ async function ensureAdminUnlock(el) {
     .find((e) => e.toLowerCase().endsWith("@yari.local"));
   const real = passwordEmails
     .find((e) => !e.toLowerCase().endsWith("@yari.local"));
+  // providerData me kabhi sirf asli email dikhta hai (link ke
+  // baad synthetic gayab) — username se bana synthetic bhi try
+  // karo, warna sahi password par bhi panel nahi khulta tha.
+  const usernameSynthetic = state.profile?.username
+    ? `${String(state.profile.username).trim().toLowerCase()}@yari.local`
+    : null;
   const emailCandidates = [...new Set(
-    [synthetic, real, user.email].filter(Boolean))];
+    [synthetic, usernameSynthetic, real, user.email].filter(Boolean))];
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel lock")}</div>
     <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par app band hone tak dobara nahi maangega.")}</p>

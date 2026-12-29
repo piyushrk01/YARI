@@ -26,7 +26,14 @@ export const normalizeLanguage = (v) => (IDS.has(v) ? v : "en");
 
 let current = "en";
 try {
-  current = normalizeLanguage(localStorage.getItem("yari-language"));
+  const saved = localStorage.getItem("yari-language");
+  if (saved) current = normalizeLanguage(saved);
+  else {
+    // Pehli baar: phone ki system language, na mile to English.
+    const sys = (navigator.languages?.[0] || navigator.language || "en")
+      .toLowerCase().split("-")[0];
+    current = normalizeLanguage(sys);
+  }
 } catch (_) { /* private mode — English default */ }
 
 const listeners = new Set();

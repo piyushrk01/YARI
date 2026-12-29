@@ -960,6 +960,24 @@ function currentConv() {
   return state.conversations.find((c) => c.id === room?.convId) || room?.conv;
 }
 
+// Chat load skeleton (v2.9.0): bada dashed "Load ho raha hai…"
+// box clutter lagta tha aur load tez ho to flash bhi karta tha.
+// Ab message-jaisi halki skeleton bubbles neeche se dikhti hain,
+// 300ms ke baad fade-in — cache se turant load ho to dikhti hi
+// nahi. Screen reader ke liye sr-only status text rehta hai.
+function chatSkeletonHTML() {
+  const rows = [
+    ["them", 58, 44], ["me", 42, 44], ["them", 72, 62],
+    ["me", 52, 44], ["them", 64, 44],
+  ];
+  return `<div class="chat-skeleton" data-key="empty" role="status"
+      aria-label="${esc(t("Messages load ho rahe hain…"))}">
+    ${rows.map(([side, w, h]) =>
+      `<span class="skel-row ${side}"><span class="skel-bubble"
+        style="width:${w}%;height:${h}px"></span></span>`).join("")}
+  </div>`;
+}
+
 function drawRoomShell() {
   const conv = currentConv();
   const el = $("#chat-room");
@@ -991,7 +1009,7 @@ function drawRoomShell() {
       <input class="input" type="search" inputmode="search" enterkeyhint="search" data-search-input placeholder="${esc(t("Is chat me message dhundho…"))}" aria-label="${esc(t("Is chat me message dhundho…"))}" />
       <span class="muted small" data-search-count></span>
     </div>
-    <div class="messages" data-messages></div>
+    <div class="messages" data-messages aria-busy="true">${chatSkeletonHTML()}</div>
     <button class="scroll-down-btn hidden" data-scroll-down aria-label="${esc(t("Neeche jao"))}">${icon("back")}<span class="scroll-unread hidden" data-scroll-unread></span></button>
     <div class="typing-line" data-typing></div>
     <div data-select-bar></div>
@@ -2532,6 +2550,8 @@ function renderMessages() {
             ? ` · ${t("Load ho raha hai…")}` : "");
   }
 
+  holder.setAttribute("aria-busy",
+    String(!room.messagesLoaded && !room.messagesError));
   const items = [];
   // Error/partial banner sachai ke saath: load fail ho to purane
   // messages dikhte hue bhi upar saaf likha rahe + retry button.
@@ -2587,10 +2607,9 @@ function renderMessages() {
   room.renderedIds = new Set(room.messages.map((m) => m.id));
   const blockedDm = isBlockedDM(conv);
   if (!items.length) {
-    items.push({ key: "empty", html: (!room.messagesLoaded && !msgs.length)
-      ? `<div class="empty" style="margin:auto" data-key="empty">${esc(room.messagesError
-          ? t("Messages load nahi hue. Internet check karo — khud dobara try hoga.")
-          : t("Load ho raha hai…"))}</div>`
+    items.push({ key: "empty", html: (!room.messagesLoaded && !msgs.length
+        && !room.messagesError)
+      ? chatSkeletonHTML()
       : `<div class="empty" style="margin:auto" data-key="empty">
       <div class="empty-icon">${icon(q ? "search" : "chat")}</div>
       ${q && room.serverSearch?.q === q && room.serverSearch.error
@@ -3274,6 +3293,7 @@ function cancelVoiceRecording() {
   const rec = recorder;
   rec.cancelled = true;
   clearInterval(rec.timer);
+  stopRecWave(rec);
   try {
     if (rec.rec.state !== "inactive") rec.rec.stop();
   } catch (_) {}
@@ -3318,15 +3338,18 @@ export async function startVoiceRecording() {
   const session = {
     rec, stream, chunks, startedAt, cancelled: false,
     convId: boundConvId, replyTo: boundReplyTo, timer: null,
+    audioCtx: null, analyser: null, waveRaf: null,
   };
   recorder = session;
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   rec.onerror = () => {
     session.cancelled = true;
+    stopRecWave(session);
     stream.getTracks().forEach((tr) => tr.stop());
   };
   rec.onstop = async () => {
     clearInterval(session.timer);
+    stopRecWave(session);
     stream.getTracks().forEach((tr) => tr.stop());
     if (recorder === session) recorder = null;
     if (room?.convId === boundConvId) closeRecordingUI();
@@ -3393,15 +3416,68 @@ export async function startVoiceRecording() {
   openRecordingUI(session);
 }
 
+// Live wave (v2.9.0): mic ki asal awaaz AnalyserNode se naap kar
+// bars upar-neeche hote hain — bolne par wave hile, chup rehne
+// par shaant. AudioContext na mile/fail ho to CSS pulse fallback,
+// recording kabhi iski wajah se nahi rukegi.
+function startRecWave(session, waveEl) {
+  if (!waveEl) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error("no AudioContext");
+    const ctx = new AC();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.72;
+    ctx.createMediaStreamSource(session.stream).connect(analyser);
+    session.audioCtx = ctx;
+    session.analyser = analyser;
+    ctx.resume?.().catch(() => {});
+    const bars = [...waveEl.children];
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      if (recorder !== session || !waveEl.isConnected) return;
+      analyser.getByteFrequencyData(data);
+      bars.forEach((bar, i) => {
+        // Awaaz wali range (neeche ke bins) ko bars par phailao;
+        // upar ke bins me awaaz kam hoti hai, unhe chhod do.
+        const bin = 2 + Math.floor(Math.pow(i / bars.length, 1.35) * 58);
+        const v = data[Math.min(bin, data.length - 1)] / 255;
+        const level = Math.max(0.1, Math.min(1, Math.pow(v, 1.25) * 1.4));
+        bar.style.transform = `scaleY(${level.toFixed(3)})`;
+      });
+      session.waveRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (_) {
+    waveEl.classList.add("no-analyser");
+  }
+}
+function stopRecWave(session) {
+  if (!session) return;
+  if (session.waveRaf) cancelAnimationFrame(session.waveRaf);
+  session.waveRaf = null;
+  session.analyser = null;
+  if (session.audioCtx) {
+    session.audioCtx.close().catch(() => {});
+    session.audioCtx = null;
+  }
+}
+
 function openRecordingUI(session) {
   const holder = $("[data-context-bar]", $("#chat-room"));
   if (!holder) return;
-  holder.innerHTML = `<div class="recording-bar">
-    <span class="rec-dot"></span>
-    <span class="grow"><b>${esc(t("Record ho raha hai…"))}</b> <span data-rec-time>0:00</span></span>
+  const bars = Array.from({ length: 24 }, (_, i) =>
+    `<span class="rec-wave-bar" style="--i:${i}"></span>`).join("");
+  holder.innerHTML = `<div class="recording-bar" role="status"
+      aria-label="${esc(t("Voice record ho raha hai — awaaz ke saath wave hilegi"))}">
+    <span class="rec-dot" aria-hidden="true"></span>
+    <span class="rec-time" data-rec-time>0:00</span>
+    <span class="rec-wave" data-rec-wave aria-hidden="true">${bars}</span>
     <button class="btn btn-ghost btn-sm" data-rec-cancel>${esc(t("Cancel"))}</button>
     <button class="btn btn-primary btn-sm" data-rec-send>${esc(t("Bhejo"))}</button>
   </div>`;
+  startRecWave(session, $("[data-rec-wave]", holder));
   const timeEl = $("[data-rec-time]", holder);
   session.timer = setInterval(() => {
     if (recorder !== session) { clearInterval(session.timer); return; }

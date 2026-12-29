@@ -1381,4 +1381,6 @@ export default {
   "Koi photo choose nahi hui": "एखन कोनो फोटो नहि चुनल गेल",
   "Mention ke liye user choose karo": "Mention लेल user चुनू",
   "Koi user nahi mila": "कोनो user नहि भेटल",
-};
+  "Voice record ho raha hai — awaaz ke saath wave hilegi": "वॉइस रिकॉर्ड भऽ रहल अछि — आवाजक संग वेव हिलत",
+  "Select Language": "भाषा चुनू",
+}

@@ -322,7 +322,7 @@ export function renderNotifications(el) {
   const hasRead = list.some((n) => n.read);
   el.innerHTML = `
     <div class="greeting">${t("Notifications")}</div>
-    <p class="muted" style="margin-bottom:12px">${t("Message, friend request, like, comment — sab yahan.")}</p>
+    <p class="muted notif-sub">${t("Message, friend request, like, comment — sab yahan.")}</p>
     <div class="notif-actions">
       ${unreadNotifCount() ? `<button class="btn btn-ghost btn-sm" data-mark-all>${t("Sab padha hua mark karo")}</button>` : ""}
       ${hasRead ? `<button class="btn btn-ghost btn-sm" data-clean-old>${t("Padhi hui saaf karo")}</button>` : ""}
@@ -339,10 +339,10 @@ export function renderNotifications(el) {
         ${n.type === "admin"
           ? `<span class="avatar sm" aria-hidden="true">${icon("shield")}</span>`
           : avatarHTML(actor, "sm")}
-        <span class="grow">
-          <b>${esc(title)}${g.items.length > 1 ? ` <span class="notif-count" title="${esc(t("{count} notifications ek saath", { count: g.items.length }))}">×${g.items.length}</span>` : ""}</b>
-          ${body ? `<span style="display:block;font-size:13.5px;line-height:1.45;margin-top:2px">${esc(body)}</span>` : ""}
-          <span class="muted small">${esc(fmtAgo(n.createdAt))}${muted ? ` · ${icon("mute")} ${t("Mute hai")}` : ""}</span>
+        <span class="grow notif-text">
+          <b class="notif-title">${esc(title)}${g.items.length > 1 ? ` <span class="notif-count" title="${esc(t("{count} notifications ek saath", { count: g.items.length }))}">×${g.items.length}</span>` : ""}</b>
+          ${body ? `<span class="notif-body">${esc(body)}</span>` : ""}
+          <span class="muted small notif-meta">${esc(fmtAgo(n.createdAt))}${muted ? ` · ${icon("mute")} ${t("Mute hai")}` : ""}</span>
         </span>
         ${g.unread ? `<span class="unread-pill">${t("Naya")}</span>` : ""}
       </button>`;
@@ -352,8 +352,8 @@ export function renderNotifications(el) {
         : t("Message ya friend request aane par yahan dikhega.")}${someOff
         ? `<br><button class="btn btn-ghost btn-sm" data-notif-settings style="margin-top:12px">${t("Settings kholo")}</button>` : ""}</div>` : ""}
     ${allGroups.length > NOTIF_GROUP_LIMIT
-      ? `<p class="muted small notif-cap-note" style="margin-top:12px">${esc(t("Abhi taaza {shown} notification groups dikh rahe hain — kul {total} hain. Padhi hui saaf karne se purani bhi dikhengi.", { shown: NOTIF_GROUP_LIMIT, total: allGroups.length }))}</p>` : ""}
-    <p class="muted small" style="margin-top:16px;line-height:1.55">
+      ? `<p class="muted small notif-cap-note">${esc(t("Abhi taaza {shown} notification groups dikh rahe hain — kul {total} hain. Padhi hui saaf karne se purani bhi dikhengi.", { shown: NOTIF_GROUP_LIMIT, total: allGroups.length }))}</p>` : ""}
+    <p class="muted small notif-foot">
       ${icon("info")} ${t("Phone notification Settings se on karo — app khula ya background me ho to naya message/request phone par dikhega. App poori band ho tab wala push abhi nahi hai; uske liye Firebase Cloud Messaging + server chahiye hoga.")}
     </p>`;
 

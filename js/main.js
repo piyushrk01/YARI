@@ -1705,8 +1705,57 @@ function guardBrowserContextMenu() {
   }, true);
 }
 
+// Header naam auto-fit (v2.9.0): naam bada/bold rakho, lekin
+// lamba naam (blue-tick headerName, 24 akshar tak) icons se
+// takra kar kate nahi — jagah naap kar font utna hi chhota karo
+// jitna zaroori hai. Pacifico ke ghumavdar akshar (pehla/aakhri
+// swash, neeche wala hissa) CSS padding me saans lete hain, isliye
+// background-clip:text unhe kaat-ta nahi.
+let brandFitSig = "";
+let brandFitBound = false;
+function fitBrandWord(force = false) {
+  const header = $("#app-header");
+  const word = document.querySelector("[data-header-logo] .brand-word");
+  if (!header || !word || header.clientWidth < 200) return;
+  const name = word.textContent || "YARI";
+  const icons = [...header.querySelectorAll(".icon-btn")]
+    .filter((b) => !b.classList.contains("hidden"));
+  const fontScale = getComputedStyle(document.documentElement)
+    .getPropertyValue("--font-scale").trim() || "1";
+  const sig = `${name}|${window.innerWidth}|${fontScale}|${icons.length}`;
+  if (!force && sig === brandFitSig) return;
+  brandFitSig = sig;
+  const len = name.length;
+  let size = len <= 6 ? 34 : len <= 10 ? 29 : len <= 14 ? 25
+    : len <= 18 ? 21 : 18;
+  if (window.innerWidth <= 400) size -= 2;
+  const setSize = (px) => {
+    word.style.fontSize = `calc(${px}px * var(--font-scale, 1))`;
+  };
+  setSize(size);
+  // Naam ke liye asal jagah: header chaudi - dono kinare ki
+  // padding - dikh rahe icon buttons - beech ka kam-se-kam gap.
+  const iconsW = icons.reduce((sum, b) => sum + b.offsetWidth + 2, 0);
+  const available = header.clientWidth - 18 - iconsW - 16;
+  // word.scrollWidth me uski apni padding hai; negative margin
+  // layout me utna hi ghata deta hai (~.24em), button padding ~4px.
+  while (size > 14
+      && word.scrollWidth - size * 0.24 + 4 > available) {
+    size -= 1;
+    setSize(size);
+  }
+}
+
 function buildShell() {
   guardBrowserContextMenu();
+  if (!brandFitBound) {
+    brandFitBound = true;
+    // Screen ghumne/resize par aur Pacifico font aane ke baad
+    // (fallback font ki chaudi alag hoti hai) naam dobara fit karo.
+    window.addEventListener("resize", () => fitBrandWord(true),
+      { passive: true });
+    document.fonts?.ready.then(() => fitBrandWord(true)).catch(() => {});
+  }
   shellBuilt = true;
   $("#app-header").innerHTML = `
     <button type="button" class="brand brand-btn" data-header-logo aria-label="YARI"><span class="brand-word">YARI</span></button>
@@ -1811,17 +1860,14 @@ function renderShell() {
   });
 
   // Blue tick feature: header me YARI ki jagah apna naam (v2.0.0).
-  // Font hamesha wahi stylish Pacifico rehta hai; lamba naam ho
-  // to sirf size thoda chhota hota hai taaki poora naam dikhe aur
-  // pehla akshar (Y) aadha na kate (v2.1.0 fix).
+  // Font hamesha wahi stylish Pacifico, bada/bold; lamba naam ho
+  // to fitBrandWord jagah naap kar size ghata deta hai taaki koi
+  // akshar kate nahi aur icons se takraye bhi nahi (v2.9.0).
   const brandWord = document.querySelector("[data-header-logo] .brand-word");
   if (brandWord) {
     const headerName = state.profile.verified === true && state.profile.headerName
       ? String(state.profile.headerName).slice(0, 24) : "YARI";
     if (brandWord.textContent !== headerName) brandWord.textContent = headerName;
-    const len = headerName.length;
-    brandWord.style.fontSize = len <= 6 ? ""
-      : `calc(${len <= 10 ? 25 : len <= 14 ? 21 : 18}px * var(--font-scale, 1))`;
   }
   // Blue tick snowfall: sirf verified + setting ON ho tabhi.
   syncSnowfall(state.profile.verified === true
@@ -1839,6 +1885,7 @@ function renderShell() {
   }
   // Header: admin button, active highlight, notif badge, avatar.
   $("[data-header-admin]").classList.toggle("hidden", !state.isAdmin);
+  fitBrandWord();
   $("[data-header-admin]").classList.toggle("active", state.view === "admin");
   $("[data-header-settings]").classList.toggle("active", state.view === "settings");
   const notifUnread = unreadNotifCount();

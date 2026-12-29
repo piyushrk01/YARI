@@ -1381,4 +1381,6 @@ export default {
   "Koi photo choose nahi hui": "Фото ещё не выбрано",
   "Mention ke liye user choose karo": "Выберите пользователя для упоминания",
   "Koi user nahi mila": "Пользователь не найден",
-};
+  "Voice record ho raha hai — awaaz ke saath wave hilegi": "Идёт запись голоса — волна движется в такт голосу",
+  "Select Language": "Выбрать язык",
+}
