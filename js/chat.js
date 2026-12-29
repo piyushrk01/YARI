@@ -390,8 +390,7 @@ async function sendMessageNow(conv, {
   const mentions = type === "system" ? []
     : resolveMentions([text, poll?.question || ""].join(" "), conv.members || []);
   const msgRef = doc(collection(db, "conversations", conv.id, "messages"));
-  const batch = writeBatch(db);
-  batch.set(msgRef, {
+  const msgData = {
     senderId: me, text, type, sysKey, sysParams: sysParams || {}, mentions,
     mediaUrl, fileName, fileSize,
     mediaPublicId, mediaResourceType, mediaFormat, duration,
@@ -400,7 +399,9 @@ async function sendMessageNow(conv, {
     deletedEveryone: false, readBy: [me], createdAt: serverTimestamp(),
     expiresAt: disappearSec && disappearSec < retentionDaysOf(conv) * 24 * 3600
       ? new Date(Date.now() + disappearSec * 1000) : null,
-  });
+  };
+  const batch = writeBatch(db);
+  batch.set(msgRef, msgData);
   // Preview canonical Hinglish me store hota hai; key/params se chat
   // list har user ki language me dikhati hai. Text message (user ka
   // likha) par key nahi lagti.
@@ -440,7 +441,21 @@ async function sendMessageNow(conv, {
     batch.set(privateStateRef(me),
       { rlMessageAt: serverTimestamp() }, { merge: true });
   }
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (err) {
+    // v2.9.1 safety: poora batch permission-denied se gire to
+    // message akela (rate-limit ke saath) dobara bhejo — conv
+    // preview/unread purana reh sakta hai, lekin message jayega
+    // zaroor. Permission-denied matlab pehla batch commit hua
+    // hi nahi, isliye duplicate nahi banega (wahi msgRef hai).
+    if (err?.code !== "permission-denied" || type === "system") throw err;
+    const retry = writeBatch(db);
+    retry.set(msgRef, msgData);
+    retry.set(privateStateRef(me),
+      { rlMessageAt: serverTimestamp() }, { merge: true });
+    await retry.commit();
+  }
 
   for (const member of conv.members) {
     if (member === me || muted.has(member) || isBlockedUid(member)
