@@ -2649,6 +2649,41 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // ---- Important YARI email outbox (admin only) ----
+    // Recipient ko ye collection kabhi nahi dikhta. Sirf important
+    // account events/custom message queue hote hain; sender YARI hai.
+    match /emailOutbox/{mailId} {
+      allow read, delete: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['toUid','toEmail','toName','username','type','subject','body',
+              'dedupeKey','status','attempts','lastError','createdAt','updatedAt'])
+        && request.resource.data.type in
+             ['blue_tick_approved','blue_tick_removed','account_restricted',
+              'account_frozen','restriction_removed','post_removed','custom']
+        && request.resource.data.status in ['queued','pending_setup']
+        && request.resource.data.attempts == 0
+        && strMax(request.resource.data.toUid, 128)
+        && strMax(request.resource.data.toEmail, 254)
+        && strMax(request.resource.data.toName, 100)
+        && strMax(request.resource.data.username, 40)
+        && strMax(request.resource.data.subject, 140)
+        && strMax(request.resource.data.body, 5000)
+        && strMax(request.resource.data.dedupeKey, 180)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status','attempts','lastError','sentAt','updatedAt'])
+        && request.resource.data.status in
+             ['queued','pending_setup','sent','failed']
+        && request.resource.data.attempts is int
+        && request.resource.data.attempts >= resource.data.attempts
+        && request.resource.data.attempts <= resource.data.attempts + 1
+        && strMax(request.resource.data.lastError, 160)
+        && request.resource.data.updatedAt == request.time;
+    }
+
     match /announcements/{announcementId} {
       allow read: if signedIn();
       allow create: if isAdmin()

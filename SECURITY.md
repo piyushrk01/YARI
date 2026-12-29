@@ -498,3 +498,10 @@ To add true Firebase Cloud Messaging push later:
 ## v3.0.8 notes
 
 - Update/cache recovery only: version-mismatch cache clearing removes only this app's own `yari-` caches and its service worker registration; user data, settings and login are untouched. No rules publish required.
+
+## v3.0.9 notes
+
+- `emailOutbox` is admin-only in Firestore rules, with an important-event type allowlist, bounded fields, append-style creation and status-only updates. Recipients cannot read the queue.
+- Email templates identify the sender only as YARI and do not name an individual. Custom message text has the word "admin" replaced before queueing.
+- No mailbox password or private email-provider key belongs in this repository. The EmailJS public key/service/template identifiers are public routing identifiers; restrict the EmailJS account/template to the YARI origin where the provider allows it.
+- Firebase Authentication owns password-reset and verification email delivery. Template wording/sender name must be configured in Firebase Console; client code cannot change those templates. Rules publish required.

@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v56";
+const SHELL_CACHE = "yari-shell-v57";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -74,6 +74,8 @@ const SHELL = [
   // error par ruk jata tha. File sirf admin login par execute
   // hoti hai; isme admin ki pehchan/secret nahi hai.
   "./js/admin.js",
+  "./js/email.js",
+  "./js/email-config.js",
   "./js/private-state.js",
   "./js/i18n.js",
   // Sirf English dictionary shell me hai (default language —
