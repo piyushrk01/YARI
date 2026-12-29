@@ -133,8 +133,13 @@ async function ensureAdminUnlock(el) {
   const usernameSynthetic = state.profile?.username
     ? `${String(state.profile.username).trim().toLowerCase()}@yari.local`
     : null;
-  const emailCandidates = [...new Set(
-    [synthetic, usernameSynthetic, real, user.email].filter(Boolean))];
+  const emailCandidates = () => {
+    const fresh = (auth.currentUser?.providerData || [])
+      .filter((x) => x.providerId === "password" && x.email)
+      .map((x) => x.email);
+    return [...new Set([...fresh, synthetic, usernameSynthetic,
+      real, auth.currentUser?.email, user.email].filter(Boolean))];
+  };
   el.innerHTML = `
     <div class="greeting">${icon("shield")} ${t("Admin Panel lock")}</div>
     <p class="muted" style="line-height:1.6">${t("Suraksha ke liye dobara confirm karo ki aap hi admin ho. Ek baar confirm karne par app band hone tak dobara nahi maangega.")}</p>
@@ -149,7 +154,8 @@ async function ensureAdminUnlock(el) {
     adminUnlockedUid = user.uid;
     adminUnlockedAt = Date.now();
     adminLastActivity = Date.now();
-    renderAdmin(el);
+    renderAdmin(el.isConnected ? el
+      : (document.getElementById("view") || el));
   };
   const btn = $("[data-admin-unlock]", el);
   const unlockWithPassword = async () => {
@@ -159,7 +165,7 @@ async function ensureAdminUnlock(el) {
     btn.disabled = true;
     let lastErr = null;
     try { await user.reload(); } catch (_) { /* providerData taaza */ }
-    for (const email of emailCandidates) {
+    for (const email of emailCandidates()) {
       try {
         await reauthenticateWithCredential(user,
           EmailAuthProvider.credential(email, password));
