@@ -602,7 +602,7 @@ export function icon(name) {
 // map me rehti hai — profile doc me nahi, taaki dusre users na padh sakein:
 // chatPrefs[convId] = { pinned, archived, markedUnread, clearedAt,
 //                       deletedAt }  (clearedAt/deletedAt = ms number)
-// Isse har chat ke liye alag document nahi banana padta (free plan).
+// Isse har chat ke liye alag document nahi banana padta .
 
 export const chatPref = (convId) => state.profile?.chatPrefs?.[convId] || {};
 

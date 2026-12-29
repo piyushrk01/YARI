@@ -80,7 +80,7 @@ function disappearingDefaultSec() {
 // ---------- Chat retention (auto-delete) ----------
 // Har chat ke messages ek tay samay (1/3/7/15 din, default 7) ke
 // baad khud delete ho jate hain — "kabhi delete nahi" option nahi
-// hai, taaki backend halka rahe aur free plan par load na pade.
+// hai, taaki backend halka rahe aur backend halka rahe.
 // Starred/pinned message (keepForever) kabhi auto-delete nahi hota.
 // Disappearing timer aur retention dono hon to jo CHHOTA hai wahi
 // lagega. Retention ghataane par purane messages ko 24 ghante ki

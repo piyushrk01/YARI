@@ -329,19 +329,21 @@ export async function pickGalleryPhoto({ aspect, round, outW, title,
     input.click();
   });
   if (!file) return null;
-  if (maxInputBytes) {
-    // Profile/cover compress hokar jata hai, isliye asal photo
-    // thodi badi bhi chalegi — lekin behad badi file crop par
-    // phone ko slow kar degi, isliye ek upar ki seema hai.
-    if (file.size > maxInputBytes) {
-      throw new Error(t("Photo bahut badi hai. {limit} se chhoti photo choose karo.",
-        { limit: `${Math.round(maxInputBytes / 1024 / 1024)} MB` }));
-    }
-  } else {
-    validateFile(file, "photo");
+  // Har gallery photo par size + type ki sakht jaanch, crop se
+  // PEHLE — behad badi ya galat type ki file phone ko slow bhi
+  // karti hai aur upload bhi bhari hota hai.
+  const inputCap = maxInputBytes || 25 * 1024 * 1024;
+  if (file.size > inputCap) {
+    throw new Error(t("Photo bahut badi hai. {limit} se chhoti photo choose karo.",
+      { limit: `${Math.round(inputCap / 1024 / 1024)} MB` }));
   }
+  validateFile(file, "photo");
   const blob = await cropImage(file, { aspect, round, outW, title, quality, format });
   if (!blob) return null;
+  if (blob.size > 10 * 1024 * 1024) {
+    throw new Error(t("Photo bahut badi hai. {limit} se chhoti photo choose karo.",
+      { limit: "10 MB" }));
+  }
   const ext = blob.type === "image/jpeg" ? "jpg" : "webp";
   const cropped = new File([blob], `yari-photo.${ext}`,
     { type: blob.type || format || "image/webp" });

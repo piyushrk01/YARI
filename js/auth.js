@@ -69,6 +69,47 @@ const emailTakenError = (email) => new Error(
   t("Ye email ({email}) pehle se kisi aur account par hai. Dusra email use karo, ya usi account se login karo.",
     { email: (email || "").trim() }));
 
+// Strong-password policy ka version (v2.2.0). Sachai: password
+// hash se ye pata nahi chal sakta ki asal password kamzor hai ya
+// mazboot — isliye jin accounts ka password is policy se PEHLE
+// bana tha, unhe app me reminder dikhta hai ki password strong
+// karo. Password badalte hi private state me ye version likh
+// jata hai aur reminder band ho jata hai. Naye accounts me ye
+// profile bante hi likha jata hai.
+export const PASSWORD_POLICY_VERSION = 2;
+// Policy lagne ka samay (v2.1.0 deploy, 2026-12-29). Iske baad
+// bana account strong rule se guzar chuka hai, reminder nahi.
+const PASSWORD_POLICY_SINCE = Date.parse("2026-12-29T11:00:00Z");
+
+export function needsPasswordReminder(user, privateData) {
+  const providers = user?.providerData || [];
+  const hasPassword = providers.some((pr) => pr.providerId === "password");
+  if (!hasPassword) return false; // Google-only: password gate alag hai
+  if (Number(privateData?.passwordPolicyVersion) >= PASSWORD_POLICY_VERSION) {
+    return false;
+  }
+  // "Do it later" dabाया ho to kuch din chup raho — reminder
+  // pareshan karne ke liye nahi hai.
+  if (Number(privateData?.passwordReminderSnoozeUntil) > Date.now()) {
+    return false;
+  }
+  const created = Date.parse(user?.metadata?.creationTime || "");
+  if (Number.isFinite(created) && created >= PASSWORD_POLICY_SINCE) {
+    return false;
+  }
+  return true;
+}
+
+// Password strong rule se badal/set ho gaya — reminder band karo.
+// Fail ho to chup raho: reminder dobara dikhega, koi nuksan nahi.
+export async function markPasswordStrong(uid) {
+  if (!uid) return;
+  try {
+    await savePrivateState(uid,
+      { passwordPolicyVersion: PASSWORD_POLICY_VERSION });
+  } catch (_) { /* reminder phir dikhega, theek hai */ }
+}
+
 // Profile doc + username reservation + email reservation, ek
 // transaction me (atomic). Username/email kisi aur ke paas ho to
 // "USERNAME_TAKEN" / "EMAIL_TAKEN" throw hota hai.
@@ -95,6 +136,10 @@ async function createProfileDoc(uid, { name, username, bio, email, authProvider,
     settings: settingsForNewProfile(),
     blocked: [], chatPrefs: {}, starredMessages: [],
     email: cleanEmail, emailLower, emailAddedAt: serverTimestamp(),
+    // Naya account strong-password rule ke baad bana hai (v2.2.0
+    // reminder inhe nahi dikhega). Google-only account ka
+    // password gate alag se strong password banwata hai.
+    passwordPolicyVersion: PASSWORD_POLICY_VERSION,
   };
   const run = (withEmailReservation, withPrivate = true) =>
     runTransaction(db, async (tx) => {
@@ -170,12 +215,204 @@ const usernameTakenError = (username) => new Error(
   t("Username @{username} pehle se liya hua hai. Koi aur username choose karo.",
     { username: username.trim() }));
 
+
+// ---------- Password suraksha (v2.1.0) ----------
+// Naya/badla password: kam se kam 8 characters, letter + number
+// dono, aam/leaked password list me na ho, username/email/naam
+// jaisa na ho. Purane account ka maujooda password login par
+// zabardasti nahi badlaya jata (account band na ho jaye) —
+// badalte waqt naya wala is check se guzrega.
+// Sach: ye client-side check hai; asal password Firebase Auth
+// ke paas hash hokar rehta hai, app kabhi password save nahi karti.
+const COMMON_PASSWORDS = new Set([
+  "password","password1","password123","passw0rd","123456","1234567",
+  "12345678","123456789","1234567890","111111","000000","123123",
+  "qwerty","qwerty123","abc123","iloveyou","admin123","welcome",
+  "welcome123","login123","letmein","monkey","dragon","football",
+  "baseball","sunshine","princess","superman","batman","india123",
+  "bharat123","delhi123","mumbai123","yari1234","yari12345",
+  "friends","friend123","dost1234","love1234","lovely123",
+  "kumar123","singh123","sharma123","rahul123","rohit123",
+  "priya123","anjali123","pooja123","neha1234","amit1234",
+  "sandeep1","vikash123","ankit123","suraj123","deepak123",
+  "password@123","pass@123","admin@123","india@123","test1234",
+  "abcd1234","aaaa1111","1234abcd","qwertyuiop","asdfghjkl",
+  "zxcvbnm1","1q2w3e4r","q1w2e3r4","987654321","87654321",
+  "11223344","12121212","123321123","11111111","00000000",
+  "iloveyou1","charlie1","thomas123","jordan123","michael1",
+  "computer","internet","samsung1","android1","iphone123",
+]);
+export function validateStrongPassword(password, context = []) {
+  const pw = String(password || "");
+  if (pw.length < 8) {
+    return t("Password kam se kam 8 characters ka rakho, jisme letter aur number dono hon.");
+  }
+  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) {
+    return t("Password me letter aur number dono rakho — sirf number ya sirf naam wala password aasani se toot jata hai.");
+  }
+  const lower = pw.toLowerCase();
+  const squashed = lower.replace(/[^a-z0-9]/g, "");
+  if (COMMON_PASSWORDS.has(lower) || COMMON_PASSWORDS.has(squashed)
+      || /^(.)\1+$/.test(pw)
+      || "0123456789".includes(pw) || "9876543210".includes(pw)
+      || "abcdefghijklmnopqrstuvwxyz".includes(lower)) {
+    return t("Ye password bahut aam hai aur aasani se guess ho sakta hai. Kuch alag, lamba password rakho.");
+  }
+  for (const item of context) {
+    const clean = String(item || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (clean.length >= 4 && squashed.includes(clean)) {
+      return t("Password me apna naam, username ya email mat rakho — wo sabse pehle guess hota hai.");
+    }
+  }
+  return "";
+}
+
+// Password strength meter (0-4) — sirf dikhane ke liye; asal
+// rok validateStrongPassword lagata hai.
+export function passwordStrength(password) {
+  const pw = String(password || "");
+  if (!pw) return 0;
+  let score = 0;
+  if (pw.length >= 8) score += 1;
+  if (pw.length >= 12) score += 1;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score += 1;
+  if (/[0-9]/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score += 1;
+  if (COMMON_PASSWORDS.has(pw.toLowerCase())) score = Math.min(score, 1);
+  return Math.min(4, score);
+}
+export function strengthMeterHTML() {
+  return `<div class="pw-meter" data-pw-meter aria-hidden="true">
+    <span></span><span></span><span></span><span></span>
+  </div><div class="hint" data-pw-meter-label></div>`;
+}
+export function bindStrengthMeter(root, inputSelector) {
+  const input = root.querySelector(inputSelector);
+  const meter = root.querySelector("[data-pw-meter]");
+  const label = root.querySelector("[data-pw-meter-label]");
+  if (!input || !meter) return;
+  const labels = ["", t("Kamzor"), t("Theek-thaak"), t("Mazboot"), t("Bahut mazboot")];
+  const paint = () => {
+    const score = passwordStrength(input.value);
+    meter.dataset.score = String(score);
+    if (label) label.textContent = input.value
+      ? `${t("Password ki taakat")}: ${labels[score]}` : "";
+  };
+  input.addEventListener("input", paint);
+  paint();
+}
+
+// Google se aaya user jiske paas abhi password login nahi hai:
+// use mandatory strong password set karna hoga (v2.1.1), taaki
+// email+password se bhi login ho aur account sirf Google par
+// nirbhar na rahe. Jiske paas password pehle se hai (username/
+// email account, ya Google+password dono) use dobara nahi manga
+// jata.
+export function userNeedsPassword(user) {
+  const providers = user?.providerData || [];
+  const hasGoogle = providers.some((pr) => pr.providerId === "google.com");
+  const hasRealPassword = providers.some((pr) =>
+    pr.providerId === "password" && pr.email
+    && !pr.email.toLowerCase().endsWith("@yari.local"));
+  return hasGoogle && !hasRealPassword && isValidEmail(user?.email);
+}
+
+// Google user ka password Firebase Auth me link karo. Password
+// sirf Firebase Auth ko jata hai — wahan scrypt hash + salt bankar
+// rehta hai; app/database me kabhi save nahi hota, koi use padh
+// ya jaan nahi sakta (admin/owner bhi nahi), sirf reset hota hai.
+export async function setPasswordForGoogleUser(password) {
+  const user = auth.currentUser;
+  if (!user) throw new Error(t("Pehle login karo."));
+  if (!userNeedsPassword(user)) return;
+  const pwError = validateStrongPassword(password, [
+    state.profile?.name, state.profile?.username,
+    user.displayName, (user.email || "").split("@")[0],
+  ]);
+  if (pwError) throw new Error(pwError);
+  try {
+    await linkWithCredential(user,
+      EmailAuthProvider.credential(user.email, password));
+  } catch (err) {
+    if (err?.code === "auth/provider-already-linked") {
+      // Password pehle se juda hai (dusre device se set ho gaya
+      // hoga) — gate khol do, dobara mat mango.
+      try { await user.reload(); } catch (_) { /* ignore */ }
+      return;
+    }
+    if (err?.code === "auth/email-already-in-use"
+        || err?.code === "auth/credential-already-in-use") {
+      throw new Error(t("Is email se pehle se ek alag login account hai, isliye ye password is account se nahi jud paya. Logout karke admin se kaho."));
+    }
+    if (err?.code === "auth/requires-recent-login") {
+      throw new Error(t("Suraksha ke liye logout karke Google se dobara login karo, phir password set karo."));
+    }
+    throw new Error(friendlyError(err));
+  }
+  try { await user.reload(); } catch (_) { /* providerData taaza */ }
+  await markPasswordStrong(user.uid);
+}
+
+// Login lockout (is device par): baar-baar galat password par
+// rukawat badhti jati hai — 5 galti ke baad 30 second, phir
+// dugna, zyada se zyada 15 minute. Sahi login par saaf ho jata
+// hai. Sach: ye is device ki rok hai; dusre device se koshish
+// Firebase Auth ki apni server-side rate limit rok ti hai.
+// Identifier plain save nahi hota, sirf uska hash key banta hai.
+const LOGIN_GUARD_KEY = "yari-login-guard";
+function guardKey(kind, identifier) {
+  const raw = `${kind}:${String(identifier || "").trim().toLowerCase()}`;
+  let h = 5381;
+  for (const ch of raw) h = ((h << 5) + h + ch.charCodeAt(0)) >>> 0;
+  return `${kind}-${h.toString(36)}`;
+}
+function readGuard() {
+  try { return JSON.parse(localStorage.getItem(LOGIN_GUARD_KEY) || "{}") || {}; }
+  catch (_) { return {}; }
+}
+function writeGuard(data) {
+  try { localStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(data)); }
+  catch (_) { /* private mode: lockout is session tak hi */ }
+}
+function checkLoginLock(kind, identifier) {
+  const entry = readGuard()[guardKey(kind, identifier)];
+  const until = Number(entry?.until) || 0;
+  if (until > Date.now()) {
+    const sec = Math.ceil((until - Date.now()) / 1000);
+    throw new Error(t(
+      "Bahut baar galat password dala gaya hai. Suraksha ke liye {time} ruk kar phir try karo.",
+      { time: sec >= 60 ? `${Math.ceil(sec / 60)} minute` : `${sec} second` }));
+  }
+}
+function noteLoginFailure(kind, identifier) {
+  const data = readGuard();
+  const key = guardKey(kind, identifier);
+  const entry = data[key] || { fails: 0, until: 0 };
+  entry.fails = (Number(entry.fails) || 0) + 1;
+  if (entry.fails >= 5) {
+    const wait = Math.min(15 * 60, 30 * 2 ** (entry.fails - 5));
+    entry.until = Date.now() + wait * 1000;
+  }
+  data[key] = entry;
+  writeGuard(data);
+}
+function clearLoginFailures(kind, identifier) {
+  const data = readGuard();
+  delete data[guardKey(kind, identifier)];
+  writeGuard(data);
+}
+const isCredentialError = (err) => [
+  "auth/invalid-credential", "auth/wrong-password",
+  "auth/user-not-found", "auth/invalid-login-credentials",
+].includes(err?.code);
+
 // ---------- Tareeka 1: Username + password (purana flow) ----------
 
 export async function signup({ name, username, email, password, bio }) {
   validateNameUsername(name, username);
   const cleanEmail = validateEmail(email);
-  if (password.length < 6) throw new Error(t("Password kam se kam 6 characters ka rakho. Usse bada kuch bhi chalega — sirf 4 digit ki pabandi nahi hai."));
+  const pwError = validateStrongPassword(password,
+    [name, username, cleanEmail.split("@")[0]]);
+  if (pwError) throw new Error(pwError);
 
   // Note: signup se pehle usernames/emails collection padh nahi sakte
   // (rules sirf logged-in users ko padhne dete hain). Unique hone ki
@@ -208,10 +445,13 @@ export async function signup({ name, username, email, password, bio }) {
 export async function login(username, password) {
   const clean = username.trim();
   if (!clean || !password) throw new Error(t("Username aur password dono likho."));
+  checkLoginLock("username", clean);
   try {
     const cred = await signInWithEmailAndPassword(auth, usernameToEmail(clean), password);
+    clearLoginFailures("username", clean);
     return cred.user;
   } catch (err) {
+    if (isCredentialError(err)) noteLoginFailure("username", clean);
     throw new Error(friendlyError(err));
   }
 }
@@ -221,7 +461,8 @@ export async function login(username, password) {
 export async function signupWithEmail(email, password) {
   const clean = email.trim();
   if (!EMAIL_RE.test(clean)) throw new Error(t("Email sahi nahi lag raha. Dobara check karo."));
-  if (password.length < 6) throw new Error(t("Password kam se kam 6 characters ka rakho. Usse bada kuch bhi chalega — sirf 4 digit ki pabandi nahi hai."));
+  const pwError = validateStrongPassword(password, [clean.split("@")[0]]);
+  if (pwError) throw new Error(pwError);
   try {
     const cred = await createUserWithEmailAndPassword(auth, clean, password);
     return cred.user; // profile-setup screen main.js dikhayega
@@ -234,10 +475,13 @@ export async function loginWithEmail(email, password) {
   const clean = email.trim();
   if (!clean || !password) throw new Error(t("Email aur password dono likho."));
   if (!EMAIL_RE.test(clean)) throw new Error(t("Email sahi nahi lag raha. Dobara check karo."));
+  checkLoginLock("email", clean);
   try {
     const cred = await signInWithEmailAndPassword(auth, clean, password);
+    clearLoginFailures("email", clean);
     return cred.user;
   } catch (err) {
+    if (isCredentialError(err)) noteLoginFailure("email", clean);
     if (["auth/invalid-credential", "auth/wrong-password",
          "auth/user-not-found", "auth/invalid-login-credentials"].includes(err?.code)) {
       throw new Error(t("Email ya password galat hai. Dobara check karo."));
@@ -247,12 +491,32 @@ export async function loginWithEmail(email, password) {
 }
 
 export async function resetPassword(email) {
-  const clean = email.trim();
+  const clean = String(email || "").trim();
   if (!clean) throw new Error(t("Pehle apna email likho, phir password reset dabao."));
   if (!EMAIL_RE.test(clean)) throw new Error(t("Email sahi nahi lag raha. Dobara check karo."));
+  // Reset email spam rok: is device se ek email par ghante me 3.
+  // Koshish pehle gino, phir bhejo — galat email par baar-baar
+  // dabakar account hai/nahi ye jaanchna bhi mushkil ho.
+  const data = readGuard();
+  const key = guardKey("reset", clean);
+  const entry = data[key] || { fails: 0, until: 0 };
+  if (entry.until > Date.now() && entry.fails >= 3) {
+    throw new Error(t("Password reset email pehle hi bheja ja chuka hai. Inbox/spam check karo, ya kuch der ruk kar phir try karo."));
+  }
+  entry.fails = entry.until > Date.now() ? entry.fails + 1 : 1;
+  entry.until = Date.now() + 60 * 60 * 1000;
+  data[key] = entry;
+  writeGuard(data);
   try {
     await sendPasswordResetEmail(auth, clean);
   } catch (err) {
+    // Account hai ya nahi, ye leak mat karo: user-not-found par
+    // bhi wahi generic safalta wala message dikhega (caller).
+    if (err?.code === "auth/user-not-found"
+        || err?.code === "auth/invalid-credential") return;
+    if (err?.code === "auth/too-many-requests") {
+      throw new Error(t("Password reset email pehle hi bheja ja chuka hai. Inbox/spam check karo, ya kuch der ruk kar phir try karo."));
+    }
     throw new Error(friendlyError(err));
   }
 }
@@ -354,9 +618,11 @@ export async function addEmailToProfile({ email, password }) {
   let warning = "";
   if (!authEmail) {
     // Username account: email-login ke liye password bhi chahiye.
-    if (!password || password.length < 6) {
-      throw new Error(t("Email login ke liye password bhi likho (kam se kam 6 characters). Wahi password rakho jo username login ka hai, ya naya rakho."));
-    }
+    const pwError = validateStrongPassword(password, [
+      state.profile?.name, state.profile?.username,
+      cleanEmail.split("@")[0],
+    ]);
+    if (pwError) throw new Error(pwError);
     const link = await tryLinkEmailCredential(user, cleanEmail, password);
     warning = link.warning || "";
   }
@@ -465,7 +731,9 @@ function bindPasswordToggles(root) {
 // Auth screen ki haalat (tab + tareeka + likhe hue fields) module me
 // rakho, taaki language badalne par re-render ho to likha hua na ude.
 const authUi = { mode: "login", method: "username", values: {} };
-const AUTH_FIELDS = ["f-name", "f-username", "f-email", "f-password", "f-password2", "f-bio"];
+// Password fields jaan-bujh kar capture nahi hote — password
+// memory/storage me kahin rakha hi nahi jata.
+const AUTH_FIELDS = ["f-name", "f-username", "f-email", "f-bio"];
 
 export function renderAuthScreen() {
   const root = $("#auth-screen");
@@ -529,7 +797,7 @@ export function renderAuthScreen() {
                    placeholder="${t("Apna password")}" enterkeyhint="go" required />
             <button type="button" class="pw-toggle" data-pw-toggle aria-label="${t("Password dikhao ya chhupao")}">${t("Dikhao")}</button>
           </div>
-          ${signupMode ? `<div class="hint">${t("Kuch bhi password rakh sakte ho — letters, numbers, symbols. Bas kam se kam 6 characters ho (ye Firebase ki shart hai), sirf 4 digit wali pabandi nahi hai.")}</div>` : ""}
+          ${signupMode ? `<div class="hint">${t("Mazboot password rakho — kam se kam 8 characters, letter aur number dono. Aam password (jaise password123) nahi chalega.")}</div>${strengthMeterHTML()}` : ""}
         </div>
         ${signupMode ? `
         <div class="field">
@@ -552,8 +820,17 @@ export function renderAuthScreen() {
             : t("Login karo")}
         </button>
       </form>
-      ${!signupMode && method === "email" ? `
-      <div class="auth-link-row"><button type="button" data-forgot>${t("Password bhool gaye?")}</button></div>` : ""}
+      ${!signupMode ? `
+      <div class="auth-link-row"><button type="button" data-forgot aria-expanded="false">${t("Password bhool gaye?")}</button></div>
+      <div data-forgot-panel hidden>
+        <div class="field">
+          <label for="f-reset-email">${t("Account wala email")}</label>
+          <input class="input" id="f-reset-email" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go"
+                 placeholder="${t("Jaise: aarav@gmail.com")}" />
+          <div class="hint">${t("Username se login karte ho to bhi reset email account wale email par hi jayega. Email likho, hum reset link bhejenge.")}</div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-block" data-forgot-send>${t("Reset email bhejo")}</button>
+      </div>` : ""}
       <div class="auth-divider">${t("ya")}</div>
       <button type="button" class="google-btn" data-google>${GOOGLE_G} ${t("Google se continue karo")}</button>
       ${installBannerHTML()}
@@ -575,6 +852,7 @@ export function renderAuthScreen() {
       b.onclick = () => { captureValues(); authUi.method = b.dataset.method; draw(); };
     });
     bindPasswordToggles(root);
+    if (signupMode) bindStrengthMeter(root, "#f-password");
     AUTH_FIELDS.forEach((id) => {
       const input = document.getElementById(id);
       if (input && authUi.values[id]) input.value = authUi.values[id];
@@ -587,16 +865,33 @@ export function renderAuthScreen() {
     };
 
     const forgotBtn = root.querySelector("[data-forgot]");
-    if (forgotBtn) forgotBtn.onclick = async () => {
+    if (forgotBtn) forgotBtn.onclick = () => {
+      const panel = root.querySelector("[data-forgot-panel]");
+      const open = panel.hidden;
+      panel.hidden = !open;
+      forgotBtn.setAttribute("aria-expanded", String(open));
+      if (open) {
+        const resetInput = $("#f-reset-email", root);
+        const emailInput = $("#f-email", root);
+        if (emailInput?.value && !resetInput.value) {
+          resetInput.value = emailInput.value;
+        }
+        resetInput.focus();
+      }
+    };
+    const forgotSend = root.querySelector("[data-forgot-send]");
+    if (forgotSend) forgotSend.onclick = async () => {
       errorBox.innerHTML = "";
-      forgotBtn.disabled = true;
+      forgotSend.disabled = true;
       try {
-        await resetPassword($("#f-email", root).value);
+        await resetPassword($("#f-reset-email", root).value);
         toast(t("Agar is email se account hai, to password reset ka email bhej diya gaya hai. Inbox aur spam folder check karo."));
+        root.querySelector("[data-forgot-panel]").hidden = true;
+        forgotBtn?.setAttribute("aria-expanded", "false");
       } catch (err) {
         showError(err.message);
       } finally {
-        forgotBtn.disabled = false;
+        forgotSend.disabled = false;
       }
     };
 
@@ -792,7 +1087,7 @@ export function renderProfileSetup(user) {
 // ka rasta hai. Email save hote hi profile snapshot main.js ko app
 // me le jayega.
 const addEmailUi = { values: {} };
-const ADD_EMAIL_FIELDS = ["e-email", "e-password"];
+const ADD_EMAIL_FIELDS = ["e-email"]; // password capture nahi hota
 
 export function renderAddEmailScreen(user) {
   const root = $("#auth-screen");
@@ -830,7 +1125,8 @@ export function renderAddEmailScreen(user) {
                    placeholder="${t("Apna password")}" enterkeyhint="go" required />
             <button type="button" class="pw-toggle" data-pw-toggle aria-label="${t("Password dikhao ya chhupao")}">${t("Dikhao")}</button>
           </div>
-          <div class="hint">${t("Isi password se baad me email + password se bhi login kar sakoge. Wahi password rakho jo username login ka hai, ya naya rakho (kam se kam 6 characters).")}</div>
+          <div class="hint">${t("Isi password se baad me email + password se bhi login kar sakoge. Mazboot password rakho — kam se kam 8 characters, letter aur number dono. Aam password nahi chalega.")}</div>
+          ${strengthMeterHTML()}
         </div>`}
         <button class="btn btn-primary btn-block" type="submit" data-submit>${t("Email save karo aur app kholo")}</button>
       </form>
@@ -842,9 +1138,9 @@ export function renderAddEmailScreen(user) {
 
     bindLanguagePicker(root, () => { captureValues(); draw(); });
     bindPasswordToggles(root);
+    bindStrengthMeter(root, "#e-password");
     $("#e-email", root).value = authEmail || addEmailUi.values["e-email"] || "";
     const pw = $("#e-password", root);
-    if (pw) pw.value = addEmailUi.values["e-password"] || "";
 
     root.querySelector("[data-add-email-logout]").onclick = async () => {
       addEmailUi.values = {};
@@ -871,6 +1167,84 @@ export function renderAddEmailScreen(user) {
         errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
         submit.disabled = false;
         submit.textContent = t("Email save karo aur app kholo");
+      }
+    };
+  };
+  draw();
+}
+
+// Mandatory password screen: Google se aaya user jiske paas
+// password login nahi hai. Strong password set kiye bina app
+// nahi khulta — sirf logout ka rasta hai. Password Firebase
+// Auth me link hota hai (hash bankar), app me save nahi hota.
+export function renderSetPasswordScreen(user, onDone) {
+  const root = $("#auth-screen");
+  const draw = () => {
+    root.innerHTML = `
+    <div class="auth-card">
+      <img class="auth-logo" src="icons/logo-mark.svg" alt="YARI" />
+      <div class="auth-title">${t("Apna password banao")}</div>
+      <p class="auth-sub">${t("Tum Google se aaye ho. Suraksha ke liye ek mazboot password bhi banao — phir {email} + password se bhi login kar sakoge. Password band (encrypted hash) bankar sirf Firebase ke paas rehta hai; koi use jaan nahi sakta, admin bhi nahi.",
+        { email: user?.email || "" })}</p>
+      ${languagePickerHTML()}
+      <div data-error></div>
+      <form data-set-password-form novalidate>
+        <div class="field">
+          <label for="g-password">${t("Naya password")}</label>
+          <div class="input-wrap">
+            <input class="input" id="g-password" type="password" autocomplete="new-password"
+                   placeholder="${t("Mazboot password likho")}" enterkeyhint="next" required />
+            <button type="button" class="pw-toggle" data-pw-toggle aria-label="${t("Password dikhao ya chhupao")}">${t("Dikhao")}</button>
+          </div>
+          <div class="hint">${t("Kam se kam 8 characters, letter aur number dono. Aam password (jaise password123) aur apna naam/username/email wala password nahi chalega.")}</div>
+          ${strengthMeterHTML()}
+        </div>
+        <div class="field">
+          <label for="g-password2">${t("Password dobara likho")}</label>
+          <div class="input-wrap">
+            <input class="input" id="g-password2" type="password" autocomplete="new-password"
+                   placeholder="${t("Wahi password phir se")}" enterkeyhint="go" required />
+            <button type="button" class="pw-toggle" data-pw-toggle aria-label="${t("Password dikhao ya chhupao")}">${t("Dikhao")}</button>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit" data-submit>${t("Password set karo aur app kholo")}</button>
+      </form>
+      <button type="button" class="btn btn-ghost btn-block" data-set-password-logout style="margin-top:10px">${t("Logout karo")}</button>
+      <p class="muted small" style="text-align:center;margin-top:16px;line-height:1.55">
+        ${t("Bina password banaye app nahi khulega. Ye sab Google users ke liye zaroori hai.")}
+      </p>
+    </div>`;
+
+    bindLanguagePicker(root, draw);
+    bindPasswordToggles(root);
+    bindStrengthMeter(root, "#g-password");
+
+    root.querySelector("[data-set-password-logout]").onclick = async () => {
+      try { await signOut(auth); } catch (_) { /* ignore */ }
+    };
+
+    const form = root.querySelector("[data-set-password-form]");
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const errorBox = root.querySelector("[data-error]");
+      const submit = root.querySelector("[data-submit]");
+      errorBox.innerHTML = "";
+      const password = $("#g-password", root).value;
+      const password2 = $("#g-password2", root).value;
+      if (password !== password2) {
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(t("Dono password ek jaise nahi hain. Dobara check karo."))}</div>`;
+        return;
+      }
+      submit.disabled = true;
+      submit.textContent = t("Ruko, ho raha hai…");
+      try {
+        await setPasswordForGoogleUser(password);
+        toast(t("Password set ho gaya. Ab Google se bhi aur email + password se bhi login kar sakte ho."));
+        if (onDone) onDone();
+      } catch (err) {
+        errorBox.innerHTML = `<div class="form-error" role="alert" aria-live="assertive">${esc(err.message)}</div>`;
+        submit.disabled = false;
+        submit.textContent = t("Password set karo aur app kholo");
       }
     };
   };

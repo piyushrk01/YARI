@@ -60,7 +60,7 @@ function showSetupScreen() {
       ${t("YARI me har user ka data pehle uske apne device par save hota hai, aur dost tak message pahunchane ke liye Firebase se sync hota hai. Admin ko ek baar Firebase project bana kar uski config is project ki {file} file me dalni hai. Uske baad ye page seedha login screen ban jayegi aur koi bhi dost account bana kar chat kar payega.", { file: '<code class="mono">js/firebase-config.js</code>' })}
     </p>
     <ol class="setup-steps">
-      <li>${t("Firebase Console me naya project banao (free).")}</li>
+      <li>${t("Firebase Console me naya project banao.")}</li>
       <li>${t("Authentication me {x} on karo.", { x: "<b>Email/Password</b>" })}</li>
       <li>${t("Firestore Database banao (Storage nahi chahiye — media Cloudinary par jata hai).")}</li>
       <li>${t("Web app add karke config copy karo aur {file} me paste karo.", { file: "<code>js/firebase-config.js</code>" })}</li>
