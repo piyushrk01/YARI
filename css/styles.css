@@ -2066,7 +2066,10 @@ html[data-theme="royal"] .msg-row.me .msg-meta-in { color: rgba(26,18,0,.72); }
 }
 
 /* v2.2.0: password reminder + notification center */
-.pw-reminder-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.pw-reminder { flex-wrap: wrap; }
+.pw-reminder .grow { flex: 1 1 calc(100% - 40px); min-width: 0; overflow-wrap: break-word; }
+.pw-reminder-actions { display: flex; gap: 8px; flex-wrap: wrap; flex: 1 1 100%; justify-content: flex-end; }
+.pw-reminder-actions .btn { flex: 0 0 auto; white-space: nowrap; }
 .notif-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .notif-count {
   display: inline-block; min-width: 20px; text-align: center;
