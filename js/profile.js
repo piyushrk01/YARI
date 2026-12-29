@@ -139,7 +139,7 @@ export function openThemePicker() {
   const { root } = openModal(`
     <div class="modal-title">${icon("palette")} ${t("Theme choose karo")}</div>
     <p class="muted" style="line-height:1.55;margin-bottom:14px">
-      ${t("9 themes hain — 7 dark, 2 light. AMOLED Black pure kala hai (battery bachegi), Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
+      ${t("10 themes hain — 8 dark, 2 light. AMOLED Black pure kala hai (battery bachegi), Glass sheeshe jaisa hai aur Flow me rang behte rehte hain. Jo choose karoge wo is device par aur aapke account me save ho jayega.")}
     </p>
     <div class="theme-grid">
       ${THEMES.map((theme) => `
@@ -172,6 +172,10 @@ export function openThemePicker() {
     if (slider) slider.hidden = current !== "glass";
   };
   $$("[data-theme-pick]", root).forEach((b) => b.onclick = async () => {
+    const th = THEMES.find((x) => x.id === b.dataset.themePick);
+    if (th?.verifiedOnly && state.profile?.verified !== true) {
+      toast(t("Ye theme sirf blue tick walon ke liye hai."), true); return;
+    }
     if (b.dataset.themePick === current) return;
     current = b.dataset.themePick;
     changed = true;
@@ -497,7 +501,10 @@ export function renderProfile(el) {
     if (emptyEl) emptyEl.style.display = posts.length ? "none" : "";
     if (!posts.length) { postsHolder.innerHTML = ""; return; }
     const original = state.posts;
-    state.posts = posts;
+    // Blue tick pinned post profile par sabse upar (v2.0.0).
+    state.posts = [...posts].sort((a, b) =>
+      (b.id === state.profile?.pinnedPostId ? 1 : 0)
+      - (a.id === state.profile?.pinnedPostId ? 1 : 0));
     postsHolder.innerHTML = feedHTML();
     bindFeed(postsHolder);
     state.posts = original;
@@ -604,7 +611,7 @@ export function renderSettings(el) {
       <button class="setting-row" data-language-picker>${icon("globe")}
         <span class="grow"><b>${t("Language")}</b><br><span class="muted small">${esc(t("Abhi: {name}", { name: langMeta.native }))} · ${t("English, हिन्दी ya Hinglish")}</span></span></button>
       <button class="setting-row" data-theme-picker>${icon("palette")}
-        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 9 themes (7 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
+        <span class="grow"><b>${t("Theme")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 themes (8 dark, 2 light) me se choose karo", { name: themeName }))}</span></span></button>
       ${settings.theme === "glass" ? glassSliderHTML() : ""}
       <button class="setting-row" data-wallpaper-picker>${icon("image")}
         <span class="grow"><b>${t("Chat wallpaper")}</b><br><span class="muted small">${esc(t("Abhi: {name} — 10 wallpaper ya apni gallery photo", { name: wallpaperName(settings.appearance?.wallpaper) }))}</span></span></button>

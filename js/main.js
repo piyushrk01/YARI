@@ -521,6 +521,7 @@ function subscribeAll(uid) {
             if (state.profile) {
               state.profile.blocked = ownPrivate.blocked || [];
               state.profile.starredMessages = ownPrivate.starredMessages || [];
+        state.profile.savedPosts = ownPrivate.savedPosts || [];
               state.profile.chatPrefs = ownPrivate.chatPrefs || {};
               if (ownPrivate.email) {
                 state.profile.email = ownPrivate.email;
@@ -704,6 +705,7 @@ function subscribeAll(uid) {
       if (state.profile) {
         state.profile.blocked = ownPrivate.blocked || [];
         state.profile.starredMessages = ownPrivate.starredMessages || [];
+        state.profile.savedPosts = ownPrivate.savedPosts || [];
         state.profile.chatPrefs = ownPrivate.chatPrefs || {};
         if (ownPrivate.email) {
           state.profile.email = ownPrivate.email;
@@ -745,6 +747,10 @@ function subscribeAll(uid) {
     });
 
     // Admin ke announcements (sabko banner me dikhte hain).
+    sub(doc(db, "appConfig", "main"), (snap) => {
+      const next = snap.exists() && snap.data().maintenance === true;
+      if (next !== state.maintenance) { state.maintenance = next; rerender(); }
+    });
     sub(query(collection(db, "announcements"), limit(20)), (snap) => {
       state.announcements = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort(byNewest);
@@ -1031,6 +1037,13 @@ function renderShell() {
     if (label && label.textContent !== text) label.textContent = text;
   });
 
+  // Blue tick feature: header me YARI ki jagah apna naam (v2.0.0).
+  const brandWord = document.querySelector("[data-header-logo] .brand-word");
+  if (brandWord) {
+    const headerName = state.profile.verified === true && state.profile.headerName
+      ? String(state.profile.headerName).slice(0, 24) : "YARI";
+    if (brandWord.textContent !== headerName) brandWord.textContent = headerName;
+  }
   // Header: admin button, active highlight, notif badge, avatar.
   $("[data-header-admin]").classList.toggle("hidden", !state.isAdmin);
   $("[data-header-admin]").classList.toggle("active", state.view === "admin");
@@ -1181,6 +1194,14 @@ function renderView(force = false) {
       view.insertAdjacentHTML("afterbegin", installBanner);
       bindInstall(view);
     }
+  }
+  if (state.maintenance && !state.isAdmin) {
+    view.insertAdjacentHTML("afterbegin",
+      `<div class="announce-banner">${icon("settings")}<span class="grow"><b>${t("Maintenance chal raha hai")}</b> — ${t("App par kuch kaam ho raha hai, kuch cheezein thodi der ke liye slow ho sakti hain.")}</span></div>`);
+  }
+  if (state.profile.frozen && !state.isAdmin) {
+    view.insertAdjacentHTML("afterbegin",
+      `<div class="announce-banner">${icon("lock")}<span class="grow"><b>${t("Account freeze hai")}</b> — ${t("Aap dekh sakte ho lekin message/post nahi bhej sakte.")}</span></div>`);
   }
   const banner = announcementBannerHTML();
   if (banner) {

@@ -13,7 +13,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   signOut, onAuthStateChanged, updatePassword, reauthenticateWithCredential,
-  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup,
+  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup,
   signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
   fetchSignInMethodsForEmail, linkWithCredential,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -76,7 +76,7 @@ export const offlineCacheOn = created.persistent;
 export {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut,
   onAuthStateChanged, updatePassword, reauthenticateWithCredential,
-  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup,
+  EmailAuthProvider, deleteUser, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup,
   signInWithRedirect, getRedirectResult, sendPasswordResetEmail,
   fetchSignInMethodsForEmail, linkWithCredential,
   collection, collectionGroup, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
