@@ -330,3 +330,44 @@ To add true Firebase Cloud Messaging push later:
    message text unless the user opted in (lock-screen exposure).
 5. Re-run the rules test checklist after adding token storage, and
    verify a token cannot be read or overwritten by another user.
+
+## v2.1.1 review additions — password storage audit
+
+### Where passwords live (audited v2.1.1)
+
+- The app never stores a password anywhere: not in Firestore
+  (no password field exists in any document), not in
+  localStorage/sessionStorage/IndexedDB, not in logs or console
+  output, and not in this repository. Password form fields are
+  not captured into UI state, so they are not kept in memory
+  across re-renders either. A repository-wide search for password
+  handling confirms passwords are only passed directly to
+  Firebase Authentication calls (sign-in, sign-up, link, update,
+  re-authenticate).
+- Firebase Authentication stores passwords server-side as salted
+  scrypt hashes (Google's modified scrypt with per-user salt).
+  Hashing is one-way: the original password cannot be recovered
+  from the hash by anyone — not by other users, not by the app
+  admin, not by the project owner, and not by the developer.
+  There is no "view password" anywhere; the only remedy for a
+  forgotten password is a reset email that sets a new one.
+- Google sign-in users must now create a strong password on
+  first login (existing Google users on their next login) before
+  the app opens; only logout is offered instead. It is linked to
+  the same Firebase account (`linkWithCredential`), so email +
+  password login works alongside Google and the account does not
+  depend on Google alone. Accounts that already have a password
+  provider are never asked again. If the email already belongs
+  to a different login account, linking is refused with a clear
+  message rather than silently merging accounts.
+- The strong-password policy (minimum 8 characters, letters and
+  numbers, common/leaked list refused, name/username/email
+  refused) is enforced at every in-app point where a password is
+  set — sign-up, Google password creation, adding an email
+  login, and password change — with a live strength meter.
+  Honest limit: password reset completes on Firebase's hosted
+  page, outside the app, so the meter/policy cannot run there;
+  Firebase's own minimum (6 characters) applies to reset-chosen
+  passwords unless a stricter password policy is configured in
+  the Firebase console (Authentication → Settings → Password
+  policy, where available on the plan).

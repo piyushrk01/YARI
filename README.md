@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore (free Spark plan)
 - **Media:** Cloudinary (free plan) — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.0.0
+- **Current version:** 2.1.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1004,6 +1004,26 @@ appears, with one automatic reload at boot (loop-protected).
   Existing passwords keep working; the stronger rule applies when
   a password is set or changed.
 - The Content Security Policy no longer allows inline scripts.
+
+## Version 2.1.1 notes
+
+- Passwords are never stored by the app: they go only to Firebase
+  Authentication, which keeps them as salted scrypt hashes. Nobody
+  can read or recover a password — not other users, not the admin,
+  not the owner. A forgotten password can only be reset by email.
+- Google sign-in users must now also create a strong password
+  (first login, and existing Google users on their next login)
+  before the app opens; logging out remains possible. The password
+  is linked to the same account, so email + password login works
+  alongside Google. Users who already have a password are not
+  asked again.
+- The strong-password rule (at least 8 characters, letters and
+  numbers, no common/leaked passwords, nothing containing your
+  name/username/email) now applies everywhere a password is set:
+  sign-up, Google password creation, adding an email login, and
+  changing a password — each with a live strength meter. Password
+  reset sets the new password on Firebase's hosted page, so the
+  app cannot meter it there; Firebase's own minimum applies.
 
 ## Roadmap ideas
 
