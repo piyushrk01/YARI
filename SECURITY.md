@@ -469,3 +469,8 @@ To add true Firebase Cloud Messaging push later:
 
 - Query-poison sweep: story read no longer excludes expired stories for their audience/public (client hides and sweep-deletes them; until the sweep runs, the audience could read an expired story via the API — same accepted trade-off as chat messages in v2.9.4), and comment read follows only the parent post's visibility. One legacy document can no longer deny a whole list query.
 - Private-state updates touching only the password-policy flag, reminder snooze or lastSeen skip whole-document re-validation, so a legacy private document cannot block marking a strong password as set.
+
+## v3.0.2 notes
+
+- Message-batch rule checks were reduced (blocked list reads private state first; preview/rate-limit branches no longer repeat profile/maintenance checks). The main gate remains message creation (profile, banned/frozen, maintenance, membership, block, rate limit).
+- Older clients sending `keepForever: false`, no `mentions`, or `expiresAt: null` remain accepted alongside the current client shape.

@@ -349,14 +349,18 @@ service cloud.firestore {
       // profile dono par exists+get+get = DM message par document-
       // access bojh sabse zyada yahin tha; group me ye check hai
       // hi nahi, isliye group chal raha tha aur DM ruk raha tha).
-      let priv = exists(/databases/$(database)/documents/users/$(uid)/private/state)
+      // v3.0.2: private state hai to wahi asal list hai; profile
+      // wali purani list sirf tab dekho jab private doc hi na ho.
+      // Pehle dono doc har DM message par padhe jate the (batch
+      // document-access bojh) — purana/naya client mix me chat
+      // permission-denied se ruk jata tha.
+      let blocked = exists(/databases/$(database)/documents/users/$(uid)/private/state)
         ? get(/databases/$(database)/documents/users/$(uid)/private/state)
-            .data.get('blocked', []) : [];
-      let prof = exists(/databases/$(database)/documents/users/$(uid))
-        ? get(/databases/$(database)/documents/users/$(uid))
-            .data.get('blocked', []) : [];
-      return (priv is list && other in priv)
-        || (prof is list && other in prof);
+            .data.get('blocked', [])
+        : (exists(/databases/$(database)/documents/users/$(uid))
+            ? get(/databases/$(database)/documents/users/$(uid))
+                .data.get('blocked', []) : []);
+      return blocked is list && other in blocked;
     }
     function blockedEither(a, b) {
       return blockedListHas(a, b) || blockedListHas(b, a);
@@ -948,9 +952,10 @@ service cloud.firestore {
           // poora purana doc dobara validate nahi hoga — legacy
           // doc poison se markPasswordStrong fail hota tha aur
           // password set ke baad bhi banner aata rehta tha.
+          // v3.0.2: is chhote update par maintenance/profile
+          // dobara check nahi — ye har message batch ka hissa hai
+          // aur asal gate message create (canCreate) par hai.
           if (docId == 'state' && isSelf(uid)
-              && maintenanceOk()
-              && existsAfter(/databases/$(database)/documents/users/$(uid))
               && request.resource.data.diff(resource.data).affectedKeys()
                    .hasOnly(['passwordPolicyVersion',
                      'passwordReminderSnoozeUntil', 'lastSeen',
@@ -1348,7 +1353,8 @@ service cloud.firestore {
       // rate-limit, blocked DM) is raaste par bhi poori hai.
       allow update: if isAdmin()
         || (signedIn() && request.auth.uid in resource.data.members
-            && canCreate()
+            // v3.0.2: preview branch par canCreate dobara nahi
+            // (message create par gate hai) — batch access kam.
             && request.resource.data.diff(resource.data).affectedKeys()
                  .hasOnly(['lastMessage', 'lastMessageKey',
                    'lastMessageParams', 'lastMessageAt', 'lastSenderId',
@@ -1598,7 +1604,7 @@ service cloud.firestore {
                'mediaResourceType', 'mediaFormat', 'duration',
                'viewOnce', 'viewedBy', 'poll', 'forwarded', 'replyTo',
                'reactions', 'edited', 'deletedFor', 'deletedEveryone',
-               'readBy', 'readAt', 'createdAt', 'expiresAt', 'mentions',
+               'readBy', 'readAt', 'createdAt', 'expiresAt', 'mentions', 'keepForever',
                'editedAt'])
           && strMax(request.resource.data.get('fileName', ''), 200)
           && strMax(request.resource.data.get('mediaPublicId', ''), 200)

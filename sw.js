@@ -20,7 +20,7 @@
 //     ye hai ki aam chat photo bhi offline cache nahi hogi (post/
 //     story/profile photo cache hoti rahegi).
 
-const SHELL_CACHE = "yari-shell-v49";
+const SHELL_CACHE = "yari-shell-v50";
 const SDK_CACHE = "yari-sdk-v1";
 // v2: purane v1 cache me view-once/chat photos bach sakti thi —
 // activate par v1 delete ho jayega (KEEP_CACHES me nahi hai).
@@ -104,6 +104,9 @@ const SHELL = [
 // fail, aur purana version hi chalta rehta hai (aadha update
 // kabhi live nahi hota).
 self.addEventListener("install", (event) => {
+  // v3.0.2: naya shell install hote hi activate ho — purana
+  // cached client naye rules se takra kar chat nahi rokega.
+  self.skipWaiting();
   event.waitUntil(
     caches.open(SHELL_CACHE)
       .then((cache) => cache.addAll(SHELL))
