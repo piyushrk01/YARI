@@ -168,7 +168,7 @@ service cloud.firestore {
         && (authEmailIsReal()
             || (exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
               && emailFormatOk(get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-                   .data.get('email', '')))
+                   .data.get('email', ''))
             || emailFormatOk(myProfile().get('email', ''))));
     }
     // Naya content banane ki ijazat: profile doc asal me ho
