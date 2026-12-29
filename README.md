@@ -978,6 +978,33 @@ appears, with one automatic reload at boot (loop-protected).
 - Firestore rules changed in this version — publish them with the
   release or the new protections/features will not be live.
 
+## Version 2.1.0 notes
+
+- Blue tick members can turn on slow falling snow over the app
+  (Settings → Blue tick), and can set a chat wallpaper photo from
+  their phone gallery with a brightness slider in the chat
+  three-dot menu. Built-in wallpapers remain available to everyone.
+- Cleaner chat look: grouped bubbles with a small tail, coloured
+  sender name and username inside group bubbles, centred date
+  chip, time and ticks inside the bubble, pill composer with a
+  separate round mic/send button, and a light pattern over the
+  wallpaper. Inspired by familiar chat apps, not a copy.
+- The blue tick header name is no longer clipped; the font is
+  unchanged and long names shrink slightly so the full name shows.
+- The Admin Panel confirmation now lasts until the app is closed
+  instead of asking again and again while the app stays open.
+  Closing/reopening the app locks it again.
+- Fixed chat back navigation: back from a chat returns to the
+  chat list instead of closing the app.
+- Stronger passwords for new/changed passwords: at least 8
+  characters with letters and numbers, common/leaked-style
+  passwords and passwords containing your name/username/email are
+  refused. Repeated wrong logins on a device get a growing
+  cooldown, and password-reset emails are rate-limited per device.
+  Existing passwords keep working; the stronger rule applies when
+  a password is set or changed.
+- The Content Security Policy no longer allows inline scripts.
+
 ## Roadmap ideas
 
 - Background push (Firebase Cloud Messaging)

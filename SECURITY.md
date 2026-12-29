@@ -107,6 +107,78 @@ visibility enforced in rules, view-once not forwardable/star-able.
   independent professional rules review before public launch.
 
 
+## v2.1.0 review additions
+
+### "SQL injection" — why it does not apply here, and what does
+
+YARI has no SQL database and builds no SQL query strings.
+Data lives in Cloud Firestore (a NoSQL document database) and is
+reached through the Firebase SDK, which sends structured,
+parameterised requests — user text is always data, never query
+syntax. Classic SQL injection therefore has nothing to inject
+into. The equivalent real risks for this architecture are:
+Firestore security-rules mistakes (authorization), cross-site
+scripting (XSS) in rendered user content, credential stuffing /
+password guessing, session theft, and abuse of the unsigned
+media-upload preset. The controls below address those; they do
+not make the app "unhackable", and the open risks in section 5
+still apply.
+
+### Password guessing / cracking
+
+- Passwords are verified by Firebase Authentication and stored
+  by Google as salted hashes; the app never stores a password.
+- New and changed passwords must be at least 8 characters with
+  both letters and numbers. A built-in list of common and
+  leaked-style passwords (including local name patterns) is
+  refused, as are repeated/sequence passwords and passwords
+  containing the user's name, username, or email prefix.
+  Existing accounts are not forced to change a weaker password
+  at login (to avoid lockouts); the rule applies on change.
+- Login lockout on the device: after 5 wrong-password attempts
+  for the same username/email, further attempts wait 30 seconds,
+  doubling each time up to 15 minutes. A correct login clears
+  the counter. Only a hash of the identifier is kept locally.
+  Honest limit: this is a per-device control and can be bypassed
+  from another device/browser; Firebase Auth's own server-side
+  throttling is the stronger layer, and App Check (section 5)
+  would strengthen it further.
+- Password-reset emails are limited to 3 per hour per email on
+  the same device, on top of Firebase's own limits.
+- Device/session checks remain: at most 3 signed-in devices per
+  account (5 for blue tick members), removable from Settings,
+  and the Admin Panel needs a fresh confirmation after the app
+  is closed (it no longer re-asks while the app stays open;
+  the unlock lives only in page memory, never in storage).
+
+### XSS and CSP
+
+- User content is escaped (`esc()`) before insertion into HTML,
+  including the new group sender name/username in chat bubbles.
+  Social links are re-normalised on render and dangerous schemes
+  (`javascript:`, `data:`, embedded passwords) are rejected.
+- The three inline scripts were moved to `js/early.js`, so the
+  Content Security Policy `script-src` no longer contains
+  `'unsafe-inline'`; `object-src 'none'` was added. `style-src`
+  still allows inline styles because the UI uses inline style
+  attributes; scripts are the higher-risk surface and are now
+  restricted to the app origin and Firebase's CDN.
+
+### Rules audit (v2.1.0)
+
+`firestore.rules` was re-read end to end. No rule change was
+needed for v2.1.0: admin creation/removal stays owner-only,
+`verified`/`banned`/`frozen` cannot be self-changed, private
+state (email, settings, blocked list) stays self+admin only,
+invite codes cannot be retargeted, group/message/post/story
+writes stay field-checked, and media URLs stay restricted to
+the media CDN. Cosmetic blue-tick features added in v2.1.0
+(snowfall, gallery wallpaper, brightness) live in the user's own
+private settings; they grant no data access, so they are gated
+in the app and display layer rather than in rules (a rules gate
+there could break settings saves for accounts that set a custom
+wallpaper before the feature became blue-tick-only).
+
 ## 5. Open risks — need decisions / professional review
 
 These are **not fixed** and must be resolved or explicitly accepted
