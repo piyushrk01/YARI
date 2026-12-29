@@ -456,3 +456,7 @@ To add true Firebase Cloud Messaging push later:
 - Mention privacy (`everyone` / `friends` / `none`) lives in the public privacy mirror so the client and Firestore rules can both enforce it. Content documents store at most five mentioned uids; rules validate each recipient's policy on create and on mention-changing edits.
 - Mention notifications are bound to the real chat message, post, story or comment, require the recipient to be in that content's mentions list and able to view it, and must be sent within two minutes of creation or edit. Blocked users still cannot notify each other.
 - Rich text rendering escapes user text first and only linkifies http(s)/www URLs with `rel="noopener noreferrer"`; mentions only become profile buttons for resolved users allowed by the stored mentions list.
+
+## v2.9.1 notes
+
+- Message-batch hardening against legacy-document poisoning: private-state updates touching only `rl*At` fields and conversation updates touching only preview/unread no longer re-validate the whole legacy document, so one stale field cannot block chat sending for an account. Rate-limit monotonicity, preview/unread checks and blocked-DM checks still apply on those paths. Client retries the message with its rate-limit write if the full batch is permission-denied.

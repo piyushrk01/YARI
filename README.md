@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 2.9.0
+- **Current version:** 2.9.1
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1148,3 +1148,7 @@ ask the repository owner.
 - @mentions work in chat, posts, stories and comments: typing @ shows user suggestions, tapping a mention opens that profile, and mentioned users get a notification.
 - Settings → Privacy controls who can mention you: everyone, friends only, or no one.
 - Links in chat, posts, stories and comments are clickable and open safely in a new tab.
+
+## Version 2.9.1 notes
+
+- Chat send fix: a legacy private-state or conversation document can no longer block the whole message batch with permission-denied. Rate-limit-only and preview/unread-only updates skip re-validating legacy fields, and the client retries the message alone if the full batch is denied. Rules publish required.

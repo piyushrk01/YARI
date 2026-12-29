@@ -168,8 +168,8 @@ service cloud.firestore {
         && (authEmailIsReal()
             || (exists(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
               && emailFormatOk(get(/databases/$(database)/documents/users/$(request.auth.uid)/private/state)
-                   .data.get('email', ''))
-            || emailFormatOk(myProfile().get('email', ''))));
+                   .data.get('email', '')))
+            || emailFormatOk(myProfile().get('email', '')));
     }
     // Naya content banane ki ijazat: profile doc asal me ho
     // (ghost identity band — sirf Auth account se post/story/
@@ -935,8 +935,22 @@ service cloud.firestore {
                   && (isAdmin() || !authEmailIsReal()
                       || request.resource.data.get('emailLower', '')
                            == authEmailLower())));
+        // v2.9.1: sirf rate-limit (rl*At) badle to poora purana
+        // doc dobara validate nahi hoga. Warna legacy private doc
+        // me ek bhi purana extra field / badi settings ho to har
+        // message batch permission-denied se girta tha (chat send
+        // band). rl fields monotonic hi rahenge, aur kuch nahi
+        // badal sakta is raaste se.
         allow update:
-          if docId == 'state' && (isSelf(uid) || isAdmin())
+          if (docId == 'state' && isSelf(uid)
+              && maintenanceOk()
+              && existsAfter(/databases/$(database)/documents/users/$(uid))
+              && request.resource.data.diff(resource.data).affectedKeys()
+                   .hasOnly(['rlMessageAt', 'rlPostAt', 'rlStoryAt',
+                     'rlCommentAt', 'rlReportAt', 'rlFriendRequestAt',
+                     'rlGroupAt', 'rlJoinAt'])
+              && rateFieldsMonotonic(request.resource.data, resource.data))
+          || (docId == 'state' && (isSelf(uid) || isAdmin())
           && maintenanceOk()
           && existsAfter(/databases/$(database)/documents/users/$(uid))
           && privateStateOk(request.resource.data)
@@ -974,7 +988,7 @@ service cloud.firestore {
                           && (resource.data.get('emailAddedAt', null) == null
                               || resource.data.emailAddedAt
                                    + duration.value(10, 'm')
-                                 <= request.time)))));
+                                 <= request.time))))));
       }
 
       // Profile details (about/bio/cover/social links/pronouns):
@@ -1182,10 +1196,15 @@ service cloud.firestore {
     function convUnreadOk(newData, oldData) {
       let newUnread = newData.get('unread', {});
       let oldUnread = oldData.get('unread', {});
+      // v2.9.1: purana stale unread key (nikla hua member) waise
+      // ka waisa reh sakta hai — naya non-member key nahi judega.
+      // Warna ek stale key har message batch gira deta tha.
       return newUnread is map
-        && newUnread.size() <= oldData.members.size()
+        && newUnread.size()
+             <= oldData.members.size() + oldUnread.size()
         && newUnread.keys().toSet()
-             .difference(oldData.members.toSet()).size() == 0
+             .difference(oldData.members.toSet())
+             .difference(oldUnread.keys().toSet()).size() == 0
         && (newUnread == oldUnread
             || (newUnread.diff(oldUnread).affectedKeys()
                   .hasOnly([request.auth.uid])
@@ -1305,7 +1324,24 @@ service cloud.firestore {
       // Invite se judna: non-member sirf khud ko members me jod
       // sakta hai, aur lastJoinCode asal inviteCodes doc se milna
       // chahiye jo isi conversation ke liye bana ho.
+      // v2.9.1: sirf message preview + unread badle to purane
+      // conv fields (retention/disappear/mutedBy/photoURL ki
+      // legacy values) dobara validate nahi honge — warna ek
+      // purani value har message batch gira deti thi. Preview/
+      // unread ki asal jaanch (convPreviewOk/convUnreadOk,
+      // rate-limit, blocked DM) is raaste par bhi poori hai.
       allow update: if isAdmin()
+        || (signedIn() && request.auth.uid in resource.data.members
+            && canCreate()
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['lastMessage', 'lastMessageKey',
+                   'lastMessageParams', 'lastMessageAt', 'lastSenderId',
+                   'unread'])
+            && convPreviewOk(request.resource.data, resource.data)
+            && convUnreadOk(request.resource.data, resource.data)
+            && (resource.data.type != 'dm'
+                || !blockedEither(resource.data.members[0],
+                                  resource.data.members[1])))
         || (signedIn() && request.auth.uid in resource.data.members
             // Banned/frozen/ghost/maintenance me sirf group
             // chhodna chalega, aur wo bhi sirf members/admins/
