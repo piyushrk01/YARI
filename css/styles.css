@@ -3571,3 +3571,21 @@ input[type="file"] {
 .notif-foot { margin-top: 16px; line-height: 1.55; }
 .notif-foot svg { width: 16px; height: 16px; vertical-align: -3px; }
 .notif-actions .btn { flex: 1 1 160px; white-space: normal; }
+
+/* --- v2.9.2: story preview overlap + picker khaali jagah fix --- */
+.story-file-preview {
+  position: relative; overflow: hidden; max-height: none;
+  margin-top: 10px;
+}
+.story-file-preview-media {
+  display: block; width: 100%; max-height: 46dvh;
+  object-fit: contain; background: var(--surface-2);
+}
+.story-file-remove {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  width: 36px; height: 36px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); font-size: 20px; line-height: 1; cursor: pointer;
+}
+.file-picker { min-height: 56px; padding: 10px 12px; }
+.file-picker-text { flex: 1; }
