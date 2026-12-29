@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.6
+- **Current version:** 3.0.7
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1184,3 +1184,7 @@ ask the repository owner.
 
 - Story visibility permanent fix: a friends story now reaches friends even if the audience list captured at posting time missed someone — the app also loads friends' stories directly by author and repairs the audience of your own active stories. Private stories remain author-only. Rules publish required (publish rules before/with this version).
 - Snowfall on/off switch is now visible in Settings under Language, theme and look (blue tick feature), and takes effect immediately.
+
+## Version 3.0.7 notes
+
+- Admin Panel on phones: import, re-authentication, render, tab-data and listener failures now show their stage and error code instead of only a generic message. If panel data fails, the panel shell stays open with the error and a retry action; a render failure after a correct password no longer looks like a password failure. No rules change.
