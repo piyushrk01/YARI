@@ -11,7 +11,7 @@ can be added to a phone's home screen like a native app.
 - **Backend:** Firebase Authentication + Cloud Firestore
 - **Media:** Cloudinary — stored and downloadable in original quality
 - **Data model:** Local-first — data lives on the user's device first, then syncs
-- **Current version:** 3.0.3
+- **Current version:** 3.0.4
 
 > This repository contains **only code and the website**. User data —
 > chats, photos, passwords — is never stored in this repo.
@@ -1169,3 +1169,7 @@ ask the repository owner.
 - Popups are compact and single at a time; the same success/error message is not repeated after an action, and generic error popups are limited to once in five minutes.
 - Retention warning text always uses full-width lines with actions below it, and the same expiry warning does not return after PDF download or dismissal.
 - Admin module is cached atomically with the app shell and retries once with a fresh versioned import, so an old phone cache cannot leave the Admin Panel on a generic error screen.
+
+## Version 3.0.4 notes
+
+- Admin unlock on phones: proper form (keyboard Go/autofill), error shown above the button with its code, no autofocus covering the button, trailing-space password retry, and the app version shown on the lock screen so a stale cached client is visible.

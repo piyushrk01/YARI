@@ -478,3 +478,7 @@ To add true Firebase Cloud Messaging push later:
 ## v3.0.3 notes
 
 - The admin module is included in the atomic app-shell cache to prevent mixed old/new code on phones. It still executes only after admin login, contains no admin identity or secret, and all admin access remains enforced by Firestore rules and password re-authentication.
+
+## v3.0.4 notes
+
+- Admin unlock on phones: proper form (keyboard Go/autofill), error shown above the button with its code, no autofocus covering the button, trailing-space password retry, and the app version shown on the lock screen so a stale cached client is visible.
